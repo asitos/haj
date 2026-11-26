@@ -1,4 +1,5 @@
 pub mod apt;
+pub mod dnf;
 pub mod pacman;
 pub mod traits;
 
@@ -11,6 +12,12 @@ pub fn detect_backend() -> Result<Box<dyn PackageManager>, BackendError> {
 
     if std::path::Path::new("/usr/bin/apt-get").exists() {
         return Ok(Box::new(apt::AptBackend::new()?));
+    }
+
+    if std::path::Path::new("/usr/bin/dnf5").exists()
+        || std::path::Path::new("/usr/bin/dnf").exists()
+    {
+        return Ok(Box::new(dnf::DnfBackend::new()?));
     }
 
     Err(BackendError::ExecutionError(
