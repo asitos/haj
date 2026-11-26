@@ -44,6 +44,7 @@
           ];
 
           postInstall = ''
+            installManPage man/haj.1
             installShellCompletion --cmd haj \
               --bash src/completions/bash.sh \
               --fish src/completions/fish.sh \
