@@ -21,6 +21,29 @@ fn safe_println(line: &str) -> bool {
     }
 }
 
+fn should_page_output(line_count: usize, terminal_height: u16, is_tty: bool) -> bool {
+    is_tty && terminal_height > 2 && line_count > (terminal_height as usize).saturating_sub(2)
+}
+
+fn print_or_page(content: &str) {
+    use std::io::IsTerminal;
+    let is_tty = std::io::stdout().is_terminal();
+    let (_, height) = crossterm::terminal::size().unwrap_or((80, 24));
+    if should_page_output(content.lines().count(), height, is_tty)
+        && let Ok(mut child) = std::process::Command::new("less")
+            .args(["-R", "-F", "-X"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+    {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = write!(stdin, "{content}");
+        }
+        let _ = child.wait();
+        return;
+    }
+    print!("{content}");
+}
+
 fn print_search_entry(
     pkg: &crate::core::package::PackageModel,
     exact_query: &str,
@@ -186,6 +209,13 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let cli = crate::cli::parse_cli().unwrap_or_else(|e| {
+        if e.kind() == clap::error::ErrorKind::DisplayHelp {
+            use std::io::IsTerminal;
+            if std::io::stdout().is_terminal() {
+                print_or_page(&e.render().ansi().to_string());
+                std::process::exit(0);
+            }
+        }
         if e.kind() == clap::error::ErrorKind::DisplayVersion {
             println!(
                 "\n{}",
@@ -309,30 +339,12 @@ async fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
 
-            let (_, height) = crossterm::terminal::size().unwrap_or((80, 24));
             let mut output_str = String::new();
             for (i, pkg) in results.iter().enumerate() {
                 output_str.push_str(&print_search_entry(pkg, &query_str, Some(i)));
             }
 
-            if results.len() > (height as usize).saturating_sub(4) {
-                if let Ok(mut child) = std::process::Command::new("less")
-                    .arg("-R")
-                    .arg("-F")
-                    .arg("-X")
-                    .stdin(std::process::Stdio::piped())
-                    .spawn()
-                {
-                    if let Some(mut stdin) = child.stdin.take() {
-                        let _ = write!(stdin, "{}", output_str);
-                    }
-                    let _ = child.wait();
-                } else {
-                    print!("{}", output_str);
-                }
-            } else {
-                print!("{}", output_str);
-            }
+            print_or_page(&output_str);
 
             print!(
                 "\n{} enter packages to install (e.g., 1 2 3) [leave blank to abort]: ",
@@ -1207,5 +1219,13 @@ mod tests {
         assert_eq!(parsed.results[0].num_votes, 371);
         assert_eq!(parsed.results[0].depends, vec!["pacman>6.1", "git"]);
         let _ = "ok".green();
+    }
+
+    #[test]
+    fn test_should_page_output_thresholds() {
+        assert!(!super::should_page_output(50, 24, false));
+        assert!(!super::should_page_output(20, 24, true));
+        assert!(super::should_page_output(30, 24, true));
+        assert!(!super::should_page_output(30, 40, true));
     }
 }
