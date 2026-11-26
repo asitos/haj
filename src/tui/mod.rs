@@ -211,6 +211,7 @@ pub struct App {
 
     pub show_help: bool,
     pub active_widget: DashboardWidget,
+    pub backend_name: &'static str,
 
     pub filters: Vec<PackageFilter>,
     pub filter_idx: usize,
@@ -282,15 +283,19 @@ pub struct App {
 }
 
 impl App {
-    pub fn new() -> Self {
-        let dynamic_filters = vec![
+    pub fn new(backend_name: &'static str, supports_external: bool) -> Self {
+        let mut dynamic_filters = vec![
             PackageFilter::All,
             PackageFilter::Installed,
             PackageFilter::NotInstalled,
             PackageFilter::Updates,
-            PackageFilter::Aur,
-            PackageFilter::Repositories,
         ];
+        if supports_external {
+            dynamic_filters.push(PackageFilter::Aur);
+        }
+        dynamic_filters.push(PackageFilter::Repositories);
+
+        let is_arch_news = backend_name == "pacman";
 
         let home = std::env::var("HOME")
             .map(std::path::PathBuf::from)
@@ -319,6 +324,7 @@ impl App {
 
             show_help: false,
             active_widget: DashboardWidget::Blahaj,
+            backend_name,
 
             filters: dynamic_filters,
             filter_idx: 0,
@@ -347,9 +353,17 @@ impl App {
             news_scroll: saved_scroll,
             news_search_query: String::new(),
             news_focus: NewsFocus::List,
-            is_fetching_news: true,
-            news_last_updated: "checking...".to_string(),
-            news_error: String::new(),
+            is_fetching_news: is_arch_news,
+            news_last_updated: if is_arch_news {
+                "checking...".to_string()
+            } else {
+                "distro feed n/a".to_string()
+            },
+            news_error: if is_arch_news {
+                String::new()
+            } else {
+                format!("arch news feed disabled on {backend_name} backend")
+            },
             news_page: 1,
             news_total_count: 50,
 
@@ -554,7 +568,9 @@ impl App {
         }
 
         self.transactions.clear();
-        if let Ok(lines) = backend.get_log(5000).await {
+        if self.backend_name == "pacman"
+            && let Ok(lines) = backend.get_log(5000).await
+        {
             let mut current_tx: Option<Transaction> = None;
 
             for entry in lines {
@@ -667,6 +683,11 @@ impl App {
                 }
             }
             self.transactions.reverse();
+        }
+        if self.transactions.is_empty()
+            && let Ok(history) = backend.get_history(500).await
+        {
+            self.transactions = transactions_from_history(history);
         }
         self.update_history_filter();
 
@@ -877,6 +898,48 @@ pub mod events;
 pub mod news_fetch;
 use events::run_app;
 use news_fetch::{fetch_arch_news, fetch_article_body};
+pub(crate) fn transactions_from_history(
+    entries: Vec<crate::backend::traits::HistoryEntry>,
+) -> Vec<Transaction> {
+    let mut txs: Vec<Transaction> = Vec::new();
+    for entry in entries {
+        let ts: String = entry.timestamp.chars().take(16).collect();
+        let action = match entry.action.as_str() {
+            "installed" | "install" => TxAction::Install,
+            "upgraded" | "upgrade" => TxAction::Upgrade,
+            "removed" | "remove" => TxAction::Remove,
+            _ => TxAction::Unknown,
+        };
+        let raw = format!(
+            "[{}] {} {} {}",
+            entry.timestamp, entry.action, entry.package, entry.version
+        );
+        let change = PkgChange {
+            name: entry.package,
+            old_version: None,
+            new_version: entry.version,
+            action: action.clone(),
+        };
+        if let Some(last) = txs.last_mut()
+            && last.timestamp == ts
+        {
+            last.packages.push(change);
+            last.raw_log.push(raw);
+            continue;
+        }
+        txs.push(Transaction {
+            timestamp: ts,
+            is_success: true,
+            primary_action: action,
+            packages: vec![change],
+            hooks: Vec::new(),
+            warnings: Vec::new(),
+            raw_log: vec![raw],
+        });
+    }
+    txs
+}
+
 pub async fn run(backend_pkg_mgr: &dyn crate::backend::traits::PackageManager) -> Result<()> {
     println!("🦈 haj requires root privileges for package management.");
     crate::core::pre_auth_sync()?;
@@ -885,7 +948,10 @@ pub async fn run(backend_pkg_mgr: &dyn crate::backend::traits::PackageManager) -
     execute!(stdout, EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
-    let mut app = App::new();
+    let mut app = App::new(
+        backend_pkg_mgr.name(),
+        backend_pkg_mgr.capabilities().supports_external,
+    );
     let res = run_app(&mut terminal, &mut app, backend_pkg_mgr).await;
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
@@ -894,4 +960,52 @@ pub async fn run(backend_pkg_mgr: &dyn crate::backend::traits::PackageManager) -
         println!("{err:?}");
     }
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::traits::HistoryEntry;
+
+    #[test]
+    fn test_transactions_from_history_grouping() {
+        let entries = vec![
+            HistoryEntry {
+                timestamp: "2026-10-01 12:00:01".into(),
+                action: "installed".into(),
+                package: "ripgrep".into(),
+                version: "14.1.0".into(),
+            },
+            HistoryEntry {
+                timestamp: "2026-10-01 12:00:05".into(),
+                action: "installed".into(),
+                package: "fd".into(),
+                version: "10.0.0".into(),
+            },
+            HistoryEntry {
+                timestamp: "2026-09-29 09:30:00".into(),
+                action: "upgraded".into(),
+                package: "curl".into(),
+                version: "8.5.0".into(),
+            },
+        ];
+        let txs = transactions_from_history(entries);
+        assert_eq!(txs.len(), 2);
+        assert_eq!(txs[0].packages.len(), 2);
+        assert_eq!(txs[0].primary_action, TxAction::Install);
+        assert_eq!(txs[1].primary_action, TxAction::Upgrade);
+    }
+
+    #[test]
+    fn test_app_new_filters_by_backend_capabilities() {
+        let pac_app = App::new("pacman", true);
+        assert_eq!(pac_app.backend_name, "pacman");
+        assert!(pac_app.filters.contains(&PackageFilter::Aur));
+        assert!(pac_app.is_fetching_news);
+
+        let dnf_app = App::new("dnf", false);
+        assert_eq!(dnf_app.backend_name, "dnf");
+        assert!(!dnf_app.filters.contains(&PackageFilter::Aur));
+        assert!(!dnf_app.is_fetching_news);
+    }
 }

@@ -21,7 +21,9 @@ where
     let config = crate::config::load_config();
     let (tx, mut rx) = mpsc::channel::<TuiEvent>(100);
 
-    fetch_arch_news(tx.clone(), 1);
+    if app.backend_name == "pacman" {
+        fetch_arch_news(tx.clone(), 1);
+    }
 
     // Keep privilege escalation ticket alive in background to prevent credential expiry
     tokio::spawn(async move {
@@ -115,23 +117,30 @@ where
         let _ = tx_art.send(TuiEvent::DashboardArtFrame(text)).await;
     });
 
-    let spawn_pacman = |tx_channel: mpsc::Sender<TuiEvent>,
-                        mut args: Vec<String>,
-                        _action_name: String,
-                        mut abort_rx: mpsc::Receiver<()>| {
+    let spawn_command_plan = |tx_channel: mpsc::Sender<TuiEvent>,
+                              plan: crate::backend::traits::CommandPlan,
+                              _action_name: String,
+                              mut abort_rx: mpsc::Receiver<()>| {
         tokio::spawn(async move {
-            if !args.contains(&"--color=never".to_string()) {
-                args.push("--color=never".into());
+            let (cmd_name, final_args, direct_env) =
+                if plan.requires_root && !crate::core::is_root() {
+                    let priv_cmd = crate::core::resolve_privilege_cmd();
+                    let (prog, args) = crate::core::build_privileged_invocation(
+                        &priv_cmd,
+                        &plan.executable,
+                        &plan.args,
+                        &plan.env,
+                    );
+                    (prog, args, Vec::new())
+                } else {
+                    (plan.executable.clone(), plan.args.clone(), plan.env.clone())
+                };
+
+            let mut cmd = tokio::process::Command::new(cmd_name);
+            for (k, v) in direct_env {
+                cmd.env(k, v);
             }
-
-            let (cmd_name, final_args) = if crate::core::is_root() {
-                ("pacman".to_string(), args[1..].to_vec())
-            } else {
-                let priv_cmd = crate::core::resolve_privilege_cmd();
-                crate::core::build_privileged_invocation(&priv_cmd, "pacman", &args[1..], &[])
-            };
-
-            let child_res = tokio::process::Command::new(cmd_name)
+            let child_res = cmd
                 .args(final_args)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
@@ -331,7 +340,7 @@ where
 
                 let _ = tx_channel.send(TuiEvent::PacmanProgress(100)).await;
 
-                let success = status.is_some_and(|s| s.success());
+                let success = status.is_some_and(|s| plan.is_success_code(s.code()));
                 if success && !aborted {
                     let _ = tx_channel.send(TuiEvent::TransactionComplete).await;
                     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -503,9 +512,8 @@ where
                             let _ = tx_abort.try_send(());
                             app.current_action = "aborting safely...".to_string();
                             app.transaction_logs.push(String::new());
-                            app.transaction_logs.push(
-                                "==> user triggered abort. sending sigint to pacman...".into(),
-                            );
+                            app.transaction_logs
+                                .push("==> user triggered abort. sending sigint...".into());
                         }
                         continue;
                     }
@@ -528,17 +536,31 @@ where
                                     format!("{}ing {}...", app.prompt_type, app.prompt_targets[0])
                                 };
 
-                                let mut args = vec!["pacman".into()];
-                                if app.prompt_type == "install" {
-                                    args.extend(vec!["-S".into(), "--noconfirm".into()]);
+                                let target_refs: Vec<&str> =
+                                    app.prompt_targets.iter().map(String::as_str).collect();
+                                let plan_res = if app.prompt_type == "install" {
+                                    backend_pkg_mgr.build_install(&target_refs)
                                 } else {
-                                    args.extend(vec!["-Rs".into(), "--noconfirm".into()]);
-                                }
-                                args.extend(app.prompt_targets.clone());
+                                    backend_pkg_mgr.build_remove(&target_refs)
+                                };
 
-                                let (abort_tx, abort_rx) = mpsc::channel(1);
-                                app.abort_tx = Some(abort_tx);
-                                spawn_pacman(tx.clone(), args, app.prompt_type.clone(), abort_rx);
+                                match plan_res {
+                                    Ok(plan) => {
+                                        let (abort_tx, abort_rx) = mpsc::channel(1);
+                                        app.abort_tx = Some(abort_tx);
+                                        spawn_command_plan(
+                                            tx.clone(),
+                                            plan,
+                                            app.prompt_type.clone(),
+                                            abort_rx,
+                                        );
+                                    }
+                                    Err(e) => {
+                                        app.transaction_logs.push(format!("error: {e}"));
+                                        let _ = tx.try_send(TuiEvent::TransactionFailed);
+                                        let _ = tx.try_send(TuiEvent::CloseTransaction);
+                                    }
+                                }
 
                                 app.selected_packages.clear();
                                 app.prompt_targets.clear();
@@ -566,59 +588,62 @@ where
                                 app.transaction_logs.clear();
                                 app.progress = 0;
 
-                                let (abort_tx, abort_rx) = mpsc::channel(1);
-                                app.abort_tx = Some(abort_tx);
-                                spawn_pacman(
-                                    tx.clone(),
-                                    vec!["pacman".into(), "-Sy".into(), "--noconfirm".into()],
-                                    "syncing repositories".into(),
-                                    abort_rx,
-                                );
+                                match backend_pkg_mgr.build_update() {
+                                    Ok(plan) => {
+                                        let (abort_tx, abort_rx) = mpsc::channel(1);
+                                        app.abort_tx = Some(abort_tx);
+                                        spawn_command_plan(
+                                            tx.clone(),
+                                            plan,
+                                            "syncing repositories".into(),
+                                            abort_rx,
+                                        );
+                                    }
+                                    Err(e) => {
+                                        app.transaction_logs.push(format!("error: {e}"));
+                                        let _ = tx.try_send(TuiEvent::TransactionFailed);
+                                        let _ = tx.try_send(TuiEvent::CloseTransaction);
+                                    }
+                                }
                             }
 
                             KeyCode::Char('o') => {
-                                if let Ok(output) =
-                                    std::process::Command::new("pacman").arg("-Qdtq").output()
-                                {
-                                    let stdout = String::from_utf8_lossy(&output.stdout);
-                                    let orphans: Vec<String> = stdout
-                                        .split_whitespace()
-                                        .map(std::string::ToString::to_string)
-                                        .collect();
+                                let orphans =
+                                    backend_pkg_mgr.list_orphans().await.unwrap_or_default();
+                                app.is_installing = true;
+                                app.transaction_logs.clear();
+                                app.progress = 0;
 
-                                    app.is_installing = true;
-                                    app.transaction_logs.clear();
-                                    app.progress = 0;
+                                if orphans.is_empty() {
+                                    app.current_action = "system clean".to_string();
+                                    app.progress = 100;
+                                    app.transaction_logs
+                                        .push("no orphaned packages to remove.".to_string());
 
-                                    if orphans.is_empty() {
-                                        app.current_action = "system clean".to_string();
-                                        app.progress = 100;
-                                        app.transaction_logs
-                                            .push("no orphaned packages to remove.".to_string());
-
-                                        let tx_clone = tx.clone();
-                                        tokio::spawn(async move {
-                                            tokio::time::sleep(Duration::from_secs(2)).await;
-                                            let _ = tx_clone.send(TuiEvent::CloseTransaction).await;
-                                        });
-                                    } else {
-                                        app.current_action =
-                                            format!("sweeping {} orphans...", orphans.len());
-                                        let mut args = vec![
-                                            "pacman".into(),
-                                            "-Rns".into(),
-                                            "--noconfirm".into(),
-                                        ];
-                                        args.extend(orphans);
-
-                                        let (abort_tx, abort_rx) = mpsc::channel(1);
-                                        app.abort_tx = Some(abort_tx);
-                                        spawn_pacman(
-                                            tx.clone(),
-                                            args,
-                                            "cleaning orphans".into(),
-                                            abort_rx,
-                                        );
+                                    let tx_clone = tx.clone();
+                                    tokio::spawn(async move {
+                                        tokio::time::sleep(Duration::from_secs(2)).await;
+                                        let _ = tx_clone.send(TuiEvent::CloseTransaction).await;
+                                    });
+                                } else {
+                                    app.current_action =
+                                        format!("sweeping {} orphans...", orphans.len());
+                                    match backend_pkg_mgr.build_clean_orphans() {
+                                        Ok(plan) => {
+                                            let (abort_tx, abort_rx) = mpsc::channel(1);
+                                            app.abort_tx = Some(abort_tx);
+                                            spawn_command_plan(
+                                                tx.clone(),
+                                                plan,
+                                                "cleaning orphans".into(),
+                                                abort_rx,
+                                            );
+                                        }
+                                        Err(e) => {
+                                            app.transaction_logs.push(format!("error: {e}"));
+                                            let _ = tx.try_send(TuiEvent::TransactionFailed);
+                                            let _ = tx.try_send(TuiEvent::CloseTransaction);
+                                        }
                                     }
                                 }
                             }
@@ -628,30 +653,23 @@ where
                                 app.transaction_logs.clear();
                                 app.progress = 0;
 
-                                let priv_cmd = crate::core::resolve_privilege_cmd();
-                                let (rm_prog, rm_args) = crate::core::build_privileged_invocation(
-                                    &priv_cmd,
-                                    "sh",
-                                    &[
-                                        "-c".into(),
-                                        "rm -rf /var/cache/pacman/pkg/download-*".into(),
-                                    ],
-                                    &[],
-                                );
-                                let _ = std::process::Command::new(rm_prog)
-                                    .args(&rm_args)
-                                    .stdout(std::process::Stdio::null())
-                                    .stderr(std::process::Stdio::null())
-                                    .status();
-
-                                let (abort_tx, abort_rx) = mpsc::channel(1);
-                                app.abort_tx = Some(abort_tx);
-                                spawn_pacman(
-                                    tx.clone(),
-                                    vec!["pacman".into(), "-Sc".into(), "--noconfirm".into()],
-                                    "cleaning cache".into(),
-                                    abort_rx,
-                                );
+                                match backend_pkg_mgr.build_clean() {
+                                    Ok(plan) => {
+                                        let (abort_tx, abort_rx) = mpsc::channel(1);
+                                        app.abort_tx = Some(abort_tx);
+                                        spawn_command_plan(
+                                            tx.clone(),
+                                            plan,
+                                            "cleaning cache".into(),
+                                            abort_rx,
+                                        );
+                                    }
+                                    Err(e) => {
+                                        app.transaction_logs.push(format!("error: {e}"));
+                                        let _ = tx.try_send(TuiEvent::TransactionFailed);
+                                        let _ = tx.try_send(TuiEvent::CloseTransaction);
+                                    }
+                                }
                             }
 
                             KeyCode::Char('n') => {
@@ -718,9 +736,11 @@ where
                                     app.input_mode = InputMode::Editing;
                                 }
                                 KeyCode::Char('r') => {
-                                    app.is_fetching_news = true;
-                                    app.news_page = 1;
-                                    fetch_arch_news(tx.clone(), 1);
+                                    if app.backend_name == "pacman" {
+                                        app.is_fetching_news = true;
+                                        app.news_page = 1;
+                                        fetch_arch_news(tx.clone(), 1);
+                                    }
                                 }
                                 KeyCode::Tab | KeyCode::Enter => {
                                     app.news_focus = if app.news_focus == NewsFocus::List {
@@ -743,7 +763,8 @@ where
                                         app.news_scroll = 0;
 
                                         let needed_index = app.news_page * page_size;
-                                        if needed_index > app.news_items.len()
+                                        if app.backend_name == "pacman"
+                                            && needed_index > app.news_items.len()
                                             && app.news_items.len() < app.news_total_count
                                         {
                                             let next_web_page = (app.news_items.len() / 50) + 1;
@@ -841,6 +862,10 @@ where
                                                     l = l[1..].trim();
                                                 }
                                                 if l.starts_with("pacman ")
+                                                    || l.starts_with("apt ")
+                                                    || l.starts_with("apt-get ")
+                                                    || l.starts_with("dnf ")
+                                                    || l.starts_with("dnf5 ")
                                                     || l.starts_with("systemctl ")
                                                     || l.starts_with("mkinitcpio ")
                                                     || l.starts_with("grub-install ")
@@ -1446,35 +1471,30 @@ where
                                 let tx_clone = tx.clone();
                                 let pkg_name = new_pkg.clone();
                                 tokio::spawn(async move {
-                                    let mut cmd = tokio::process::Command::new("pacman");
-                                    cmd.arg("-Qi").arg(&pkg_name);
                                     let mut info = String::new();
-                                    if let Ok(res) = cmd.output().await {
-                                        if res.status.success() {
-                                            info = String::from_utf8_lossy(&res.stdout).to_string();
-                                        } else {
-                                            let mut cmd2 = tokio::process::Command::new("pacman");
-                                            cmd2.arg("-Si").arg(&pkg_name);
-                                            if let Ok(res2) = cmd2.output().await {
-                                                info = String::from_utf8_lossy(&res2.stdout)
-                                                    .to_string();
-                                            }
-                                        }
-                                    }
-
                                     let mut deps = Vec::new();
-                                    for line in info.lines() {
-                                        if (line.starts_with("Depends On")
-                                            || line.starts_with("Optional Deps")
-                                            || line.starts_with("Required By"))
-                                            && let Some((_, val)) = line.split_once(':')
-                                        {
-                                            for dep in val.split_whitespace() {
-                                                if dep != "None" {
-                                                    deps.push(dep.to_string());
-                                                }
-                                            }
+                                    if let Ok(b) = crate::backend::detect_backend()
+                                        && let Ok(Some(d)) = b.details(&pkg_name).await
+                                    {
+                                        info.push_str(&format!(
+                                            "Name: {}\nVersion: {}\nRepository: {}\n",
+                                            d.package.name, d.package.version, d.package.repo
+                                        ));
+                                        if d.package.size_mb > 0.0 {
+                                            info.push_str(&format!(
+                                                "Installed Size: {:.2} MiB\n",
+                                                d.package.size_mb
+                                            ));
                                         }
+                                        if let Some(reason) = &d.install_reason {
+                                            info.push_str(&format!("Install Reason: {reason}\n"));
+                                        }
+                                        if let Some(desc) = &d.package.desc {
+                                            info.push_str(&format!("Description: {desc}\n"));
+                                        }
+                                        deps.extend(d.depends);
+                                        deps.extend(d.opt_depends);
+                                        deps.extend(d.required_by);
                                     }
                                     let _ = tx_clone
                                         .send(TuiEvent::BrowserInfoLoaded(pkg_name, info, deps))
@@ -1490,21 +1510,13 @@ where
                                 let tx_clone = tx.clone();
                                 let pkg_name = new_pkg.clone();
                                 tokio::spawn(async move {
-                                    let mut cmd = tokio::process::Command::new("pacman");
-                                    cmd.arg("-Ql").arg(&pkg_name);
-                                    let mut files = Vec::new();
-                                    if let Ok(res) = cmd.output().await {
-                                        if res.status.success() {
-                                            files = String::from_utf8_lossy(&res.stdout)
-                                                .lines()
-                                                .map(|l| {
-                                                    l.replace(&pkg_name, "").trim().to_string()
-                                                })
-                                                .collect();
-                                        } else {
-                                            files.push("no files available (package might not be installed).".to_string());
-                                        }
-                                    }
+                                    let files = match crate::backend::detect_backend() {
+                                        Ok(b) => match b.list_files(&pkg_name).await {
+                                            Ok(f) if !f.is_empty() => f,
+                                            _ => vec!["no files available (package might not be installed).".to_string()],
+                                        },
+                                        Err(_) => vec!["backend unavailable.".to_string()],
+                                    };
                                     let _ = tx_clone
                                         .send(TuiEvent::BrowserFilesLoaded(pkg_name, files))
                                         .await;
