@@ -1,10 +1,11 @@
 pub mod parser;
 use crate::backend::traits::{
     BackendError, Capabilities, CommandPlan, ConflictInfo, ExternalResolution, HistoryEntry,
-    InstallSummary, LogEntry, PackageManager, SystemStats, TxOptions,
+    InstallSummary, LogEntry, PackageDetails, PackageManager, SystemStats, TxOptions,
 };
 use crate::core::package::PackageModel;
 use async_trait::async_trait;
+use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 
 pub fn handle_apt_error(code: i32, msg: String) -> BackendError {
@@ -47,6 +48,33 @@ fn apply_apt_opts(args: &mut Vec<String>, opts: &TxOptions) {
     }
 }
 
+fn apt_cmd(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.env("LC_ALL", "C.UTF-8").stdout(Stdio::piped());
+    cmd
+}
+
+async fn installed_packages_map() -> HashMap<String, PackageModel> {
+    let Ok(output) = apt_cmd("dpkg-query")
+        .args([
+            "-W",
+            "-f=${binary:Package}\t${Version}\t${Status}\t${Installed-Size}\n",
+        ])
+        .output()
+        .await
+    else {
+        return HashMap::new();
+    };
+    if !output.status.success() {
+        return HashMap::new();
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parser::parse_dpkg_query_list(&stdout)
+        .into_iter()
+        .map(|p| (p.name.clone(), p))
+        .collect()
+}
+
 pub struct AptBackend;
 
 #[async_trait]
@@ -66,41 +94,120 @@ impl PackageManager for AptBackend {
     }
 
     async fn search(&self, query: &str) -> Result<Vec<PackageModel>, BackendError> {
-        let output = Command::new("apt-cache")
-            .arg("search")
-            .arg("--names-only")
-            .arg(query)
-            .stdout(Stdio::piped())
-            .output()
-            .await
-            .map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
+        let (search_res, installed_map) = tokio::join!(
+            apt_cmd("apt-cache")
+                .args(["search", "--names-only", query])
+                .output(),
+            installed_packages_map()
+        );
+        let output =
+            search_res.map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(parser::parse_apt_cache_search(&stdout))
+        let mut results = parser::parse_apt_cache_search(&stdout);
+        for pkg in &mut results {
+            if let Some(inst) = installed_map.get(&pkg.name) {
+                pkg.is_installed = true;
+                pkg.version = inst.version.clone();
+                pkg.size_mb = inst.size_mb;
+            }
+        }
+        Ok(results)
     }
 
     async fn info(&self, package: &str) -> Result<Option<PackageModel>, BackendError> {
-        let output = Command::new("apt-cache")
-            .arg("show")
-            .arg(package)
-            .stdout(Stdio::piped())
-            .output()
-            .await
-            .map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
+        Ok(self.details(package).await?.map(|d| d.package))
+    }
 
-        if !output.status.success() {
-            return Ok(None);
+    async fn details(&self, package: &str) -> Result<Option<PackageDetails>, BackendError> {
+        let (show_res, dpkg_res, manual_res, rdepends_res) = tokio::join!(
+            apt_cmd("apt-cache").args(["show", package]).output(),
+            apt_cmd("dpkg-query")
+                .args([
+                    "-W",
+                    "-f=${Version}\t${Status}\t${Installed-Size}\n",
+                    package
+                ])
+                .output(),
+            apt_cmd("apt-mark").args(["showmanual", package]).output(),
+            apt_cmd("apt-cache")
+                .args([
+                    "rdepends",
+                    "--installed",
+                    "--no-replaces",
+                    "--no-suggests",
+                    "--no-conflicts",
+                    package,
+                ])
+                .output()
+        );
+
+        let output =
+            show_res.map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
+        let show_stdout = String::from_utf8_lossy(&output.stdout);
+        let mut details = if output.status.success() {
+            parser::parse_apt_cache_show_details(&show_stdout, package)
+        } else {
+            None
+        };
+
+        if let Ok(dpkg_out) = dpkg_res
+            && dpkg_out.status.success()
+        {
+            let line = String::from_utf8_lossy(&dpkg_out.stdout);
+            let parts: Vec<&str> = line.trim().split('\t').collect();
+            if parts.len() >= 2 && parts[1].contains("installed") {
+                let d = details.get_or_insert_with(|| PackageDetails {
+                    package: PackageModel {
+                        name: parser::strip_arch(package),
+                        version: parts[0].to_string(),
+                        repo: "local".to_string(),
+                        is_installed: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                d.package.is_installed = true;
+                d.package.version = parts[0].to_string();
+                if let Some(kib) = parts.get(2).and_then(|s| s.trim().parse::<f64>().ok())
+                    && d.package.size_mb == 0.0
+                {
+                    d.package.size_mb = kib / 1024.0;
+                }
+                let is_manual = manual_res
+                    .as_ref()
+                    .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty());
+                d.install_reason = Some(
+                    if is_manual {
+                        "Explicitly installed"
+                    } else {
+                        "Installed as a dependency"
+                    }
+                    .to_string(),
+                );
+            }
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(parser::parse_apt_cache_show(&stdout, package))
+        if let Some(ref mut d) = details
+            && let Ok(rdep_out) = rdepends_res
+            && rdep_out.status.success()
+        {
+            d.required_by = String::from_utf8_lossy(&rdep_out.stdout)
+                .lines()
+                .filter(|l| l.starts_with(' '))
+                .map(|l| parser::strip_arch(l.trim().trim_start_matches('|')))
+                .collect();
+        }
+
+        Ok(details)
     }
 
     async fn list_installed(&self) -> Result<Vec<PackageModel>, BackendError> {
-        let output = Command::new("dpkg-query")
-            .arg("-W")
-            .arg("-f=${binary:Package}\t${Version}\t${Status}\n")
-            .stdout(Stdio::piped())
+        let output = apt_cmd("dpkg-query")
+            .args([
+                "-W",
+                "-f=${binary:Package}\t${Version}\t${Status}\t${Installed-Size}\n",
+            ])
             .output()
             .await
             .map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
@@ -116,18 +223,80 @@ impl PackageManager for AptBackend {
         Ok(parser::parse_dpkg_query_list(&stdout))
     }
 
+    async fn list_installed_filtered(
+        &self,
+        explicit: bool,
+        deps: bool,
+        foreign: bool,
+    ) -> Result<Vec<PackageModel>, BackendError> {
+        let mut installed = self.list_installed().await?;
+        if explicit && !deps {
+            if let Ok(out) = apt_cmd("apt-mark").arg("showmanual").output().await {
+                let manual: HashSet<String> = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(parser::strip_arch)
+                    .collect();
+                installed.retain(|p| manual.contains(&p.name));
+            }
+        } else if deps
+            && !explicit
+            && let Ok(out) = apt_cmd("apt-mark").arg("showauto").output().await
+        {
+            let auto: HashSet<String> = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(parser::strip_arch)
+                .collect();
+            installed.retain(|p| auto.contains(&p.name));
+        }
+
+        if foreign && let Ok(out) = apt_cmd("apt-cache").arg("pkgnames").output().await {
+            let repo_names: HashSet<String> = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(parser::strip_arch)
+                .collect();
+            // Packages absent from apt-cache indexes originate from local .deb installs.
+            if !repo_names.is_empty() {
+                installed.retain(|p| !repo_names.contains(&p.name));
+            }
+        }
+
+        Ok(installed)
+    }
+
     async fn get_all_packages(&self) -> Result<(Vec<PackageModel>, usize, usize), BackendError> {
-        let installed = self.list_installed().await?;
-        let count = installed.len();
-        Ok((installed, count, 0))
+        let (installed_map, dump_res, updates_res) = tokio::join!(
+            installed_packages_map(),
+            apt_cmd("apt-cache").arg("dumpavail").output(),
+            self.check_native_updates()
+        );
+
+        let updates = updates_res.unwrap_or_default();
+        let updates_count = updates.len();
+        let upgradable: HashSet<String> = updates.into_iter().map(|(n, _, _)| n).collect();
+
+        let all = match dump_res {
+            Ok(out) if out.status.success() => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                parser::parse_apt_dumpavail(&stdout, &installed_map, &upgradable)
+            }
+            _ => installed_map
+                .into_values()
+                .map(|mut p| {
+                    p.is_upgradable = upgradable.contains(&p.name);
+                    p
+                })
+                .collect(),
+        };
+        let total = all.len();
+        Ok((all, total, updates_count))
     }
 
     async fn get_install_summaries(
         &self,
         packages: &[&str],
     ) -> Result<Vec<InstallSummary>, BackendError> {
-        let mut cmd = Command::new("apt-get");
-        cmd.arg("install").arg("-s").arg("-V");
+        let mut cmd = apt_cmd("apt-get");
+        cmd.args(["install", "-s", "-V", "-o", "Debug::NoLocking=true"]);
         for pkg in packages {
             cmd.arg(pkg);
         }
@@ -135,17 +304,23 @@ impl PackageManager for AptBackend {
             .output()
             .await
             .map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
-        let _stdout = String::from_utf8_lossy(&output.stdout);
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         Ok(parser::parse_apt_get_install_dry_run(&stdout))
     }
 
-    async fn detect_conflicts(
-        &self,
-        _packages: &[&str],
-    ) -> Result<Vec<ConflictInfo>, BackendError> {
-        Ok(Vec::new()) // Mock for now
+    async fn detect_conflicts(&self, packages: &[&str]) -> Result<Vec<ConflictInfo>, BackendError> {
+        let mut cmd = apt_cmd("apt-get");
+        cmd.args(["install", "-s", "-o", "Debug::NoLocking=true"]);
+        for pkg in packages {
+            cmd.arg(pkg);
+        }
+        let output = cmd
+            .output()
+            .await
+            .map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(parser::parse_apt_conflicts(&stdout, packages))
     }
 
     async fn resolve_external(
@@ -273,7 +448,12 @@ impl PackageManager for AptBackend {
     }
 
     fn build_clean(&self) -> Result<CommandPlan, BackendError> {
-        Ok(apt_plan("apt-get", vec!["clean".to_string()], true))
+        self.build_clean_keep(0)
+    }
+
+    fn build_clean_keep(&self, keep: usize) -> Result<CommandPlan, BackendError> {
+        let sub = if keep == 0 { "clean" } else { "autoclean" };
+        Ok(apt_plan("apt-get", vec![sub.to_string()], true))
     }
 
     fn build_clean_orphans(&self) -> Result<CommandPlan, BackendError> {
@@ -322,48 +502,88 @@ impl PackageManager for AptBackend {
         ))
     }
 
+    async fn toggle_mark(
+        &self,
+        package: &str,
+    ) -> Result<(CommandPlan, &'static str), BackendError> {
+        let out = apt_cmd("apt-mark")
+            .args(["showmanual", package])
+            .output()
+            .await
+            .map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
+        if !String::from_utf8_lossy(&out.stdout).trim().is_empty() {
+            Ok((self.build_mark_dependency(package)?, "dependency"))
+        } else {
+            Ok((self.build_mark_explicit(package)?, "explicit"))
+        }
+    }
+
+    async fn check_native_updates(&self) -> Result<Vec<(String, String, String)>, BackendError> {
+        let output = apt_cmd("apt-get")
+            .args(["-s", "-o", "Debug::NoLocking=true", "upgrade"])
+            .output()
+            .await
+            .map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
+        if !output.status.success() {
+            return Ok(Vec::new());
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(parser::parse_apt_upgrades(&stdout))
+    }
+
     async fn get_orphan_count(&self) -> Result<usize, BackendError> {
-        let output = Command::new("apt-get")
-            .arg("-s")
-            .arg("autoremove")
+        let output = apt_cmd("apt-get")
+            .args(["-s", "-o", "Debug::NoLocking=true", "autoremove"])
             .output()
             .await
             .map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let mut count = 0;
-        let mut in_rem = false;
-        for line in stdout.lines() {
-            if line.starts_with("The following packages will be REMOVED:") {
-                in_rem = true;
-            } else if line.starts_with("0 upgraded") {
-                in_rem = false;
-            } else if in_rem && line.starts_with("  ") {
-                count += line.split_whitespace().count();
-            }
-        }
-        Ok(count)
+        Ok(parser::parse_apt_autoremove(&stdout).len())
+    }
+
+    async fn list_orphans(&self) -> Result<Vec<PackageModel>, BackendError> {
+        let (autoremove_res, installed_map) = tokio::join!(
+            apt_cmd("apt-get")
+                .args(["-s", "-o", "Debug::NoLocking=true", "autoremove"])
+                .output(),
+            installed_packages_map()
+        );
+        let output =
+            autoremove_res.map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let names = parser::parse_apt_autoremove(&stdout);
+        Ok(names
+            .into_iter()
+            .map(|name| {
+                installed_map.get(&name).cloned().unwrap_or(PackageModel {
+                    name,
+                    version: "Unknown".to_string(),
+                    repo: "local".to_string(),
+                    is_installed: true,
+                    ..Default::default()
+                })
+            })
+            .collect())
     }
 
     async fn owns_file(&self, path: &str) -> Result<Option<PackageModel>, BackendError> {
-        let output = Command::new("dpkg")
-            .arg("-S")
-            .arg(path)
+        let output = apt_cmd("dpkg")
+            .args(["-S", path])
             .output()
             .await
             .map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
         if output.status.success() {
             let stdout = String::from_utf8_lossy(&output.stdout);
             if let Some(pkg) = stdout.split(':').next() {
-                return self.info(pkg).await;
+                return self.info(pkg.trim()).await;
             }
         }
         Ok(None)
     }
 
     async fn list_files(&self, package: &str) -> Result<Vec<String>, BackendError> {
-        let output = Command::new("dpkg")
-            .arg("-L")
-            .arg(package)
+        let output = apt_cmd("dpkg")
+            .args(["-L", package])
             .output()
             .await
             .map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
@@ -372,9 +592,8 @@ impl PackageManager for AptBackend {
     }
 
     async fn locate_file(&self, query: &str) -> Result<Vec<String>, BackendError> {
-        let output = Command::new("apt-file")
-            .arg("search")
-            .arg(query)
+        let output = apt_cmd("apt-file")
+            .args(["search", query])
             .output()
             .await
             .map_err(|_| BackendError::NotSupported("apt-file is not installed".into()))?;
@@ -388,13 +607,18 @@ impl PackageManager for AptBackend {
         ))
     }
 
-    async fn get_history(&self, _limit: usize) -> Result<Vec<HistoryEntry>, BackendError> {
-        // Implement parsing of /var/log/apt/history.log
-        Ok(Vec::new())
+    async fn get_history(&self, limit: usize) -> Result<Vec<HistoryEntry>, BackendError> {
+        let Ok(content) = std::fs::read_to_string("/var/log/apt/history.log") else {
+            return Ok(Vec::new());
+        };
+        let mut entries = parser::parse_history_log(&content);
+        entries.reverse();
+        entries.truncate(limit);
+        Ok(entries)
     }
 
     async fn get_log(&self, lines: usize) -> Result<Vec<LogEntry>, BackendError> {
-        let output = Command::new("tail")
+        let output = apt_cmd("tail")
             .args(["-n", &lines.to_string(), "/var/log/apt/term.log"])
             .output()
             .await
@@ -410,16 +634,13 @@ impl PackageManager for AptBackend {
     }
 
     async fn get_stats(&self) -> Result<SystemStats, BackendError> {
-        let explicit = Command::new("apt-mark")
-            .arg("showmanual")
-            .output()
-            .await
-            .map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
-        let auto = Command::new("apt-mark")
-            .arg("showauto")
-            .output()
-            .await
-            .map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
+        let (explicit, auto) = tokio::join!(
+            apt_cmd("apt-mark").arg("showmanual").output(),
+            apt_cmd("apt-mark").arg("showauto").output()
+        );
+        let explicit =
+            explicit.map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
+        let auto = auto.map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
         let explicit_count = String::from_utf8_lossy(&explicit.stdout).lines().count();
         let auto_count = String::from_utf8_lossy(&auto.stdout).lines().count();
         Ok(SystemStats {
