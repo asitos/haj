@@ -14,7 +14,6 @@ pub enum SourceScope {
     version = "0.3.3",
     about = "the beautiful, cross-distro package manager and tui.",
     long_about = None,
-    disable_help_subcommand = true,
     disable_version_flag = true,
     help_template = "\
 {about}
@@ -22,34 +21,36 @@ pub enum SourceScope {
 Usage: \x1b[36;1mhaj\x1b[0m [OPTIONS] <COMMAND>
 
 Commands (alias):
-  \x1b[36;1mtui (t)\x1b[0m                         launch the interactive package manager dashboard
+  \x1b[36;1mtui (t)\x1b[0m                         launch the interactive tui dashboard
 
-  \x1b[36;1mupdate (up/sync/refresh)\x1b[0m        synchronize remote repositories
-  \x1b[36;1mupgrade (jump)\x1b[0m [pkg]            upgrade system or specific packages [--no-sync]
-  \x1b[36;1minstall/add (i/a)\x1b[0m <pkg|file>    install packages or local archive [--from aur|repo]
-  \x1b[36;1mremove (rm/toss/uninstall/drop)\x1b[0m <pkg>  remove packages & unneeded dependencies
-  \x1b[36;1msearch (s/find)\x1b[0m <query>         search repositories & AUR
-  \x1b[36;1mshow (info/about/describe)\x1b[0m <pkg>  show detailed package information
-  \x1b[36;1mgroup (g)\x1b[0m <name>                browse and install package groups/meta-packages
-  \x1b[36;1mlist (ls)\x1b[0m [filter]              list packages (explicit|deps|aur|orphans|updates)
-  \x1b[36;1mstats (st)\x1b[0m                      show system health and package statistics
-  \x1b[36;1mload (l)\x1b[0m <path>                 install a local package archive (.pkg.tar.zst)
-  \x1b[36;1mfetch (f/download/get)\x1b[0m <pkg>    download a package without installing
-  \x1b[36;1mdowngrade (sink/rollback)\x1b[0m <pkg> [to <ver>]  downgrade an installed package
+  \x1b[36;1mupdate (sync/up)\x1b[0m                synchronize remote repositories
+  \x1b[36;1mupgrade (jump)\x1b[0m [pkg]            upgrade system or packages [--no-sync]
+  \x1b[36;1minstall/add (i/a)\x1b[0m <pkg|file>    install packages or local archive
+  \x1b[36;1mremove (rm/toss)\x1b[0m <pkg>          remove packages & unneeded deps
+  \x1b[36;1msearch (s/find)\x1b[0m <query>         search repositories & external
+  \x1b[36;1mshow (info/about)\x1b[0m <pkg>         show detailed package information
+  \x1b[36;1mgroup (g)\x1b[0m <name>                browse & install package groups
+  \x1b[36;1mlist (ls)\x1b[0m [filter]              list (explicit|deps|aur|orphans|updates)
+  \x1b[36;1mstats (st)\x1b[0m                      show system health and statistics
+  \x1b[36;1mload (l)\x1b[0m <path>                 install a local package archive
+  \x1b[36;1mfetch (f/get)\x1b[0m <pkg>             download packages without installing
+  \x1b[36;1mdowngrade (sink)\x1b[0m <pkg> [ver]    downgrade an installed package
 
-  \x1b[36;1mowns (ow/owner/which)\x1b[0m <path>    find which installed package owns a file ('who owns')
-  \x1b[36;1mfiles (lf)\x1b[0m [in|of] <pkg>        list files installed by a package ('list files')
-  \x1b[36;1mlocate (loc/where/find-file)\x1b[0m <query>  search repositories for a file (pacman -F)
+  \x1b[36;1mowns (ow/which)\x1b[0m <path>          find which package owns a file
+  \x1b[36;1mfiles (lf)\x1b[0m [in|of] <pkg>        list files owned by a package
+  \x1b[36;1mlocate (loc/where)\x1b[0m <query>      search repositories for a file
 
-  \x1b[36;1mhistory (h)\x1b[0m [-l <n>]            show recent package changes
-  \x1b[36;1morphan (o/orphans/prune)\x1b[0m        list or remove orphaned dependencies
-  \x1b[36;1mclean (c)\x1b[0m [cache|orphans]       clean package cache [-k <n>] or orphans
-  \x1b[36;1mmark (m)\x1b[0m <pkg> [as explicit|dep]  set or toggle a package's install reason
-  \x1b[36;1mdiff (pn/pacnew/merge)\x1b[0m          interactively manage and merge .pacnew files
-  \x1b[36;1mpkgbuild (pb)\x1b[0m <pkg>             read PKGBUILD of an AUR package
+  \x1b[36;1mhistory (h)\x1b[0m [-l <n>]            show recent package transactions
+  \x1b[36;1morphan (o/prune)\x1b[0m                list or prune orphaned dependencies
+  \x1b[36;1mclean (c)\x1b[0m [cache|orphans]       clean cache [-k <n>] or orphans
+  \x1b[36;1mmark (m)\x1b[0m <pkg> [as exp|dep]     set or toggle package install reason
+  \x1b[36;1mdiff (pn/merge)\x1b[0m                 interactively merge config files
+  \x1b[36;1mpkgbuild (pb)\x1b[0m <pkg>             inspect PKGBUILD of an AUR package
 
 Options:
-{options}"
+{options}
+
+run 'haj <cmd> --help' for subcommands, or 'man haj' for all aliases & docs."
 )]
 #[command(
     name = "haj",
@@ -60,16 +61,22 @@ pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Commands>,
 
-    /// restrict operations to the aur
+    /// restrict operations to aur/external sources
     #[arg(short = 'a', long, global = true)]
     pub aur: bool,
 
-    /// restrict operations to arch repositories
+    /// restrict operations to native repositories
     #[arg(short = 'r', long, global = true)]
     pub repo: bool,
 
-    /// restrict operations to a specific source (aur or repo)
-    #[arg(long, global = true, value_enum, value_name = "SOURCE")]
+    /// restrict source ('aur' or 'repo')
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        hide_possible_values = true,
+        value_name = "SOURCE"
+    )]
     pub from: Option<SourceScope>,
 
     /// bypass all confirmation prompts
@@ -80,11 +87,17 @@ pub struct Cli {
     #[arg(short = 'n', long, global = true)]
     pub needed: bool,
 
-    /// ignore a package upgrade (comma-separated: pkg1,pkg2)
-    #[arg(short = 'i', long, global = true, value_delimiter = ',')]
+    /// ignore upgrades (comma-separated: pkg1,pkg2)
+    #[arg(
+        short = 'i',
+        long,
+        global = true,
+        value_delimiter = ',',
+        value_name = "PKG"
+    )]
     pub ignore: Vec<String>,
 
-    /// specify an alternate pacman config file
+    /// specify an alternate config file
     #[arg(short = 'c', long, global = true, value_name = "PATH")]
     pub config: Option<String>,
 
@@ -96,7 +109,7 @@ pub struct Cli {
     #[arg(short, long, global = true)]
     pub verbose: bool,
 
-    /// preview a command without modifying the system
+    /// preview without modifying the system
     #[arg(short = 'd', long, global = true)]
     pub dry_run: bool,
 
@@ -711,6 +724,7 @@ const KNOWN_VERBS: &[&str] = &[
     "pkgbuild",
     "pb",
     "completions",
+    "help",
 ];
 
 fn takes_flag_value(arg: &str) -> bool {
@@ -867,6 +881,40 @@ pub fn normalize_args(raw: Vec<String>) -> Vec<String> {
     out
 }
 
+/// Compact top-level `-h` summary designed to fit cleanly in a 24x80 terminal.
+pub fn short_help_text() -> &'static str {
+    "\
+the beautiful, cross-distro package manager and tui.
+
+Usage: \x1b[36;1mhaj\x1b[0m [OPTIONS] <COMMAND>
+
+Core: tui (t), sync (up), jump (upgrade), add (i), rm (toss), s (find),
+      show (info), ls (list), st (stats), h (history), o (orphan), c (clean)
+More: group, load, fetch, downgrade (sink), owns, files, locate, mark, diff
+
+Options:
+  -a, --aur        restrict to aur/external sources
+  -r, --repo       restrict to native repositories
+  -y, --noconfirm  bypass confirmation prompts
+  -n, --needed     skip up-to-date packages
+  -d, --dry-run    preview without modifying the system
+  -V, --version    show version info
+  -h, --help       compact help ('--help' for full command list)
+
+run 'haj --help', 'haj <cmd> --help', or 'man haj' for details."
+}
+
+/// Returns true for top-level `haj -h` without invoking `--help` or a subcommand first.
+pub fn is_short_help_request(args: &[String]) -> bool {
+    if args.len() < 2 || args.iter().any(|a| a == "--help") {
+        return false;
+    }
+    args[1..]
+        .iter()
+        .take_while(|a| a.starts_with('-'))
+        .any(|a| a == "-h")
+}
+
 pub fn parse_cli() -> Result<Cli, clap::Error> {
     let raw: Vec<String> = std::env::args_os()
         .map(|s| s.to_string_lossy().into_owned())
@@ -928,5 +976,43 @@ mod tests {
             norm(&["haj", "text", "to", "speech"]),
             vec!["haj", "text", "to", "speech"]
         );
+    }
+
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                for n in chars.by_ref() {
+                    if n == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn test_help_outputs_fit_80_columns() {
+        for line in strip_ansi(short_help_text()).lines() {
+            assert!(line.len() <= 80, "short -h line too wide: {line}");
+        }
+        assert!(short_help_text().lines().count() <= 20);
+
+        use clap::CommandFactory;
+        let long_help = Cli::command().render_long_help().to_string();
+        for line in strip_ansi(&long_help).lines() {
+            assert!(line.len() <= 80, "--help line exceeds 80 cols: {line}");
+        }
+        assert!(is_short_help_request(&["haj".into(), "-h".into()]));
+        assert!(!is_short_help_request(&["haj".into(), "--help".into()]));
+        assert!(!is_short_help_request(&[
+            "haj".into(),
+            "install".into(),
+            "-h".into()
+        ]));
     }
 }

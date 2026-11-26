@@ -151,3 +151,22 @@ fn test_cli_aliases() {
         );
     }
 }
+
+#[test]
+fn test_cli_short_help_is_compact_and_help_subcommand_works() {
+    let short_out = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .arg("-h")
+        .output()
+        .expect("Failed to execute haj -h");
+    assert!(short_out.status.success());
+    let short_str = str::from_utf8(&short_out.stdout).unwrap();
+    assert!(short_str.contains("Usage:"));
+    assert!(short_str.contains("Core:"));
+    assert!(short_str.lines().count() <= 22);
+
+    let sub_out = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .args(["help", "search"])
+        .output()
+        .expect("Failed to execute haj help search");
+    assert!(sub_out.status.success());
+}

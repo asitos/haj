@@ -177,10 +177,16 @@ async fn main() -> anyhow::Result<()> {
 
     let _haj_lock = lock_file;
 
+    let raw_args: Vec<String> = std::env::args_os()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    if crate::cli::is_short_help_request(&raw_args) {
+        println!("{}", crate::cli::short_help_text());
+        std::process::exit(0);
+    }
+
     let cli = crate::cli::parse_cli().unwrap_or_else(|e| {
-        if e.kind() == clap::error::ErrorKind::DisplayHelp
-            || e.kind() == clap::error::ErrorKind::DisplayVersion
-        {
+        if e.kind() == clap::error::ErrorKind::DisplayVersion {
             println!(
                 "\n{}",
                 include_str!("../resources/title.txt")
@@ -203,15 +209,14 @@ async fn main() -> anyhow::Result<()> {
     cli.verbose = cli.verbose || config.general.verbose;
 
     let active_command = cli.command.clone().unwrap_or_else(|| {
-        use clap::CommandFactory;
         println!(
-            "\n{}",
+            "\n{}\n{}",
             include_str!("../resources/title.txt")
                 .trim_end()
                 .cyan()
-                .bold()
+                .bold(),
+            crate::cli::short_help_text()
         );
-        let _ = Cli::command().print_help();
         std::process::exit(0);
     });
 
