@@ -21,15 +21,37 @@ fn safe_println(line: &str) -> bool {
     }
 }
 
-fn should_page_output(line_count: usize, terminal_height: u16, is_tty: bool) -> bool {
-    is_tty && terminal_height > 2 && line_count > (terminal_height as usize).saturating_sub(2)
+fn banner_prefix() -> String {
+    format!(
+        "\n{}\n",
+        include_str!("../resources/title.txt")
+            .trim_end()
+            .cyan()
+            .bold()
+    )
+}
+
+fn should_page_output(
+    line_count: usize,
+    terminal_height: u16,
+    is_tty: bool,
+    term_ok: bool,
+) -> bool {
+    is_tty
+        && term_ok
+        && terminal_height > 2
+        && line_count > (terminal_height as usize).saturating_sub(2)
 }
 
 fn print_or_page(content: &str) {
     use std::io::IsTerminal;
     let is_tty = std::io::stdout().is_terminal();
+    let term_ok = !matches!(
+        std::env::var("TERM").as_deref(),
+        Ok("") | Ok("dumb") | Err(_)
+    );
     let (_, height) = crossterm::terminal::size().unwrap_or((80, 24));
-    if should_page_output(content.lines().count(), height, is_tty)
+    if should_page_output(content.lines().count(), height, is_tty, term_ok)
         && let Ok(mut child) = std::process::Command::new("less")
             .args(["-R", "-F", "-X"])
             .stdin(std::process::Stdio::piped())
@@ -204,26 +226,17 @@ async fn main() -> anyhow::Result<()> {
         .map(|s| s.to_string_lossy().into_owned())
         .collect();
     if crate::cli::is_short_help_request(&raw_args) {
-        println!("{}", crate::cli::short_help_text());
+        println!("{}{}", banner_prefix(), crate::cli::short_help_text());
         std::process::exit(0);
     }
 
     let cli = crate::cli::parse_cli().unwrap_or_else(|e| {
         if e.kind() == clap::error::ErrorKind::DisplayHelp {
-            use std::io::IsTerminal;
-            if std::io::stdout().is_terminal() {
-                print_or_page(&e.render().ansi().to_string());
-                std::process::exit(0);
-            }
+            print_or_page(&format!("{}{}", banner_prefix(), e.render().ansi()));
+            std::process::exit(0);
         }
         if e.kind() == clap::error::ErrorKind::DisplayVersion {
-            println!(
-                "\n{}",
-                include_str!("../resources/title.txt")
-                    .trim_end()
-                    .cyan()
-                    .bold()
-            );
+            print!("{}", banner_prefix());
         }
         e.exit();
     });
@@ -239,14 +252,7 @@ async fn main() -> anyhow::Result<()> {
     cli.verbose = cli.verbose || config.general.verbose;
 
     let active_command = cli.command.clone().unwrap_or_else(|| {
-        println!(
-            "\n{}\n{}",
-            include_str!("../resources/title.txt")
-                .trim_end()
-                .cyan()
-                .bold(),
-            crate::cli::short_help_text()
-        );
+        println!("{}{}", banner_prefix(), crate::cli::short_help_text());
         std::process::exit(0);
     });
 
@@ -1223,9 +1229,10 @@ mod tests {
 
     #[test]
     fn test_should_page_output_thresholds() {
-        assert!(!super::should_page_output(50, 24, false));
-        assert!(!super::should_page_output(20, 24, true));
-        assert!(super::should_page_output(30, 24, true));
-        assert!(!super::should_page_output(30, 40, true));
+        assert!(!super::should_page_output(50, 24, false, true));
+        assert!(!super::should_page_output(50, 24, true, false));
+        assert!(!super::should_page_output(20, 24, true, true));
+        assert!(super::should_page_output(30, 24, true, true));
+        assert!(!super::should_page_output(30, 40, true, true));
     }
 }
