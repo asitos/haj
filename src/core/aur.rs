@@ -129,11 +129,14 @@ pub async fn build(pkg_name: &str, is_verbose: bool) -> anyhow::Result<PathBuf> 
             missing_deps.len()
         ));
 
-        let status = Command::new("sudo")
-            .arg("pacman")
-            .arg("-S")
-            .arg("--noconfirm")
-            .args(&missing_deps)
+        let mut args = vec!["-S".to_string(), "--noconfirm".to_string()];
+        args.extend(missing_deps.iter().cloned());
+        let priv_cmd = crate::core::resolve_privilege_cmd();
+        let (prog, final_args) =
+            crate::core::build_privileged_invocation(&priv_cmd, "pacman", &args, &[]);
+
+        let status = Command::new(prog)
+            .args(&final_args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

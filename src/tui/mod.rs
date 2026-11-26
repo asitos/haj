@@ -879,12 +879,7 @@ use events::run_app;
 use news_fetch::{fetch_arch_news, fetch_article_body};
 pub async fn run(backend_pkg_mgr: &dyn crate::backend::traits::PackageManager) -> Result<()> {
     println!("🦈 haj requires root privileges for package management.");
-    let status = std::process::Command::new("sudo").arg("-v").status()?;
-    if !status.success() {
-        return Err(anyhow::anyhow!(
-            "sudo authentication failed or was cancelled."
-        ));
-    }
+    crate::core::pre_auth_sync()?;
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;

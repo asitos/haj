@@ -23,14 +23,11 @@ where
 
     fetch_arch_news(tx.clone(), 1);
 
-    // Keep sudo timestamp alive in the background to prevent credential expiration
+    // Keep privilege escalation ticket alive in background to prevent credential expiry
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(45)).await;
-            let _ = tokio::process::Command::new("sudo")
-                .args(["-n", "-v"])
-                .status()
-                .await;
+            crate::core::refresh_privilege_ticket().await;
         }
     });
 
@@ -127,11 +124,11 @@ where
                 args.push("--color=never".into());
             }
 
-            let is_root = crate::core::is_root();
-            let (cmd_name, final_args) = if is_root {
+            let (cmd_name, final_args) = if crate::core::is_root() {
                 ("pacman".to_string(), args[1..].to_vec())
             } else {
-                ("sudo".to_string(), args)
+                let priv_cmd = crate::core::resolve_privilege_cmd();
+                crate::core::build_privileged_invocation(&priv_cmd, "pacman", &args[1..], &[])
             };
 
             let child_res = tokio::process::Command::new(cmd_name)
@@ -302,20 +299,24 @@ where
                     Some(()) = abort_rx.recv() => {
                         aborted = true;
                         if let Some(p) = pid {
-                            let _ = tokio::process::Command::new("sudo")
-                                .args(["-n", "kill", "-INT", &p.to_string()])
-                                .status()
-                                .await;
+                            let priv_cmd = crate::core::resolve_privilege_cmd();
+                            let priv_bin = crate::core::priv_bin_name(&priv_cmd);
+                            let mut int_cmd = tokio::process::Command::new(&priv_cmd);
+                            if matches!(priv_bin, "sudo" | "doas") {
+                                int_cmd.arg("-n");
+                            }
+                            let _ = int_cmd.args(["kill", "-INT", &p.to_string()]).status().await;
 
                             tokio::select! {
                                 s = child.wait() => {
                                     status = s.ok();
                                 }
                                 () = tokio::time::sleep(Duration::from_millis(500)) => {
-                                    let _ = tokio::process::Command::new("sudo")
-                                        .args(["-n", "kill", "-KILL", &p.to_string()])
-                                        .status()
-                                        .await;
+                                    let mut kill_cmd = tokio::process::Command::new(&priv_cmd);
+                                    if matches!(priv_bin, "sudo" | "doas") {
+                                        kill_cmd.arg("-n");
+                                    }
+                                    let _ = kill_cmd.args(["kill", "-KILL", &p.to_string()]).status().await;
                                     tokio::select! {
                                         s = child.wait() => {
                                             status = s.ok();
@@ -342,7 +343,7 @@ where
                 let _ = tx_channel.send(TuiEvent::TransactionFailed).await;
                 let _ = tx_channel
                     .send(TuiEvent::PacmanLog(
-                        "fatal: failed to spawn sudo process".into(),
+                        "fatal: failed to spawn privileged process".into(),
                     ))
                     .await;
                 tokio::time::sleep(Duration::from_secs(4)).await;
@@ -627,8 +628,18 @@ where
                                 app.transaction_logs.clear();
                                 app.progress = 0;
 
-                                let _ = std::process::Command::new("sudo")
-                                    .args(["sh", "-c", "rm -rf /var/cache/pacman/pkg/download-*"])
+                                let priv_cmd = crate::core::resolve_privilege_cmd();
+                                let (rm_prog, rm_args) = crate::core::build_privileged_invocation(
+                                    &priv_cmd,
+                                    "sh",
+                                    &[
+                                        "-c".into(),
+                                        "rm -rf /var/cache/pacman/pkg/download-*".into(),
+                                    ],
+                                    &[],
+                                );
+                                let _ = std::process::Command::new(rm_prog)
+                                    .args(&rm_args)
                                     .stdout(std::process::Stdio::null())
                                     .stderr(std::process::Stdio::null())
                                     .status();

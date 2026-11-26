@@ -22,7 +22,8 @@ pub async fn run_pacman(
         let root_arg = root
             .as_ref()
             .map_or(String::new(), |r| format!("--root {r} "));
-        println!("{arrow} would execute: sudo pacman {root_arg}{cmd}");
+        let prefix = crate::core::format_dry_run_prefix(true);
+        println!("{arrow} would execute: {prefix}pacman {root_arg}{cmd}");
         return;
     }
 
@@ -32,11 +33,12 @@ pub async fn run_pacman(
     }
 
     let is_root = crate::core::is_root();
+    let priv_cmd = crate::core::resolve_privilege_cmd();
 
     let mut child_cmd = if is_root {
         tokio::process::Command::new("pacman")
     } else {
-        let mut c = tokio::process::Command::new("sudo");
+        let mut c = tokio::process::Command::new(&priv_cmd);
         c.arg("pacman");
         c
     };

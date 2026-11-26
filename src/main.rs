@@ -130,9 +130,14 @@ async fn main() -> anyhow::Result<()> {
             if let Some(&lock_path) = ACTIVE_LOCK_FILE.get()
                 && std::path::Path::new(lock_path).exists()
             {
-                let _ = std::process::Command::new("sudo")
-                    .args(["rm", "-f", lock_path])
-                    .status();
+                if crate::core::is_root() {
+                    let _ = std::fs::remove_file(lock_path);
+                } else {
+                    let priv_cmd = crate::core::resolve_privilege_cmd();
+                    let _ = std::process::Command::new(priv_cmd)
+                        .args(["rm", "-f", lock_path])
+                        .status();
+                }
             }
 
             let _ = std::fs::remove_file("/tmp/haj.lock");

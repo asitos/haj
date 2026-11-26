@@ -18,7 +18,7 @@ pub async fn execute_plan(
         );
         let arrow = "→".cyan();
         let cmd = format!("{} {}", plan.executable, plan.args.join(" "));
-        let prefix = if plan.requires_root { "sudo " } else { "" };
+        let prefix = crate::core::format_dry_run_prefix(plan.requires_root);
         println!("{arrow} would execute: {prefix}{cmd}");
         return Ok(());
     }
@@ -30,18 +30,31 @@ pub async fn execute_plan(
             println!("{} {}", "✗".red(), e);
             return Err(BackendError::ExecutionError(
                 1,
-                "sudo authentication failed".to_string(),
+                format!("privilege authentication failed: {e}"),
             ));
         }
     }
 
     let mut child_cmd = if plan.requires_root && !is_root {
-        let mut c = tokio::process::Command::new("sudo");
-        for (k, v) in &plan.env {
-            c.arg(format!("{k}={v}"));
+        let priv_cmd = crate::core::resolve_privilege_cmd();
+        if crate::core::priv_bin_name(&priv_cmd) == "sudo" {
+            let mut c = tokio::process::Command::new(&priv_cmd);
+            for (k, v) in &plan.env {
+                c.arg(format!("{k}={v}"));
+            }
+            c.arg(&plan.executable);
+            c
+        } else {
+            let mut c = tokio::process::Command::new(&priv_cmd);
+            if !plan.env.is_empty() {
+                c.arg("env");
+                for (k, v) in &plan.env {
+                    c.arg(format!("{k}={v}"));
+                }
+            }
+            c.arg(&plan.executable);
+            c
         }
-        c.arg(&plan.executable);
-        c
     } else {
         let mut cmd = tokio::process::Command::new(&plan.executable);
         for (k, v) in &plan.env {

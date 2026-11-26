@@ -12,6 +12,7 @@ pub struct GeneralConfig {
     pub diff_prog: String,
     pub build_dir: String,
     pub animations: bool,
+    pub privilege_cmd: Option<String>,
 }
 
 impl Default for GeneralConfig {
@@ -24,6 +25,7 @@ impl Default for GeneralConfig {
             diff_prog: "vimdiff".to_string(),
             build_dir: home.join(".cache/haj/aur").to_string_lossy().to_string(),
             animations: true,
+            privilege_cmd: None,
         }
     }
 }
