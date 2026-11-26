@@ -126,12 +126,15 @@ fn render_list(f: &mut Frame, app: &mut App, area: Rect) {
                 Span::styled("○ ", Style::default().fg(COLOR_MUTED))
             };
 
-            let repo_color = match pkg.repo.as_str() {
-                "core" => COLOR_CORE,
-                "extra" => COLOR_EXTRA,
-                "multilib" => COLOR_MULTI,
-                "local/aur" | "aur" => COLOR_AUR,
-                _ => COLOR_TEXT,
+            let repo_color = if pkg.is_external() {
+                COLOR_AUR
+            } else {
+                match pkg.repo.as_str() {
+                    "core" => COLOR_CORE,
+                    "extra" => COLOR_EXTRA,
+                    "multilib" => COLOR_MULTI,
+                    _ => COLOR_TEXT,
+                }
             };
 
             ListItem::new(Line::from(vec![

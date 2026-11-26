@@ -40,7 +40,10 @@ pub async fn process_installation(
 
         match backend.info(pkg).await {
             Ok(Some(info))
-                if info.repo != "aur" && info.repo != "local/aur" && info.repo != "local" =>
+                if matches!(
+                    info.source(),
+                    crate::core::package::PackageSource::Official(_)
+                ) =>
             {
                 native_pkgs.push(pkg.clone());
             }
@@ -54,8 +57,16 @@ pub async fn process_installation(
         }
     }
 
+    let base_local_opts = crate::backend::TxOptions {
+        noconfirm: true,
+        root: cli.root.clone(),
+        config: cli.config.clone(),
+        ..Default::default()
+    };
     for archive in local_archives {
-        match backend.build_install_local(std::path::Path::new(&archive)) {
+        match backend
+            .build_install_local_with_opts(std::path::Path::new(&archive), &base_local_opts)
+        {
             Ok(plan) => {
                 let _ = crate::core::process::execute_plan(
                     &plan,
@@ -206,19 +217,15 @@ pub async fn process_installation(
 
     if !native_pkgs.is_empty() {
         let native_pkgs_str: Vec<&str> = native_pkgs.iter().map(|s| s.as_str()).collect();
-        if let Ok(mut plan) = backend.build_install(&native_pkgs_str) {
-            if backend.name() == "pacman" {
-                if allow_conflict_removal {
-                    plan.args.push("--ask=4".to_string());
-                }
-                if cli.needed {
-                    plan.args.push("--needed".to_string());
-                }
-                if !cli.ignore.is_empty() {
-                    plan.args.push("--ignore".to_string());
-                    plan.args.push(cli.ignore.join(","));
-                }
-            }
+        let tx_opts = crate::backend::TxOptions {
+            noconfirm: true,
+            needed: cli.needed,
+            ignore: cli.ignore.clone(),
+            root: cli.root.clone(),
+            config: cli.config.clone(),
+            allow_conflict_removal,
+        };
+        if let Ok(plan) = backend.build_install_with_opts(&native_pkgs_str, &tx_opts) {
             let _ = crate::core::process::execute_plan(
                 &plan,
                 "installing native packages...",
@@ -271,10 +278,15 @@ pub async fn process_installation(
                             aur_ver.dim()
                         )
                     };
-                    if let Ok(mut plan) = backend.build_install_local(&pkg_path) {
-                        if backend.name() == "pacman" && allow_conflict_removal {
-                            plan.args.push("--ask=4".to_string());
-                        }
+                    let local_opts = crate::backend::TxOptions {
+                        noconfirm: true,
+                        root: cli.root.clone(),
+                        config: cli.config.clone(),
+                        allow_conflict_removal,
+                        ..Default::default()
+                    };
+                    if let Ok(plan) = backend.build_install_local_with_opts(&pkg_path, &local_opts)
+                    {
                         let _ = crate::core::process::execute_plan(
                             &plan,
                             &spinner_msg,

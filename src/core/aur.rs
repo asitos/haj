@@ -129,11 +129,18 @@ pub async fn build(pkg_name: &str, is_verbose: bool) -> anyhow::Result<PathBuf> 
             missing_deps.len()
         ));
 
-        let mut args = vec!["-S".to_string(), "--noconfirm".to_string()];
-        args.extend(missing_deps.iter().cloned());
+        let missing_refs: Vec<&str> = missing_deps.iter().map(String::as_str).collect();
+        let pac = crate::backend::pacman::PacmanBackend::new()
+            .map_err(|e| anyhow::anyhow!("failed to initialize pacman backend: {e}"))?;
+        let plan = <crate::backend::pacman::PacmanBackend as crate::backend::traits::PackageManager>::build_install(&pac, &missing_refs)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         let priv_cmd = crate::core::resolve_privilege_cmd();
-        let (prog, final_args) =
-            crate::core::build_privileged_invocation(&priv_cmd, "pacman", &args, &[]);
+        let (prog, final_args) = crate::core::build_privileged_invocation(
+            &priv_cmd,
+            &plan.executable,
+            &plan.args,
+            &plan.env,
+        );
 
         let status = Command::new(prog)
             .args(&final_args)

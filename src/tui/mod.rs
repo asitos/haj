@@ -758,8 +758,8 @@ impl App {
                     PackageFilter::Installed => p.is_installed,
                     PackageFilter::NotInstalled => !p.is_installed,
                     PackageFilter::Updates => p.is_upgradable,
-                    PackageFilter::Aur => p.repo == "local/aur",
-                    PackageFilter::Repositories => p.repo != "local/aur",
+                    PackageFilter::Aur => p.is_external(),
+                    PackageFilter::Repositories => !p.is_external(),
                     PackageFilter::Repo(name) => &p.repo == name,
 
                     PackageFilter::Group(gname) => {

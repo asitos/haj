@@ -2,7 +2,7 @@ pub mod apt;
 pub mod pacman;
 pub mod traits;
 
-pub use traits::{BackendError, Capabilities, CommandPlan, PackageManager};
+pub use traits::{BackendError, Capabilities, CommandPlan, PackageManager, TxOptions};
 
 pub fn detect_backend() -> Result<Box<dyn PackageManager>, BackendError> {
     if std::path::Path::new("/usr/bin/pacman").exists() {

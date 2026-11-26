@@ -188,35 +188,6 @@ pub async fn ensure_sudo() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[allow(dead_code)]
-pub fn manage_pacnew_files() -> anyhow::Result<()> {
-    println!("{} launching pacdiff...", "::".blue());
-
-    let priv_cmd = resolve_privilege_cmd();
-    let (prog, args) = build_privileged_invocation(&priv_cmd, "pacdiff", &[], &[]);
-    let mut child = std::process::Command::new(&prog)
-        .args(&args)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|e| {
-            anyhow::anyhow!("failed to launch pacdiff. is pacman-contrib installed? ({e})")
-        })?;
-
-    let status = child
-        .wait()
-        .map_err(|e| anyhow::anyhow!("failed to wait on pacdiff: {e}"))?;
-
-    if status.success() {
-        println!("{} pacnew management complete.", "✓".green());
-    } else {
-        println!("{} pacnew management aborted or failed.", "✗".red());
-    }
-
-    Ok(())
-}
-
 #[cfg(feature = "pacman")]
 pub struct InstallSummary {
     pub name: String,

@@ -26,7 +26,7 @@ fn print_search_entry(
     exact_query: &str,
     idx: Option<usize>,
 ) -> String {
-    let repo_colored = if pkg.repo == "aur" {
+    let repo_colored = if pkg.is_external() {
         pkg.repo.clone().magenta()
     } else {
         pkg.repo.clone().blue()
@@ -65,37 +65,46 @@ fn print_search_entry(
     }
 }
 
+fn tx_options_from_cli(cli: &Cli, noconfirm: bool) -> crate::backend::TxOptions {
+    crate::backend::TxOptions {
+        noconfirm,
+        needed: cli.needed,
+        ignore: cli.ignore.clone(),
+        root: cli.root.clone(),
+        config: cli.config.clone(),
+        allow_conflict_removal: false,
+    }
+}
+
 async fn run_orphan_sweep(backend_ref: &dyn crate::backend::traits::PackageManager, cli: &Cli) {
     match backend_ref.list_orphans().await {
         Ok(orphans) => {
-            if orphans.is_empty() && backend_ref.name() == "pacman" {
+            if orphans.is_empty() {
                 println!(
                     "{} no orphaned packages found. system is clean!",
                     "✓".green()
                 );
                 return;
             }
-            if !orphans.is_empty() {
-                println!("{}", "orphans found:".bold().white());
-                let mut total_mb = 0.0;
-                for pkg in &orphans {
-                    println!(
-                        "  {:<25} {} ({:.2} mb)",
-                        pkg.name.clone().magenta(),
-                        pkg.version.clone().dim(),
-                        pkg.size_mb
-                    );
-                    total_mb += pkg.size_mb;
-                }
-                println!("\n{:<15} {:.2} mb\n", "wasted space:", total_mb);
+            println!("{}", "orphans found:".bold().white());
+            let mut total_mb = 0.0;
+            for pkg in &orphans {
+                println!(
+                    "  {:<25} {} ({:.2} mb)",
+                    pkg.name.clone().magenta(),
+                    pkg.version.clone().dim(),
+                    pkg.size_mb
+                );
+                total_mb += pkg.size_mb;
+            }
+            println!("\n{:<15} {:.2} mb\n", "wasted space:", total_mb);
 
-                if !cli.dry_run
-                    && !cli.noconfirm
-                    && !core::ui::prompt_confirm("remove all orphaned packages? [Y/n]")
-                {
-                    println!("{} aborted.", "✗".red());
-                    return;
-                }
+            if !cli.dry_run
+                && !cli.noconfirm
+                && !core::ui::prompt_confirm("remove all orphaned packages? [Y/n]")
+            {
+                println!("{} aborted.", "✗".red());
+                return;
             }
 
             match backend_ref.build_clean_orphans() {
@@ -240,31 +249,33 @@ async fn main() -> anyhow::Result<()> {
 
     let backend_ref = backend.as_ref();
 
-    if backend.name() == "pacman" {
-        match active_command {
-            Commands::Install { .. } | Commands::Interactive(_) | Commands::Search { .. } => {
-                crate::core::pacman::check_and_offer_sync(&cli).await;
-            }
-            _ => {}
+    match active_command {
+        Commands::Install { .. } | Commands::Interactive(_) | Commands::Search { .. } => {
+            backend_ref
+                .pre_query_check(cli.root.as_deref(), cli.dry_run)
+                .await;
         }
+        _ => {}
     }
 
     match active_command {
         Commands::Tui | Commands::Completions { .. } => unreachable!(),
 
-        Commands::Update => match backend_ref.build_update() {
-            Ok(plan) => {
-                let _ = crate::core::process::execute_plan(
-                    &plan,
-                    "updating repositories...",
-                    "repositories synced successfully.",
-                    cli.dry_run,
-                    cli.verbose,
-                )
-                .await;
+        Commands::Update => {
+            match backend_ref.build_update_with_opts(&tx_options_from_cli(&cli, true)) {
+                Ok(plan) => {
+                    let _ = crate::core::process::execute_plan(
+                        &plan,
+                        "updating repositories...",
+                        "repositories synced successfully.",
+                        cli.dry_run,
+                        cli.verbose,
+                    )
+                    .await;
+                }
+                Err(e) => eprintln!("{} {}", "✗".red(), e),
             }
-            Err(e) => eprintln!("{} {}", "✗".red(), e),
-        },
+        }
 
         Commands::Install { packages } => {
             commands::process_installation(packages, backend_ref, &cli).await;
@@ -358,7 +369,7 @@ async fn main() -> anyhow::Result<()> {
             }
 
             let pkgs: Vec<&str> = packages.iter().map(|s| s.as_str()).collect();
-            match backend_ref.build_remove(&pkgs) {
+            match backend_ref.build_remove_with_opts(&pkgs, &tx_options_from_cli(&cli, true)) {
                 Ok(plan) => {
                     let _ = crate::core::process::execute_plan(
                         &plan,
@@ -374,9 +385,10 @@ async fn main() -> anyhow::Result<()> {
         }
 
         Commands::Upgrade { no_sync, packages } => {
+            let upgrade_opts = tx_options_from_cli(&cli, true);
             if !no_sync
                 && !cli.aur
-                && let Ok(plan) = backend_ref.build_update()
+                && let Ok(plan) = backend_ref.build_update_with_opts(&upgrade_opts)
             {
                 let res = crate::core::process::execute_plan(
                     &plan,
@@ -413,7 +425,7 @@ async fn main() -> anyhow::Result<()> {
 
             if native_updates.is_empty() && aur_updates.is_empty() {
                 if cli.dry_run && !cli.aur {
-                    if let Ok(plan) = backend_ref.build_upgrade() {
+                    if let Ok(plan) = backend_ref.build_upgrade_with_opts(&upgrade_opts) {
                         let _ = crate::core::process::execute_plan(
                             &plan,
                             "upgrading system...",
@@ -463,7 +475,7 @@ async fn main() -> anyhow::Result<()> {
             }
 
             if !native_updates.is_empty()
-                && let Ok(plan) = backend_ref.build_upgrade()
+                && let Ok(plan) = backend_ref.build_upgrade_with_opts(&upgrade_opts)
             {
                 let _ = crate::core::process::execute_plan(
                     &plan,
@@ -487,7 +499,9 @@ async fn main() -> anyhow::Result<()> {
                 }
                 match backend_ref.build_external_package(&name, cli.verbose).await {
                     Ok(pkg_path) => {
-                        if let Ok(plan) = backend_ref.build_install_local(&pkg_path) {
+                        if let Ok(plan) =
+                            backend_ref.build_install_local_with_opts(&pkg_path, &upgrade_opts)
+                        {
                             let _ = crate::core::process::execute_plan(
                                 &plan,
                                 &format!("updating {}...", name.clone().magenta().bold()),
@@ -546,68 +560,38 @@ async fn main() -> anyhow::Result<()> {
                     Err(e) => println!("{} {}", "✗".red(), e),
                 }
             } else {
-                if backend_ref.name() == "pacman" {
-                    let candidates = crate::core::downgrade::list_candidates(&package);
-                    if !candidates.is_empty() {
-                        if cli.dry_run {
-                            println!(
-                                "{} cached versions available for {}:",
-                                "::".blue(),
-                                package.clone().magenta().bold()
-                            );
-                            for (_, ver) in &candidates {
-                                println!("  - {}", ver.clone().green());
-                            }
-                            if let Ok(plan) = backend_ref.build_install_local(&candidates[0].0) {
-                                let _ = crate::core::process::execute_plan(
-                                    &plan,
-                                    "downgrading...",
-                                    "package downgraded successfully.",
-                                    true,
-                                    cli.verbose,
-                                )
-                                .await;
-                            }
-                        } else if let Some(path) =
-                            crate::core::downgrade::select_downgrade_target(&package)
-                            && let Ok(plan) = backend_ref.build_install_local(&path)
-                        {
+                let candidates = backend_ref.list_downgrade_candidates(&package);
+                if !candidates.is_empty() {
+                    if cli.dry_run {
+                        println!(
+                            "{} cached versions available for {}:",
+                            "::".blue(),
+                            package.clone().magenta().bold()
+                        );
+                        for (_, ver) in &candidates {
+                            println!("  - {}", ver.clone().green());
+                        }
+                        if let Ok(plan) = backend_ref.build_install_local(&candidates[0].0) {
                             let _ = crate::core::process::execute_plan(
                                 &plan,
-                                "downgrading package...",
+                                "downgrading...",
                                 "package downgraded successfully.",
-                                false,
+                                true,
                                 cli.verbose,
                             )
                             .await;
                         }
-                        return Ok(());
-                    }
-
-                    let has_downgrade_bin = std::process::Command::new("downgrade")
-                        .arg("--version")
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .status()
-                        .is_ok();
-
-                    if has_downgrade_bin
-                        && let Ok(plan) = backend_ref.build_interactive_downgrade(&package)
+                    } else if let Some(path) = backend_ref.select_downgrade_target(&package)
+                        && let Ok(plan) = backend_ref.build_install_local(&path)
                     {
                         let _ = crate::core::process::execute_plan(
                             &plan,
-                            "launching downgrade...",
+                            "downgrading package...",
                             "package downgraded successfully.",
-                            cli.dry_run,
+                            false,
                             cli.verbose,
                         )
                         .await;
-                    } else {
-                        println!(
-                            "{} no cached versions found for '{}' (and 'downgrade' is not installed).",
-                            "✗".red(),
-                            package.bold()
-                        );
                     }
                     return Ok(());
                 }
@@ -661,26 +645,11 @@ async fn main() -> anyhow::Result<()> {
                     )
                     .await;
 
-                    if res.is_ok()
-                        && backend_ref.name() == "pacman"
-                        && plan.executable == "paccache"
-                        && !cli.dry_run
-                        && let Ok(home) = std::env::var("HOME").map(std::path::PathBuf::from)
-                    {
-                        let aur_cache = home.join(".cache/haj/aur");
-                        if aur_cache.exists()
-                            && let Ok(entries) = std::fs::read_dir(&aur_cache)
-                        {
-                            let keep_str = keep.to_string();
-                            for entry in entries.filter_map(Result::ok) {
-                                if entry.path().is_dir()
-                                    && let Some(path_str) = entry.path().to_str()
-                                {
-                                    let _ = std::process::Command::new("paccache")
-                                        .args(["-r", "-k", &keep_str, "-c", path_str])
-                                        .output();
-                                }
-                            }
+                    if res.is_ok() && !cli.dry_run {
+                        for ext_plan in backend_ref.build_clean_external_cache(keep) {
+                            let _ = std::process::Command::new(&ext_plan.executable)
+                                .args(&ext_plan.args)
+                                .output();
                         }
                     }
                 }
@@ -717,7 +686,7 @@ async fn main() -> anyhow::Result<()> {
                 } else {
                     String::new()
                 };
-                let repo_colored = if pkg.repo == "aur" || pkg.repo == "local/aur" {
+                let repo_colored = if pkg.is_external() {
                     pkg.repo.clone().magenta()
                 } else {
                     pkg.repo.clone().blue()
@@ -820,7 +789,10 @@ async fn main() -> anyhow::Result<()> {
         },
 
         Commands::Load { archive_path } => {
-            match backend_ref.build_install_local(std::path::Path::new(&archive_path)) {
+            match backend_ref.build_install_local_with_opts(
+                std::path::Path::new(&archive_path),
+                &tx_options_from_cli(&cli, true),
+            ) {
                 Ok(plan) => {
                     let _ = crate::core::process::execute_plan(
                         &plan,
@@ -996,12 +968,12 @@ async fn main() -> anyhow::Result<()> {
             {
                 Ok(pkgs) => {
                     for pkg in &pkgs {
-                        let name_colored = if pkg.repo == "aur" {
+                        let name_colored = if pkg.is_external() {
                             pkg.name.clone().magenta()
                         } else {
                             pkg.name.clone().cyan()
                         };
-                        let repo_colored = if pkg.repo == "aur" {
+                        let repo_colored = if pkg.is_external() {
                             pkg.repo.clone().magenta()
                         } else {
                             pkg.repo.clone().blue()
@@ -1088,10 +1060,11 @@ async fn main() -> anyhow::Result<()> {
 
         Commands::Locate { query } => match backend_ref.locate_file(&query).await {
             Ok(files) if files.is_empty() => {
-                println!(
-                    "{} no results found. (you may need to sync file databases with 'sudo pacman -Fy')",
-                    "✗".red()
-                );
+                if let Some(hint) = backend_ref.locate_empty_hint() {
+                    println!("{} no results found. ({hint})", "✗".red());
+                } else {
+                    println!("{} no results found.", "✗".red());
+                }
             }
             Ok(files) => {
                 for file in files {
@@ -1104,19 +1077,23 @@ async fn main() -> anyhow::Result<()> {
         },
 
         Commands::Diff => {
-            if backend_ref.name() == "pacman" {
-                if cli.dry_run {
-                    println!(
-                        "{} no system changes will be made.",
-                        "[dry run]".bold().yellow()
-                    );
-                    println!("{} would execute: sudo pacdiff", "→".cyan());
-                } else if let Err(e) = crate::core::manage_pacnew_files() {
-                    eprintln!("{} {}", "error:".red(), e);
+            if backend_ref.capabilities().supports_config_merge {
+                match backend_ref.build_config_merge() {
+                    Ok(plan) => {
+                        let _ = crate::core::process::execute_plan(
+                            &plan,
+                            "merging configuration files...",
+                            "config file merge complete.",
+                            cli.dry_run,
+                            cli.verbose,
+                        )
+                        .await;
+                    }
+                    Err(e) => eprintln!("{} {}", "error:".red(), e),
                 }
-                return Ok(());
+            } else {
+                println!("Not supported by this backend.");
             }
-            println!("Not supported by this backend.");
         }
 
         Commands::Pkgbuild { package } => {

@@ -1,6 +1,6 @@
 use crate::backend::traits::{
     BackendError, Capabilities, CommandPlan, ConflictInfo, ExternalResolution, HistoryEntry,
-    InstallSummary, LogEntry, PackageDetails, PackageManager, SystemStats,
+    InstallSummary, LogEntry, PackageDetails, PackageManager, SystemStats, TxOptions,
 };
 use crate::core::package::PackageModel;
 use async_trait::async_trait;
@@ -75,6 +75,40 @@ fn has_paccache() -> bool {
         .is_ok_and(|s| s.success())
 }
 
+fn pacman_plan(
+    base_args: Vec<String>,
+    opts: Option<&TxOptions>,
+    install_flags: bool,
+) -> CommandPlan {
+    let mut args = base_args;
+    if !args.iter().any(|a| a == "--color=never") {
+        args.push("--color=never".to_string());
+    }
+    if let Some(o) = opts {
+        if let Some(ref cfg) = o.config {
+            args.push("--config".to_string());
+            args.push(cfg.clone());
+        }
+        if let Some(ref root) = o.root {
+            args.push("--root".to_string());
+            args.push(root.clone());
+        }
+        if install_flags {
+            if o.allow_conflict_removal {
+                args.push("--ask=4".to_string());
+            }
+            if o.needed {
+                args.push("--needed".to_string());
+            }
+            if !o.ignore.is_empty() {
+                args.push("--ignore".to_string());
+                args.push(o.ignore.join(","));
+            }
+        }
+    }
+    CommandPlan::new("pacman", args, true)
+}
+
 #[async_trait]
 impl PackageManager for PacmanBackend {
     fn name(&self) -> &'static str {
@@ -91,6 +125,7 @@ impl PackageManager for PacmanBackend {
             supports_downgrade: true,
             supports_interactive_downgrade: true,
             supports_groups: true,
+            supports_config_merge: true,
         }
     }
 
@@ -241,58 +276,100 @@ impl PackageManager for PacmanBackend {
     }
 
     fn build_install(&self, packages: &[&str]) -> Result<CommandPlan, BackendError> {
-        Ok(CommandPlan {
-            executable: "pacman".to_string(),
-            args: vec!["-S".to_string(), "--noconfirm".to_string()]
-                .into_iter()
-                .chain(packages.iter().map(|s| s.to_string()))
-                .collect(),
-            env: Vec::new(),
-            requires_root: true,
-        })
+        self.build_install_with_opts(
+            packages,
+            &TxOptions {
+                noconfirm: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn build_install_with_opts(
+        &self,
+        packages: &[&str],
+        opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
+        let mut args = vec!["-S".to_string(), "--noconfirm".to_string()];
+        args.extend(packages.iter().map(|s| s.to_string()));
+        Ok(pacman_plan(args, Some(opts), true))
     }
 
     fn build_remove(&self, packages: &[&str]) -> Result<CommandPlan, BackendError> {
-        Ok(CommandPlan {
-            executable: "pacman".to_string(),
-            args: vec!["-Rs".to_string(), "--noconfirm".to_string()]
-                .into_iter()
-                .chain(packages.iter().map(|s| s.to_string()))
-                .collect(),
-            env: Vec::new(),
-            requires_root: true,
-        })
+        self.build_remove_with_opts(
+            packages,
+            &TxOptions {
+                noconfirm: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn build_remove_with_opts(
+        &self,
+        packages: &[&str],
+        opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
+        let mut args = vec!["-Rs".to_string(), "--noconfirm".to_string()];
+        args.extend(packages.iter().map(|s| s.to_string()));
+        Ok(pacman_plan(args, Some(opts), false))
     }
 
     fn build_update(&self) -> Result<CommandPlan, BackendError> {
-        Ok(CommandPlan {
-            executable: "pacman".to_string(),
-            args: vec!["-Sy".to_string(), "--noconfirm".to_string()],
-            env: Vec::new(),
-            requires_root: true,
+        self.build_update_with_opts(&TxOptions {
+            noconfirm: true,
+            ..Default::default()
         })
+    }
+
+    fn build_update_with_opts(&self, opts: &TxOptions) -> Result<CommandPlan, BackendError> {
+        Ok(pacman_plan(
+            vec!["-Sy".to_string(), "--noconfirm".to_string()],
+            Some(opts),
+            false,
+        ))
     }
 
     fn build_upgrade(&self) -> Result<CommandPlan, BackendError> {
-        Ok(CommandPlan {
-            executable: "pacman".to_string(),
-            args: vec!["-Su".to_string(), "--noconfirm".to_string()],
-            env: Vec::new(),
-            requires_root: true,
+        self.build_upgrade_with_opts(&TxOptions {
+            noconfirm: true,
+            ..Default::default()
         })
     }
 
+    fn build_upgrade_with_opts(&self, opts: &TxOptions) -> Result<CommandPlan, BackendError> {
+        let mut args = vec!["-Su".to_string(), "--noconfirm".to_string()];
+        if !opts.ignore.is_empty() {
+            args.push("--ignore".to_string());
+            args.push(opts.ignore.join(","));
+        }
+        Ok(pacman_plan(args, Some(opts), false))
+    }
+
     fn build_install_local(&self, path: &Path) -> Result<CommandPlan, BackendError> {
-        Ok(CommandPlan {
-            executable: "pacman".to_string(),
-            args: vec![
-                "-U".to_string(),
-                path.to_string_lossy().to_string(),
-                "--noconfirm".to_string(),
-            ],
-            env: Vec::new(),
-            requires_root: true,
-        })
+        self.build_install_local_with_opts(
+            path,
+            &TxOptions {
+                noconfirm: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn build_install_local_with_opts(
+        &self,
+        path: &Path,
+        opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
+        let mut args = vec![
+            "-U".to_string(),
+            path.to_string_lossy().to_string(),
+            "--noconfirm".to_string(),
+        ];
+        if opts.allow_conflict_removal {
+            args.push("--ask=4".to_string());
+        }
+        Ok(pacman_plan(args, Some(opts), false))
     }
 
     fn build_downgrade(&self, package: &str, version: &str) -> Result<CommandPlan, BackendError> {
@@ -306,12 +383,70 @@ impl PackageManager for PacmanBackend {
     }
 
     fn build_interactive_downgrade(&self, package: &str) -> Result<CommandPlan, BackendError> {
-        Ok(CommandPlan {
-            executable: "downgrade".into(),
-            args: vec![package.to_string()],
-            env: Vec::new(),
-            requires_root: true,
-        })
+        let has_downgrade = std::process::Command::new("downgrade")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok();
+        if !has_downgrade {
+            return Err(BackendError::NotFound(format!(
+                "no cached versions found for '{package}' (and 'downgrade' is not installed)."
+            )));
+        }
+        Ok(CommandPlan::new("downgrade", vec![package.to_string()], true).with_interactive(true))
+    }
+
+    async fn pre_query_check(&self, root: Option<&str>, dry_run: bool) {
+        crate::core::pacman::check_sync_freshness(root, dry_run);
+    }
+
+    fn list_downgrade_candidates(&self, package: &str) -> Vec<(std::path::PathBuf, String)> {
+        crate::core::downgrade::list_candidates(package)
+    }
+
+    fn select_downgrade_target(&self, package: &str) -> Option<std::path::PathBuf> {
+        crate::core::downgrade::select_downgrade_target(package)
+    }
+
+    fn build_config_merge(&self) -> Result<CommandPlan, BackendError> {
+        Ok(CommandPlan::new("pacdiff", Vec::new(), true).with_interactive(true))
+    }
+
+    fn build_clean_external_cache(&self, keep: usize) -> Vec<CommandPlan> {
+        if !has_paccache() {
+            return Vec::new();
+        }
+        let Ok(home) = std::env::var("HOME").map(std::path::PathBuf::from) else {
+            return Vec::new();
+        };
+        let aur_cache = home.join(".cache/haj/aur");
+        let Ok(entries) = std::fs::read_dir(&aur_cache) else {
+            return Vec::new();
+        };
+        let keep_str = keep.to_string();
+        entries
+            .filter_map(Result::ok)
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.path().to_str().map(str::to_string))
+            .map(|path_str| {
+                CommandPlan::new(
+                    "paccache",
+                    vec![
+                        "-r".into(),
+                        "-k".into(),
+                        keep_str.clone(),
+                        "-c".into(),
+                        path_str,
+                    ],
+                    false,
+                )
+            })
+            .collect()
+    }
+
+    fn locate_empty_hint(&self) -> Option<&'static str> {
+        Some("you may need to sync file databases with 'pacman -Fy'")
     }
 
     async fn list_group_or_meta(&self, name: &str) -> Result<Vec<PackageModel>, BackendError> {
@@ -409,20 +544,18 @@ impl PackageManager for PacmanBackend {
 
     fn build_clean_keep(&self, keep: usize) -> Result<CommandPlan, BackendError> {
         if has_paccache() {
-            Ok(CommandPlan {
-                executable: "paccache".into(),
-                args: vec!["-r".into(), "-k".into(), keep.to_string()],
-                env: Vec::new(),
-                requires_root: true,
-            })
+            Ok(CommandPlan::new(
+                "paccache",
+                vec!["-r".into(), "-k".into(), keep.to_string()],
+                true,
+            ))
         } else {
             let flag = if keep == 0 { "-Scc" } else { "-Sc" };
-            Ok(CommandPlan {
-                executable: "pacman".into(),
-                args: vec![flag.into(), "--noconfirm".into()],
-                env: Vec::new(),
-                requires_root: true,
-            })
+            Ok(pacman_plan(
+                vec![flag.into(), "--noconfirm".into()],
+                None,
+                false,
+            ))
         }
     }
 
@@ -437,41 +570,29 @@ impl PackageManager for PacmanBackend {
         let mut args = vec!["-Rns".to_string(), "--noconfirm".to_string()];
         args.extend(orphans.into_iter().map(|p| p.name));
 
-        Ok(CommandPlan {
-            executable: "pacman".into(),
-            args,
-            env: Vec::new(),
-            requires_root: true,
-        })
+        Ok(pacman_plan(args, None, false))
     }
 
     fn build_fetch(&self, packages: &[&str]) -> Result<CommandPlan, BackendError> {
         let mut args = vec!["-Sw".to_string(), "--noconfirm".to_string()];
         args.extend(packages.iter().map(|s| s.to_string()));
-        Ok(CommandPlan {
-            executable: "pacman".into(),
-            args,
-            env: Vec::new(),
-            requires_root: true,
-        })
+        Ok(pacman_plan(args, None, false))
     }
 
     fn build_mark_explicit(&self, package: &str) -> Result<CommandPlan, BackendError> {
-        Ok(CommandPlan {
-            executable: "pacman".into(),
-            args: vec!["-D".into(), "--asexplicit".into(), package.to_string()],
-            env: Vec::new(),
-            requires_root: true,
-        })
+        Ok(pacman_plan(
+            vec!["-D".into(), "--asexplicit".into(), package.to_string()],
+            None,
+            false,
+        ))
     }
 
     fn build_mark_dependency(&self, package: &str) -> Result<CommandPlan, BackendError> {
-        Ok(CommandPlan {
-            executable: "pacman".into(),
-            args: vec!["-D".into(), "--asdeps".into(), package.to_string()],
-            env: Vec::new(),
-            requires_root: true,
-        })
+        Ok(pacman_plan(
+            vec!["-D".into(), "--asdeps".into(), package.to_string()],
+            None,
+            false,
+        ))
     }
 
     async fn toggle_mark(

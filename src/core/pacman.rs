@@ -1,5 +1,3 @@
-use crate::cli::Cli;
-
 use crate::ui;
 use crossterm::style::Stylize;
 
@@ -362,15 +360,14 @@ pub async fn run_pacman(
     println!("{} {}", "✓".green(), success_msg);
 }
 
-pub async fn check_and_offer_sync(cli: &Cli) {
-    if cli.dry_run {
+pub fn check_sync_freshness(root: Option<&str>, dry_run: bool) {
+    if dry_run {
         return;
     }
 
     let mut missing = true;
     let mut newest_mtime: Option<std::time::SystemTime> = None;
-    let sync_dir =
-        std::path::Path::new(cli.root.as_deref().unwrap_or("/")).join("var/lib/pacman/sync");
+    let sync_dir = std::path::Path::new(root.unwrap_or("/")).join("var/lib/pacman/sync");
 
     if let Ok(entries) = std::fs::read_dir(&sync_dir) {
         for entry in entries.flatten() {

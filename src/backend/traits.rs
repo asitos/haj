@@ -26,20 +26,64 @@ impl std::fmt::Display for BackendError {
 
 impl std::error::Error for BackendError {}
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Capabilities {
     pub supports_external: bool,
     pub supports_downgrade: bool,
     pub supports_interactive_downgrade: bool,
     pub supports_groups: bool,
+    pub supports_config_merge: bool,
 }
 
-#[derive(Clone, Debug)]
+/// Cross-backend options passed to transaction plan builders.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TxOptions {
+    pub noconfirm: bool,
+    pub needed: bool,
+    pub ignore: Vec<String>,
+    pub root: Option<String>,
+    pub config: Option<String>,
+    pub allow_conflict_removal: bool,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct CommandPlan {
     pub executable: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub requires_root: bool,
+    pub interactive: bool,
+    pub allow_exit_codes: Vec<i32>,
+}
+
+impl CommandPlan {
+    pub fn new(executable: impl Into<String>, args: Vec<String>, requires_root: bool) -> Self {
+        Self {
+            executable: executable.into(),
+            args,
+            requires_root,
+            ..Default::default()
+        }
+    }
+
+    pub fn with_env(mut self, env: Vec<(String, String)>) -> Self {
+        self.env = env;
+        self
+    }
+
+    pub fn with_interactive(mut self, interactive: bool) -> Self {
+        self.interactive = interactive;
+        self
+    }
+
+    pub fn with_allow_exit_codes(mut self, codes: Vec<i32>) -> Self {
+        self.allow_exit_codes = codes;
+        self
+    }
+
+    pub fn is_success_code(&self, code: Option<i32>) -> bool {
+        code == Some(0) || code.is_some_and(|c| self.allow_exit_codes.contains(&c))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -150,13 +194,59 @@ pub trait PackageManager: Send + Sync {
     ) -> Result<std::path::PathBuf, BackendError>;
 
     fn build_install(&self, packages: &[&str]) -> Result<CommandPlan, BackendError>;
+    fn build_install_with_opts(
+        &self,
+        packages: &[&str],
+        _opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
+        self.build_install(packages)
+    }
     fn build_remove(&self, packages: &[&str]) -> Result<CommandPlan, BackendError>;
+    fn build_remove_with_opts(
+        &self,
+        packages: &[&str],
+        _opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
+        self.build_remove(packages)
+    }
     fn build_update(&self) -> Result<CommandPlan, BackendError>;
+    fn build_update_with_opts(&self, _opts: &TxOptions) -> Result<CommandPlan, BackendError> {
+        self.build_update()
+    }
     fn build_upgrade(&self) -> Result<CommandPlan, BackendError>;
+    fn build_upgrade_with_opts(&self, _opts: &TxOptions) -> Result<CommandPlan, BackendError> {
+        self.build_upgrade()
+    }
     fn build_install_local(&self, path: &std::path::Path) -> Result<CommandPlan, BackendError>;
+    fn build_install_local_with_opts(
+        &self,
+        path: &std::path::Path,
+        _opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
+        self.build_install_local(path)
+    }
 
     fn build_downgrade(&self, package: &str, version: &str) -> Result<CommandPlan, BackendError>;
     fn build_interactive_downgrade(&self, package: &str) -> Result<CommandPlan, BackendError>;
+
+    async fn pre_query_check(&self, _root: Option<&str>, _dry_run: bool) {}
+    fn list_downgrade_candidates(&self, _package: &str) -> Vec<(std::path::PathBuf, String)> {
+        Vec::new()
+    }
+    fn select_downgrade_target(&self, _package: &str) -> Option<std::path::PathBuf> {
+        None
+    }
+    fn build_config_merge(&self) -> Result<CommandPlan, BackendError> {
+        Err(BackendError::NotSupported(
+            "config file merging is not supported by this backend.".into(),
+        ))
+    }
+    fn build_clean_external_cache(&self, _keep: usize) -> Vec<CommandPlan> {
+        Vec::new()
+    }
+    fn locate_empty_hint(&self) -> Option<&'static str> {
+        None
+    }
 
     async fn list_group_or_meta(&self, name: &str) -> Result<Vec<PackageModel>, BackendError>;
     async fn get_history(&self, limit: usize) -> Result<Vec<HistoryEntry>, BackendError>;
@@ -194,5 +284,20 @@ pub trait PackageManager: Send + Sync {
 
     fn lock_file_path(&self) -> Option<&'static str> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_command_plan_allow_exit_codes() {
+        let plan = CommandPlan::new("dnf", vec!["check-update".into()], false)
+            .with_allow_exit_codes(vec![100]);
+        assert!(plan.is_success_code(Some(0)));
+        assert!(plan.is_success_code(Some(100)));
+        assert!(!plan.is_success_code(Some(1)));
+        assert!(!plan.is_success_code(None));
     }
 }

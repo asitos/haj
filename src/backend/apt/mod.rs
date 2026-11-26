@@ -1,7 +1,7 @@
 pub mod parser;
 use crate::backend::traits::{
     BackendError, Capabilities, CommandPlan, ConflictInfo, ExternalResolution, HistoryEntry,
-    InstallSummary, LogEntry, PackageManager, SystemStats,
+    InstallSummary, LogEntry, PackageManager, SystemStats, TxOptions,
 };
 use crate::core::package::PackageModel;
 use async_trait::async_trait;
@@ -24,6 +24,29 @@ pub fn handle_apt_error(code: i32, msg: String) -> BackendError {
 
 use tokio::process::Command;
 
+fn apt_locale_env(noninteractive: bool) -> Vec<(String, String)> {
+    let mut env = vec![("LC_ALL".to_string(), "C.UTF-8".to_string())];
+    if noninteractive {
+        env.push(("DEBIAN_FRONTEND".to_string(), "noninteractive".to_string()));
+    }
+    env
+}
+
+fn apt_plan(exec: &str, args: Vec<String>, requires_root: bool) -> CommandPlan {
+    CommandPlan::new(exec, args, requires_root).with_env(apt_locale_env(requires_root))
+}
+
+fn apply_apt_opts(args: &mut Vec<String>, opts: &TxOptions) {
+    if let Some(ref cfg) = opts.config {
+        args.push("-c".to_string());
+        args.push(cfg.clone());
+    }
+    if let Some(ref root) = opts.root {
+        args.push("-o".to_string());
+        args.push(format!("RootDir={root}"));
+    }
+}
+
 pub struct AptBackend;
 
 #[async_trait]
@@ -38,6 +61,7 @@ impl PackageManager for AptBackend {
             supports_downgrade: true,
             supports_interactive_downgrade: false,
             supports_groups: false,
+            supports_config_merge: false,
         }
     }
 
@@ -145,116 +169,151 @@ impl PackageManager for AptBackend {
     }
 
     fn build_install(&self, packages: &[&str]) -> Result<CommandPlan, BackendError> {
-        let mut args = vec!["install".to_string(), "-y".to_string()];
+        self.build_install_with_opts(
+            packages,
+            &TxOptions {
+                noconfirm: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn build_install_with_opts(
+        &self,
+        packages: &[&str],
+        opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
+        let mut args = vec!["install".to_string()];
+        if opts.noconfirm {
+            args.push("-y".to_string());
+        }
+        apply_apt_opts(&mut args, opts);
         args.extend(packages.iter().map(|s| s.to_string()));
-        Ok(CommandPlan {
-            executable: "apt-get".to_string(),
-            args,
-            env: vec![("DEBIAN_FRONTEND".to_string(), "noninteractive".to_string())],
-            requires_root: true,
-        })
+        Ok(apt_plan("apt-get", args, true))
     }
 
     fn build_remove(&self, packages: &[&str]) -> Result<CommandPlan, BackendError> {
-        let mut args = vec!["remove".to_string(), "-y".to_string()];
+        self.build_remove_with_opts(
+            packages,
+            &TxOptions {
+                noconfirm: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn build_remove_with_opts(
+        &self,
+        packages: &[&str],
+        opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
+        let mut args = vec!["remove".to_string()];
+        if opts.noconfirm {
+            args.push("-y".to_string());
+        }
+        apply_apt_opts(&mut args, opts);
         args.extend(packages.iter().map(|s| s.to_string()));
-        Ok(CommandPlan {
-            executable: "apt-get".to_string(),
-            args,
-            env: vec![("DEBIAN_FRONTEND".to_string(), "noninteractive".to_string())],
-            requires_root: true,
-        })
+        Ok(apt_plan("apt-get", args, true))
     }
 
     fn build_update(&self) -> Result<CommandPlan, BackendError> {
-        Ok(CommandPlan {
-            executable: "apt-get".to_string(),
-            args: vec!["update".to_string()],
-            env: vec![("DEBIAN_FRONTEND".to_string(), "noninteractive".to_string())],
-            requires_root: true,
-        })
+        self.build_update_with_opts(&TxOptions::default())
+    }
+
+    fn build_update_with_opts(&self, opts: &TxOptions) -> Result<CommandPlan, BackendError> {
+        let mut args = vec!["update".to_string()];
+        apply_apt_opts(&mut args, opts);
+        Ok(apt_plan("apt-get", args, true))
     }
 
     fn build_upgrade(&self) -> Result<CommandPlan, BackendError> {
-        Ok(CommandPlan {
-            executable: "apt-get".to_string(),
-            args: vec!["upgrade".to_string(), "-y".to_string()],
-            env: vec![("DEBIAN_FRONTEND".to_string(), "noninteractive".to_string())],
-            requires_root: true,
+        self.build_upgrade_with_opts(&TxOptions {
+            noconfirm: true,
+            ..Default::default()
         })
     }
 
+    fn build_upgrade_with_opts(&self, opts: &TxOptions) -> Result<CommandPlan, BackendError> {
+        let mut args = vec!["upgrade".to_string()];
+        if opts.noconfirm {
+            args.push("-y".to_string());
+        }
+        apply_apt_opts(&mut args, opts);
+        Ok(apt_plan("apt-get", args, true))
+    }
+
     fn build_install_local(&self, path: &std::path::Path) -> Result<CommandPlan, BackendError> {
-        Ok(CommandPlan {
-            executable: "apt-get".to_string(),
-            args: vec![
-                "install".to_string(),
-                "-y".to_string(),
-                path.to_string_lossy().to_string(),
-            ],
-            env: vec![("DEBIAN_FRONTEND".to_string(), "noninteractive".to_string())],
-            requires_root: true,
-        })
+        self.build_install_local_with_opts(
+            path,
+            &TxOptions {
+                noconfirm: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn build_install_local_with_opts(
+        &self,
+        path: &std::path::Path,
+        opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
+        let mut args = vec!["install".to_string()];
+        if opts.noconfirm {
+            args.push("-y".to_string());
+        }
+        apply_apt_opts(&mut args, opts);
+        args.push(path.to_string_lossy().to_string());
+        Ok(apt_plan("apt-get", args, true))
     }
 
     fn build_fetch(&self, packages: &[&str]) -> Result<CommandPlan, BackendError> {
         let mut args = vec!["download".to_string()];
         args.extend(packages.iter().map(|s| s.to_string()));
-        Ok(CommandPlan {
-            executable: "apt-get".to_string(),
-            args,
-            env: Vec::new(),
-            requires_root: false,
-        })
+        Ok(CommandPlan::new("apt-get", args, false).with_env(apt_locale_env(false)))
     }
 
     fn build_clean(&self) -> Result<CommandPlan, BackendError> {
-        Ok(CommandPlan {
-            executable: "apt-get".to_string(),
-            args: vec!["clean".to_string()],
-            env: vec![("DEBIAN_FRONTEND".to_string(), "noninteractive".to_string())],
-            requires_root: true,
-        })
+        Ok(apt_plan("apt-get", vec!["clean".to_string()], true))
     }
 
     fn build_clean_orphans(&self) -> Result<CommandPlan, BackendError> {
-        Ok(CommandPlan {
-            executable: "apt-get".to_string(),
-            args: vec!["autoremove".to_string(), "-y".to_string()],
-            env: vec![("DEBIAN_FRONTEND".to_string(), "noninteractive".to_string())],
-            requires_root: true,
-        })
+        Ok(apt_plan(
+            "apt-get",
+            vec!["autoremove".to_string(), "-y".to_string()],
+            true,
+        ))
     }
 
     fn build_mark_explicit(&self, package: &str) -> Result<CommandPlan, BackendError> {
-        Ok(CommandPlan {
-            executable: "apt-mark".to_string(),
-            args: vec!["manual".to_string(), package.to_string()],
-            env: Vec::new(),
-            requires_root: true,
-        })
+        Ok(CommandPlan::new(
+            "apt-mark",
+            vec!["manual".to_string(), package.to_string()],
+            true,
+        ))
     }
 
     fn build_mark_dependency(&self, package: &str) -> Result<CommandPlan, BackendError> {
-        Ok(CommandPlan {
-            executable: "apt-mark".to_string(),
-            args: vec!["auto".to_string(), package.to_string()],
-            env: Vec::new(),
-            requires_root: true,
-        })
+        Ok(CommandPlan::new(
+            "apt-mark",
+            vec!["auto".to_string(), package.to_string()],
+            true,
+        ))
     }
 
     fn build_downgrade(&self, package: &str, version: &str) -> Result<CommandPlan, BackendError> {
-        Ok(CommandPlan {
-            executable: "apt-get".to_string(),
-            args: vec![
+        Ok(apt_plan(
+            "apt-get",
+            vec![
                 "install".to_string(),
                 "-y".to_string(),
                 format!("{}={}", package, version),
             ],
-            env: Vec::new(),
-            requires_root: true,
-        })
+            true,
+        ))
+    }
+
+    fn locate_empty_hint(&self) -> Option<&'static str> {
+        Some("you may need to update file index via 'apt-file update'")
     }
 
     fn build_interactive_downgrade(&self, _package: &str) -> Result<CommandPlan, BackendError> {

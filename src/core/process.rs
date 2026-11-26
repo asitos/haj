@@ -63,9 +63,7 @@ pub async fn execute_plan(
         cmd
     };
 
-    let is_interactive = matches!(plan.executable.as_str(), "downgrade" | "pacdiff");
-
-    if is_verbose || is_interactive {
+    if is_verbose || plan.interactive {
         if is_verbose {
             println!(
                 "{} [verbose] executing: {} {}",
@@ -93,7 +91,7 @@ pub async fn execute_plan(
             .wait()
             .await
             .unwrap_or_else(|_| std::process::ExitStatus::default());
-        if status.success() {
+        if plan.is_success_code(status.code()) {
             println!("{} {}", "✓".green(), success_msg);
             return Ok(());
         } else {
@@ -103,10 +101,6 @@ pub async fn execute_plan(
                 "operation failed".to_string(),
             ));
         }
-    }
-
-    if plan.executable == "pacman" {
-        child_cmd.arg("--color=never");
     }
 
     let spinner = ui::spinner(spinner_msg);
@@ -180,7 +174,7 @@ pub async fn execute_plan(
         .unwrap_or_else(|_| std::process::ExitStatus::default());
     let err_output = err_handle.await.unwrap_or_default();
 
-    if status.success() {
+    if plan.is_success_code(status.code()) {
         println!("{} {}", "✓".green(), success_msg);
         Ok(())
     } else {
