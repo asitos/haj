@@ -60,6 +60,7 @@ jobs:
         run: |
           nix build --no-write-lock-file .#default -o result-default
           ./result-default/bin/haj --version
+          test -f ./result-default/share/man/man1/haj.1.gz -o -f ./result-default/share/man/man1/haj.1
           test -f ./result-default/share/bash-completion/completions/haj.bash
           test -f ./result-default/share/fish/vendor_completions.d/haj.fish
           test -f ./result-default/share/zsh/site-functions/_haj
@@ -88,15 +89,24 @@ jobs:
       - name: build release binary
         run: cargo build --release --locked
 
-      - name: package binary
+      - name: package release assets
         run: |
-          tar czf haj-${{ github.ref_name }}-x86_64-linux.tar.gz \
-          -C target/release haj
+          mkdir -p dist/completions
+          cp target/release/haj dist/haj
+          cp man/haj.1 dist/haj.1
+          cp src/completions/bash.sh dist/completions/haj.bash
+          cp src/completions/fish.sh dist/completions/haj.fish
+          cp src/completions/zsh.sh dist/completions/_haj
+          tar czf haj-${{ github.ref_name }}-x86_64-linux.tar.gz -C dist .
+          tar czf completions.tar.gz -C src/completions .
 
       - name: create github release
         uses: softprops/action-gh-release@v2
         with:
-          files: haj-*.tar.gz
+          files: |
+            haj-*.tar.gz
+            completions.tar.gz
+            man/haj.1
           body_path: RELEASE.md
 
   cargo-publish:

@@ -11,11 +11,12 @@
 
 </div>
 
-`haj` is a modern, memory-safe wrapper for `pacman` written in rust. It replaces arch's notoriously loud and verbose terminal output with the clean, minimalistic aesthetic of modern package managers like `cargo` and `bun`, without compromising on speed or safety. also comes with love from the supreme plushie shark.
+`haj` is a modern, memory-safe cross-distro package manager wrapper and tui written in rust. It replaces noisy terminal output with the clean, minimalistic aesthetic of tools like `cargo` and `bun`, without compromising on speed or safety. also comes with love from the supreme plushie shark.
 
-currently works on virtually every `pacman`-based distro: arch, blahArch, artix, endeavourOS, garuda, manjaro, cachyOS, and 25+ more.
-
-support for `apt` is being worked upon.
+supports:
+- **`pacman` + aur** (arch, artix, endeavourOS, garuda, manjaro, cachyOS, blahArch, etc.) — optional native `libalpm` bindings or pure-cli fallback (`--no-default-features`).
+- **`apt` / `dpkg`** (debian, ubuntu, pop!_OS, linux mint, etc.).
+- **`dnf5` / `dnf4` / `rpm`** (fedora, rhel-alikes, nobara, etc.).
 
 <img alt="haj demo" src="assets/cli-demo.gif" width="100%" />
 
@@ -31,31 +32,31 @@ support for `apt` is being worked upon.
 
 * **smart batch queueing:** press `space` to toggle packages and build a virtual install/remove queue, keeping memory usage minimal even with 100,000+ aur packages loaded.
 
-* **transaction history & groups:** press `h` to browse your parsed package transaction history (what upgraded, what failed, and when), or `g` to quickly explore and install arch package groups.
+* **transaction history & groups:** press `h` to browse your parsed package transaction history (what upgraded, what failed, and when), or `g` to quickly explore and install package groups (supported on `pacman` and `dnf`).
 
 * **the orphan sweeper & cache manager:** hit `o` on the dashboard to instantly detect and vaporize unneeded dependencies, or `c` to clean your package cache natively.
 
-* **live commands popups:** haj streams native pacman execution logs directly into floating, minimalist ui panels with live transaction logs, concise progress indicators, and native pacman output without the wall of noise.
+* **live commands popups:** haj streams live `pacman`, `apt`, or `dnf` execution logs directly into floating, minimalist ui panels with progress indicators and concise status without the wall of noise.
 
-* **system statistics:** press `t` for a cozy dashboard tracking your explicit packages, dependency splits, disk usage, and system health at a glance.
+* **system statistics:** press `t` for a cozy dashboard tracking your explicit packages, dependency splits, disk usage, cache size, last sync time, and system health at a glance.
 
 * **3d rotating blahaj (best):** a fully 3D, spinning ascii art shark rendered natively via [display3d](https://github.com/renpenguin/display3d).
 
 ### cli highlights
 
 - **native package browser:** browse repositories, inspect dependencies, installed files, package metadata and groups entirely inside the tui with asynchronous lazy loading.
-- **interactive search-install:** type a naked query (e.g., `haj discord`) to display a numbered table of matching native and AUR packages. Select numbers (e.g., `1 3`) to queue them instantly.
+- **interactive search-install:** type a naked query (e.g., `haj discord`) to display a numbered table of matching packages (`--aur` / `--repo` on pacman distros). Select numbers (e.g., `1 3`) to queue them instantly.
 - **aur PKGBUILD auditing:** press `v` during the aur pre-transaction prompt to inspect the live `PKGBUILD` via a fast shallow clone, opens right inside your default text editor like neovim.
-- **arch news safety guard:** before running `haj jump`, the system pings the official Arch rss feed. If a post from the last 7 days requires manual intervention, `haj` displays an unmissable red warning banner with the headline.
+- **arch news safety guard:** on arch systems before running `haj jump`, pings the official Arch rss feed and warns with a prominent red banner if a recent post requires manual intervention.
 - **system overview (`stats`):** a clean status dashboard tracking package counts, explicit vs. dependency splits, cache sizes, update counts, and system health at a glance.
-- **the cargo/bun aesthetic:** no more jagged progress bars or walls of text. `haj` parses `pacman` output streams in real-time, displaying a single, elegant progress spinner and clean transaction summaries.
-- **native libalpm backend:** `haj` uses `alpm.rs` (C bindings for `libalpm`) to query your local and sync databases directly in memory.
+- **the cargo/bun aesthetic:** no more jagged progress bars or walls of text. `haj` parses native output streams in real-time, displaying a single, elegant progress spinner and clean transaction summaries.
+- **pure-rust portability:** builds out of the box with `rustls` (no OpenSSL dependency) and `--no-default-features` anywhere on linux without `libalpm`.
 
 ## how it works
 
-`haj` is completely transparent and relies entirely on standard arch linux infrastructure:
-1. **reads** (`search`, `show`, `orphan`) are done natively via `libalpm` bindings for maximum performance.
-2. **writes** (`install`, `remove`, `update`, `clean`) are handed off securely to standard `pacman` subprocesses (`pacman -S`, `pacman -Rs`, etc.). `haj` intercepts the `stdout`/`stderr` streams via pseudo-terminals (pty), filters out the verbose noise, applies color formatting, and pipes the cleaned data to your screen in real-time.
+`haj` auto-detects the active backend (`pacman`, `apt`, or `dnf`) and delegates to standard system tools:
+1. **reads** (`search`, `show`, `orphan`, `list`) use `libalpm` directly on `pacman` systems when enabled, or clean `pacman`/`apt-cache`/`dpkg-query`/`dnf repoquery`/`rpm` queries.
+2. **writes** (`install`, `remove`, `update`, `clean`) hand off securely to standard system subprocesses (`pacman`, `apt-get`, `dnf`) with lazy privilege escalation (`sudo`, `doas`, `run0`, or `pkexec`) only when a write operation executes.
 
 ## installation
 
@@ -114,7 +115,7 @@ cd haj
 ./install.sh
 ```
 
-the install script builds `haj` in release mode, auto-detects `libalpm` (falling back to `--no-default-features` when unavailable), and installs the binary + shell completions to `/usr/local`.
+the install script builds `haj` in release mode, auto-detects `libalpm` (falling back to `--no-default-features` when unavailable), and installs the binary, man page (`man haj`), and shell completions to `/usr/local`.
 
 useful flags:
 
@@ -224,12 +225,12 @@ docker run --rm -it \
 - `-y`, `--noconfirm` : bypass all confirmation prompts.
 - `-n`, `--needed` : do not reinstall up-to-date packages.
 - `-i`, `--ignore <pkg>` : ignore a package upgrade (comma-separated: pkg1,pkg2).
-- `-c`, `--config <path>` : specify an alternate pacman config file.
+- `-c`, `--config <path>` : specify an alternate package manager config file (`pacman.conf`, `dnf.conf`).
 - `--root <path>` : specify an alternate installation root.
 - `--no-sync` : do not sync package databases before upgrading (`upgrade`).
 - `-v`, `--verbose` : enable verbose debug logging.
 - `-d`, `--dry-run` : preview a command without modifying the system.
-- `-h`, `--help` : display help information.
+- `-h` / `--help` : `-h` prints concise short help; `--help` prints full reference (or run `man haj`).
 - `-V`, `--version` : show version info.
 
 ### examples
@@ -347,6 +348,7 @@ aur_only = false
 repo_only = false
 build_dir = "~/.cache/haj/aur"
 diff_prog = "vimdiff"
+privilege_cmd = "auto" # "auto" picks doas/run0/pkexec/sudo, or set e.g. "doas" / "sudo"
 verbose = false
 ```
 *more config options are currently under work*
