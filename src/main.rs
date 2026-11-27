@@ -66,16 +66,46 @@ fn print_or_page(content: &str) {
     print!("{content}");
 }
 
+fn styled_repo(
+    pkg: &crate::core::package::PackageModel,
+) -> crossterm::style::StyledContent<String> {
+    if pkg.is_external() {
+        pkg.repo.clone().magenta()
+    } else {
+        pkg.repo.clone().blue()
+    }
+}
+
+fn styled_name(
+    pkg: &crate::core::package::PackageModel,
+) -> crossterm::style::StyledContent<String> {
+    if pkg.is_external() {
+        pkg.name.clone().magenta()
+    } else {
+        pkg.name.clone().cyan()
+    }
+}
+
+fn format_upgrade_row(name: &str, old: &str, new: &str, external: bool) -> String {
+    let styled = if external {
+        name.to_string().magenta().bold()
+    } else {
+        name.to_string().cyan().bold()
+    };
+    format!(
+        "  {:<30} {} -> {}",
+        styled,
+        old.to_string().red(),
+        new.to_string().green()
+    )
+}
+
 fn print_search_entry(
     pkg: &crate::core::package::PackageModel,
     exact_query: &str,
     idx: Option<usize>,
 ) -> String {
-    let repo_colored = if pkg.is_external() {
-        pkg.repo.clone().magenta()
-    } else {
-        pkg.repo.clone().blue()
-    };
+    let repo_colored = styled_repo(pkg);
     let status = if pkg.is_installed {
         format!("{} {}", repo_colored, "[installed]".cyan().bold())
     } else {
@@ -466,20 +496,10 @@ async fn main() -> anyhow::Result<()> {
 
             println!("{}", "available upgrades:".bold().white());
             for (name, old, new) in &native_updates {
-                println!(
-                    "  {:<30} {} -> {}",
-                    name.clone().cyan().bold(),
-                    old.clone().red(),
-                    new.clone().green()
-                );
+                println!("{}", format_upgrade_row(name, old, new, false));
             }
             for (name, old, new) in &aur_updates {
-                println!(
-                    "  {:<30} {} -> {}",
-                    name.clone().magenta().bold(),
-                    old.clone().red(),
-                    new.clone().green()
-                );
+                println!("{}", format_upgrade_row(name, old, new, true));
             }
             println!(
                 "\n{:<15} {}",
@@ -709,11 +729,7 @@ async fn main() -> anyhow::Result<()> {
                 } else {
                     String::new()
                 };
-                let repo_colored = if pkg.is_external() {
-                    pkg.repo.clone().magenta()
-                } else {
-                    pkg.repo.clone().blue()
-                };
+                let repo_colored = styled_repo(pkg);
 
                 println!(
                     "{} {} {} ({}){}",
@@ -951,20 +967,10 @@ async fn main() -> anyhow::Result<()> {
                         return Ok(());
                     }
                     for (name, old, new) in &native {
-                        let _ = safe_println(&format!(
-                            "  {:<30} {} -> {}",
-                            name.clone().cyan().bold(),
-                            old.clone().red(),
-                            new.clone().green()
-                        ));
+                        let _ = safe_println(&format_upgrade_row(name, old, new, false));
                     }
                     for (name, old, new) in &aur {
-                        let _ = safe_println(&format!(
-                            "  {:<30} {} -> {}",
-                            name.clone().magenta().bold(),
-                            old.clone().red(),
-                            new.clone().green()
-                        ));
+                        let _ = safe_println(&format_upgrade_row(name, old, new, true));
                     }
                     return Ok(());
                 }
@@ -991,16 +997,8 @@ async fn main() -> anyhow::Result<()> {
             {
                 Ok(pkgs) => {
                     for pkg in &pkgs {
-                        let name_colored = if pkg.is_external() {
-                            pkg.name.clone().magenta()
-                        } else {
-                            pkg.name.clone().cyan()
-                        };
-                        let repo_colored = if pkg.is_external() {
-                            pkg.repo.clone().magenta()
-                        } else {
-                            pkg.repo.clone().blue()
-                        };
+                        let name_colored = styled_name(pkg);
+                        let repo_colored = styled_repo(pkg);
                         if !safe_println(&format!(
                             "  {:<35} {:<25} {}",
                             name_colored,

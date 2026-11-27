@@ -153,9 +153,7 @@ pub async fn execute_plan(
                     continue;
                 }
 
-                // Extremely simple spinner update based on current line.
-                // Pacman's complex hook parsing remains in run_pacman if we don't fully migrate it,
-                // but a generic executor should just show the latest output.
+                // Keep spinner updated with the latest trimmed output line.
                 if clean.len() > 3 {
                     let last_status: String = clean.chars().take(60).collect();
                     spinner.set_message(format!("{}...", last_status));
