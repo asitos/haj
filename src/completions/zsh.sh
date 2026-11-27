@@ -1,15 +1,35 @@
 #compdef haj
 
 _haj_installed_packages() {
-    compadd $(pacman -Qq)
+    if (( $+commands[pacman] )); then
+        compadd $(pacman -Qq 2>/dev/null)
+    elif (( $+commands[dpkg-query] )); then
+        compadd $(dpkg-query -W -f='${Package}\n' 2>/dev/null)
+    elif (( $+commands[rpm] )); then
+        compadd $(rpm -qa --qf '%{NAME}\n' 2>/dev/null)
+    fi
 }
 
 _haj_all_packages() {
-    compadd $(pacman -Slq)
+    if (( $+commands[pacman] )); then
+        compadd $(pacman -Slq 2>/dev/null)
+    elif (( $+commands[apt-cache] )); then
+        compadd $(apt-cache pkgnames 2>/dev/null)
+    elif (( $+commands[dnf5] )); then
+        compadd $(dnf5 -C -q repoquery --qf '%{name}\n' 2>/dev/null)
+    elif (( $+commands[dnf] )); then
+        compadd $(dnf -C -q repoquery --qf '%{name}\n' 2>/dev/null)
+    fi
 }
 
 _haj_groups() {
-    compadd $(pacman -Sg)
+    if (( $+commands[pacman] )); then
+        compadd $(pacman -Sg 2>/dev/null)
+    elif (( $+commands[dnf5] )); then
+        compadd $(dnf5 -C -q group list 2>/dev/null | awk 'NR>1 {print $1}')
+    elif (( $+commands[dnf] )); then
+        compadd $(dnf -C -q group list --ids 2>/dev/null | sed -n 's/.*(\([^)]*\)).*/\1/p')
+    fi
 }
 
 _haj_downgrades() {
@@ -19,6 +39,12 @@ _haj_downgrades() {
     fi
     if [[ -d ~/.cache/haj/aur ]]; then
         pkgs+=($(ls ~/.cache/haj/aur/ 2>/dev/null))
+    fi
+    if [[ -d /var/cache/apt/archives ]]; then
+        pkgs+=($(find /var/cache/apt/archives -maxdepth 1 -type f -name '*.deb' 2>/dev/null | xargs -r -n1 basename | sed -E 's/_[^_]+_[^_]+\.deb$//'))
+    fi
+    if [[ -d /var/cache/libdnf5 || -d /var/cache/dnf ]]; then
+        pkgs+=($(find /var/cache/libdnf5 /var/cache/dnf -type f -name '*.rpm' 2>/dev/null | xargs -r -n1 basename | sed -E 's/-[^-]+-[^-]+\.[^.]+\.rpm$//'))
     fi
     compadd ${(u)pkgs}
 }
@@ -87,7 +113,7 @@ _haj() {
                     _haj_groups
                     ;;
                 load|l)
-                    _files -g "*.pkg.tar.zst"
+                    _files -g "*.(pkg.tar.zst|pkg.tar.xz|pkg.tar.gz|deb|rpm)"
                     ;;
                 owns|ow)
                     _files

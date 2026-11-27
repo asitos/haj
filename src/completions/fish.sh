@@ -1,21 +1,43 @@
 # --- HELPER FUNCTIONS FOR DYNAMIC COMPLETIONS ---
 
 function __fish_haj_installed_packages
-    pacman -Q 2>/dev/null | string replace ' ' \t
+    if type -q pacman
+        pacman -Q 2>/dev/null | string replace ' ' \t
+    else if type -q dpkg-query
+        dpkg-query -W -f='${Package}\t${Version}\n' 2>/dev/null
+    else if type -q rpm
+        rpm -qa --qf '%{NAME}\t%{VERSION}-%{RELEASE}\n' 2>/dev/null
+    end
 end
 
 function __fish_haj_repo_packages
-    pacman -Sl 2>/dev/null | awk '{print $2 "\t" $1 " " $3}'
+    if type -q pacman
+        pacman -Sl 2>/dev/null | awk '{print $2 "\t" $1 " " $3}'
+    else if type -q apt-cache
+        apt-cache pkgnames 2>/dev/null | string replace -r -- '$' '\tapt'
+    else if type -q dnf5
+        dnf5 -C -q repoquery --qf '%{name}\t%{reponame}\n' 2>/dev/null
+    else if type -q dnf
+        dnf -C -q repoquery --qf '%{name}\t%{reponame}\n' 2>/dev/null
+    end
 end
 
 function __fish_haj_groups
-    pacman -Sg 2>/dev/null | awk '{print $1 "\tGroup"}' | sort -u
+    if type -q pacman
+        pacman -Sg 2>/dev/null | awk '{print $1 "\tGroup"}' | sort -u
+    else if type -q dnf5
+        dnf5 -C -q group list 2>/dev/null | awk 'NR>1 {print $1 "\tGroup"}' | sort -u
+    else if type -q dnf
+        dnf -C -q group list --ids 2>/dev/null | sed -n 's/.*(\([^)]*\)).*/\1\tGroup/p' | sort -u
+    end
 end
 
 function __fish_haj_downgrades
     begin
         ls /var/cache/pacman/pkg/ 2>/dev/null | string match -r '\.pkg\.tar\.(zst|xz|gz)$' | string replace -r -- '-[^-]+-[^-]+-[^-]+\.pkg\.tar\..*$' '\tcached'
         ls ~/.cache/haj/aur/ 2>/dev/null | string replace -r -- '$' '\tAUR cache'
+        find /var/cache/apt/archives -maxdepth 1 -type f -name '*.deb' 2>/dev/null | xargs -r -n1 basename | string replace -r -- '_[^_]+_[^_]+\.deb$' '\tapt cache'
+        find /var/cache/libdnf5 /var/cache/dnf -type f -name '*.rpm' 2>/dev/null | xargs -r -n1 basename | string replace -r -- '-[^-]+-[^-]+\.[^.]+\.rpm$' '\tdnf cache'
     end | sort -u
 end
 
@@ -82,7 +104,7 @@ complete -c haj -n '__fish_seen_subcommand_from install add i a fetch f download
 complete -c haj -n '__fish_seen_subcommand_from remove rm toss uninstall delete drop mark m show info about describe files lf' -f -a '(__fish_haj_installed_packages)'
 complete -c haj -n '__fish_seen_subcommand_from downgrade sink rollback' -f -a '(__fish_haj_downgrades)'
 complete -c haj -n '__fish_seen_subcommand_from group g' -f -a '(__fish_haj_groups)'
-complete -c haj -n '__fish_seen_subcommand_from load l' -f -a '(__fish_complete_suffix pkg.tar.zst; __fish_complete_suffix pkg.tar.xz; __fish_complete_suffix pkg.tar.gz; __fish_complete_suffix pkg.tar)'
+complete -c haj -n '__fish_seen_subcommand_from load l' -f -a '(__fish_complete_suffix pkg.tar.zst; __fish_complete_suffix pkg.tar.xz; __fish_complete_suffix pkg.tar.gz; __fish_complete_suffix pkg.tar; __fish_complete_suffix deb; __fish_complete_suffix rpm)'
 complete -c haj -n '__fish_seen_subcommand_from owns ow' -F
 
 

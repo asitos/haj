@@ -195,6 +195,34 @@ pub fn parse_rpm_qa(stdout: &str) -> Vec<PackageModel> {
     results
 }
 
+pub fn merge_dnf_catalog(
+    available: Vec<PackageModel>,
+    mut installed: HashMap<String, PackageModel>,
+    updates: &[(String, String, String)],
+) -> Vec<PackageModel> {
+    for (name, _, _) in updates {
+        if let Some(pkg) = installed.get_mut(name) {
+            pkg.is_upgradable = true;
+        }
+    }
+    for pkg in available {
+        installed
+            .entry(pkg.name.clone())
+            .and_modify(|existing| {
+                if existing.repo == "local" && pkg.repo != "@System" && !pkg.repo.is_empty() {
+                    existing.repo = pkg.repo.clone();
+                }
+                if existing.desc.is_none() {
+                    existing.desc = pkg.desc.clone();
+                }
+            })
+            .or_insert(pkg);
+    }
+    let mut all: Vec<PackageModel> = installed.into_values().collect();
+    all.sort_by(|a, b| a.name.cmp(&b.name));
+    all
+}
+
 pub fn parse_dnf_info_details(stdout: &str, package: &str) -> Option<PackageDetails> {
     let mut name = String::new();
     let mut version = String::new();
@@ -630,5 +658,56 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].0, "c-development");
         assert_eq!(list[1].0, "Container Management");
+    }
+
+    #[test]
+    fn test_merge_dnf_catalog() {
+        let mut installed = HashMap::new();
+        installed.insert(
+            "bash".to_string(),
+            PackageModel {
+                name: "bash".to_string(),
+                version: "5.2.26-1.fc41".to_string(),
+                repo: "local".to_string(),
+                is_installed: true,
+                is_upgradable: false,
+                size_mb: 8.0,
+                desc: Some("The GNU Bourne Again shell".to_string()),
+            },
+        );
+        let available = vec![
+            PackageModel {
+                name: "bash".to_string(),
+                version: "5.2.26-2.fc41".to_string(),
+                repo: "updates".to_string(),
+                is_installed: false,
+                is_upgradable: false,
+                size_mb: 8.1,
+                desc: Some("Updated shell".to_string()),
+            },
+            PackageModel {
+                name: "ripgrep".to_string(),
+                version: "14.1.0-1.fc41".to_string(),
+                repo: "fedora".to_string(),
+                is_installed: false,
+                is_upgradable: false,
+                size_mb: 2.0,
+                desc: Some("Fast grep".to_string()),
+            },
+        ];
+        let updates = vec![(
+            "bash".into(),
+            "5.2.26-1.fc41".into(),
+            "5.2.26-2.fc41".into(),
+        )];
+        let merged = merge_dnf_catalog(available, installed, &updates);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].name, "bash");
+        assert!(merged[0].is_installed);
+        assert!(merged[0].is_upgradable);
+        assert_eq!(merged[0].repo, "updates");
+        assert_eq!(merged[0].version, "5.2.26-1.fc41");
+        assert_eq!(merged[1].name, "ripgrep");
+        assert!(!merged[1].is_installed);
     }
 }

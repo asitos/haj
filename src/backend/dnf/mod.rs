@@ -107,6 +107,37 @@ impl DnfBackend {
             .map(str::to_string)
             .collect()
     }
+
+    async fn query_repo_packages(
+        &self,
+        pattern: &str,
+        installed: &HashSet<String>,
+    ) -> Result<Vec<PackageModel>, BackendError> {
+        if self.is_dnf5 {
+            let output = self
+                .cmd()
+                .args(["repoquery", "--json", pattern])
+                .output()
+                .await
+                .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            return Ok(parser::parse_dnf5_repoquery_json(&stdout, installed));
+        }
+
+        let output = self
+            .cmd()
+            .args([
+                "repoquery",
+                "--qf",
+                "%{name}\t%{epoch}:%{version}-%{release}\t%{reponame}\t%{size}\t%{summary}\n",
+                pattern,
+            ])
+            .output()
+            .await
+            .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(parser::parse_dnf4_repoquery(&stdout, installed))
+    }
 }
 
 #[async_trait]
@@ -129,31 +160,7 @@ impl PackageManager for DnfBackend {
         let installed_map = self.installed_rpm_map().await.unwrap_or_default();
         let installed_names: HashSet<String> = installed_map.keys().cloned().collect();
         let pattern = format!("*{query}*");
-
-        if self.is_dnf5 {
-            let output = self
-                .cmd()
-                .args(["repoquery", "--json", &pattern])
-                .output()
-                .await
-                .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            return Ok(parser::parse_dnf5_repoquery_json(&stdout, &installed_names));
-        }
-
-        let output = self
-            .cmd()
-            .args([
-                "repoquery",
-                "--qf",
-                "%{name}\t%{epoch}:%{version}-%{release}\t%{reponame}\t%{size}\t%{summary}\n",
-                &pattern,
-            ])
-            .output()
-            .await
-            .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(parser::parse_dnf4_repoquery(&stdout, &installed_names))
+        self.query_repo_packages(&pattern, &installed_names).await
     }
 
     async fn info(&self, package: &str) -> Result<Option<PackageModel>, BackendError> {
@@ -283,16 +290,15 @@ impl PackageManager for DnfBackend {
     async fn get_all_packages(&self) -> Result<(Vec<PackageModel>, usize, usize), BackendError> {
         let (inst_res, updates_res) =
             tokio::join!(self.installed_rpm_map(), self.check_native_updates());
-        let mut map = inst_res.unwrap_or_default();
+        let map = inst_res.unwrap_or_default();
         let updates = updates_res.unwrap_or_default();
         let updates_count = updates.len();
-        for (name, _, _) in updates {
-            if let Some(pkg) = map.get_mut(&name) {
-                pkg.is_upgradable = true;
-            }
-        }
-        let mut all: Vec<PackageModel> = map.into_values().collect();
-        all.sort_by(|a, b| a.name.cmp(&b.name));
+        let installed_names: HashSet<String> = map.keys().cloned().collect();
+        let available = self
+            .query_repo_packages("*", &installed_names)
+            .await
+            .unwrap_or_default();
+        let all = parser::merge_dnf_catalog(available, map, &updates);
         let count = all.len();
         Ok((all, count, updates_count))
     }
