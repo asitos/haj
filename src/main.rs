@@ -182,9 +182,9 @@ async fn run_orphan_sweep(backend_ref: &dyn crate::backend::traits::PackageManag
                 return;
             }
 
-            match backend_ref.build_clean_orphans() {
+            match backend_ref.build_clean_orphans_with_opts(&tx_options_from_cli(cli, true)) {
                 Ok(plan) => {
-                    let _ = crate::core::process::execute_plan(
+                    crate::core::process::execute_or_exit(
                         &plan,
                         "cleaning orphans...",
                         "orphans cleaned.",
@@ -193,36 +193,27 @@ async fn run_orphan_sweep(backend_ref: &dyn crate::backend::traits::PackageManag
                     )
                     .await;
                 }
-                Err(e) => println!("{} {}", "::".blue(), e),
+                Err(e) => {
+                    println!("{} {}", "::".blue(), e);
+                    std::process::exit(1);
+                }
             }
         }
-        Err(e) => eprintln!("{} {}", "✗".red(), e),
+        Err(e) => {
+            eprintln!("{} {}", "✗".red(), e);
+            std::process::exit(1);
+        }
     }
 }
-
-static ACTIVE_LOCK_FILE: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move {
         if let Ok(()) = tokio::signal::ctrl_c().await {
             println!(
-                "\n\n{} received SIGINT (Ctrl+C). Cleaning up locks and exiting...",
+                "\n\n{} received SIGINT (Ctrl+C). cleaning up lock and exiting...",
                 "✗".red().bold()
             );
-
-            if let Some(&lock_path) = ACTIVE_LOCK_FILE.get()
-                && std::path::Path::new(lock_path).exists()
-            {
-                if crate::core::is_root() {
-                    let _ = std::fs::remove_file(lock_path);
-                } else {
-                    let priv_cmd = crate::core::resolve_privilege_cmd();
-                    let _ = std::process::Command::new(priv_cmd)
-                        .args(["rm", "-f", lock_path])
-                        .status();
-                }
-            }
 
             let _ = std::fs::remove_file("/tmp/haj.lock");
             std::process::exit(130);
@@ -294,10 +285,6 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
-    if let Some(lock_path) = backend.lock_file_path() {
-        let _ = ACTIVE_LOCK_FILE.set(lock_path);
-    }
-
     if matches!(active_command, Commands::Tui) {
         tui::run(backend.as_ref()).await?;
         return Ok(());
@@ -329,7 +316,7 @@ async fn main() -> anyhow::Result<()> {
         Commands::Update => {
             match backend_ref.build_update_with_opts(&tx_options_from_cli(&cli, true)) {
                 Ok(plan) => {
-                    let _ = crate::core::process::execute_plan(
+                    crate::core::process::execute_or_exit(
                         &plan,
                         "updating repositories...",
                         "repositories synced successfully.",
@@ -338,7 +325,10 @@ async fn main() -> anyhow::Result<()> {
                     )
                     .await;
                 }
-                Err(e) => eprintln!("{} {}", "✗".red(), e),
+                Err(e) => {
+                    eprintln!("{} {}", "✗".red(), e);
+                    std::process::exit(1);
+                }
             }
         }
 
@@ -418,7 +408,7 @@ async fn main() -> anyhow::Result<()> {
             let pkgs: Vec<&str> = packages.iter().map(|s| s.as_str()).collect();
             match backend_ref.build_remove_with_opts(&pkgs, &tx_options_from_cli(&cli, true)) {
                 Ok(plan) => {
-                    let _ = crate::core::process::execute_plan(
+                    crate::core::process::execute_or_exit(
                         &plan,
                         "removing packages...",
                         "packages removed successfully.",
@@ -427,7 +417,10 @@ async fn main() -> anyhow::Result<()> {
                     )
                     .await;
                 }
-                Err(e) => eprintln!("{} {}", "✗".red(), e),
+                Err(e) => {
+                    eprintln!("{} {}", "✗".red(), e);
+                    std::process::exit(1);
+                }
             }
         }
 
@@ -437,7 +430,7 @@ async fn main() -> anyhow::Result<()> {
                 && !cli.aur
                 && let Ok(plan) = backend_ref.build_update_with_opts(&upgrade_opts)
             {
-                let res = crate::core::process::execute_plan(
+                crate::core::process::execute_or_exit(
                     &plan,
                     "syncing package databases...",
                     "databases synced.",
@@ -445,9 +438,10 @@ async fn main() -> anyhow::Result<()> {
                     cli.verbose,
                 )
                 .await;
-                if res.is_err() {
-                    return Ok(());
-                }
+            }
+
+            if backend_ref.name() == "pacman" && !cli.dry_run {
+                crate::core::ui::display_arch_news().await;
             }
 
             if !packages.is_empty() {
@@ -473,7 +467,7 @@ async fn main() -> anyhow::Result<()> {
             if native_updates.is_empty() && aur_updates.is_empty() {
                 if cli.dry_run && !cli.aur {
                     if let Ok(plan) = backend_ref.build_upgrade_with_opts(&upgrade_opts) {
-                        let _ = crate::core::process::execute_plan(
+                        crate::core::process::execute_or_exit(
                             &plan,
                             "upgrading system...",
                             "system upgraded successfully.",
@@ -514,7 +508,7 @@ async fn main() -> anyhow::Result<()> {
             if !native_updates.is_empty()
                 && let Ok(plan) = backend_ref.build_upgrade_with_opts(&upgrade_opts)
             {
-                let _ = crate::core::process::execute_plan(
+                crate::core::process::execute_or_exit(
                     &plan,
                     "upgrading system packages...",
                     "system upgraded successfully.",
@@ -524,6 +518,7 @@ async fn main() -> anyhow::Result<()> {
                 .await;
             }
 
+            let mut aur_failed = false;
             for (name, _, new_ver) in aur_updates {
                 if cli.dry_run {
                     println!(
@@ -536,21 +531,39 @@ async fn main() -> anyhow::Result<()> {
                 }
                 match backend_ref.build_external_package(&name, cli.verbose).await {
                     Ok(pkg_path) => {
-                        if let Ok(plan) =
-                            backend_ref.build_install_local_with_opts(&pkg_path, &upgrade_opts)
-                        {
-                            let _ = crate::core::process::execute_plan(
-                                &plan,
-                                &format!("updating {}...", name.clone().magenta().bold()),
-                                &format!("{} updated ({}).", name.magenta().bold(), new_ver.dim()),
-                                false,
-                                cli.verbose,
-                            )
-                            .await;
+                        match backend_ref.build_install_local_with_opts(&pkg_path, &upgrade_opts) {
+                            Ok(plan) => {
+                                if crate::core::process::execute_plan(
+                                    &plan,
+                                    &format!("updating {}...", name.clone().magenta().bold()),
+                                    &format!(
+                                        "{} updated ({}).",
+                                        name.magenta().bold(),
+                                        new_ver.dim()
+                                    ),
+                                    false,
+                                    cli.verbose,
+                                )
+                                .await
+                                .is_err()
+                                {
+                                    aur_failed = true;
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!("{} {}", "✗".red(), e);
+                                aur_failed = true;
+                            }
                         }
                     }
-                    Err(e) => eprintln!("{} {}", "✗".red(), e),
+                    Err(e) => {
+                        eprintln!("{} {}", "✗".red(), e);
+                        aur_failed = true;
+                    }
                 }
+            }
+            if aur_failed {
+                std::process::exit(1);
             }
         }
 
@@ -582,10 +595,11 @@ async fn main() -> anyhow::Result<()> {
         },
 
         Commands::Downgrade { package, version } => {
+            let down_opts = tx_options_from_cli(&cli, true);
             if let Some(v) = version {
                 match backend_ref.build_downgrade(&package, &v) {
                     Ok(plan) => {
-                        let _ = crate::core::process::execute_plan(
+                        crate::core::process::execute_or_exit(
                             &plan,
                             &format!("downgrading {} to {}...", package, v),
                             "package downgraded successfully.",
@@ -594,7 +608,10 @@ async fn main() -> anyhow::Result<()> {
                         )
                         .await;
                     }
-                    Err(e) => println!("{} {}", "✗".red(), e),
+                    Err(e) => {
+                        println!("{} {}", "✗".red(), e);
+                        std::process::exit(1);
+                    }
                 }
             } else {
                 let candidates = backend_ref.list_downgrade_candidates(&package);
@@ -608,8 +625,10 @@ async fn main() -> anyhow::Result<()> {
                         for (_, ver) in &candidates {
                             println!("  - {}", ver.clone().green());
                         }
-                        if let Ok(plan) = backend_ref.build_install_local(&candidates[0].0) {
-                            let _ = crate::core::process::execute_plan(
+                        if let Ok(plan) =
+                            backend_ref.build_install_local_with_opts(&candidates[0].0, &down_opts)
+                        {
+                            crate::core::process::execute_or_exit(
                                 &plan,
                                 "downgrading...",
                                 "package downgraded successfully.",
@@ -619,9 +638,10 @@ async fn main() -> anyhow::Result<()> {
                             .await;
                         }
                     } else if let Some(path) = backend_ref.select_downgrade_target(&package)
-                        && let Ok(plan) = backend_ref.build_install_local(&path)
+                        && let Ok(plan) =
+                            backend_ref.build_install_local_with_opts(&path, &down_opts)
                     {
-                        let _ = crate::core::process::execute_plan(
+                        crate::core::process::execute_or_exit(
                             &plan,
                             "downgrading package...",
                             "package downgraded successfully.",
@@ -636,7 +656,7 @@ async fn main() -> anyhow::Result<()> {
                 if backend_ref.capabilities().supports_interactive_downgrade {
                     match backend_ref.build_interactive_downgrade(&package) {
                         Ok(plan) => {
-                            let _ = crate::core::process::execute_plan(
+                            crate::core::process::execute_or_exit(
                                 &plan,
                                 "downgrading...",
                                 "package downgraded successfully.",
@@ -645,12 +665,16 @@ async fn main() -> anyhow::Result<()> {
                             )
                             .await;
                         }
-                        Err(e) => println!("{} {}", "✗".red(), e),
+                        Err(e) => {
+                            println!("{} {}", "✗".red(), e);
+                            std::process::exit(1);
+                        }
                     }
                 } else {
                     println!(
                         "this backend requires a specific version for downgrade. use: haj downgrade <pkg> [version]"
                     );
+                    std::process::exit(1);
                 }
             }
         }
@@ -668,10 +692,11 @@ async fn main() -> anyhow::Result<()> {
                     "✗".red(),
                     t
                 );
-                return Ok(());
+                std::process::exit(1);
             }
 
-            match backend_ref.build_clean_keep(keep) {
+            let clean_opts = tx_options_from_cli(&cli, true);
+            match backend_ref.build_clean_keep_with_opts(keep, &clean_opts) {
                 Ok(plan) => {
                     if backend_ref.name() == "pacman"
                         && plan.executable == "pacman"
@@ -683,7 +708,7 @@ async fn main() -> anyhow::Result<()> {
                             "::".yellow()
                         );
                     }
-                    let res = crate::core::process::execute_plan(
+                    crate::core::process::execute_or_exit(
                         &plan,
                         &format!("scrubbing package cache (keeping {keep})..."),
                         "cache scrubbed successfully.",
@@ -692,7 +717,7 @@ async fn main() -> anyhow::Result<()> {
                     )
                     .await;
 
-                    if res.is_ok() && !cli.dry_run {
+                    if !cli.dry_run {
                         for ext_plan in backend_ref.build_clean_external_cache(keep) {
                             let _ = std::process::Command::new(&ext_plan.executable)
                                 .args(&ext_plan.args)
@@ -700,7 +725,10 @@ async fn main() -> anyhow::Result<()> {
                         }
                     }
                 }
-                Err(e) => println!("{} {}", "✗".red(), e),
+                Err(e) => {
+                    println!("{} {}", "✗".red(), e);
+                    std::process::exit(1);
+                }
             }
         }
 
@@ -837,7 +865,7 @@ async fn main() -> anyhow::Result<()> {
                 &tx_options_from_cli(&cli, true),
             ) {
                 Ok(plan) => {
-                    let _ = crate::core::process::execute_plan(
+                    crate::core::process::execute_or_exit(
                         &plan,
                         "loading package archive...",
                         "package loaded successfully.",
@@ -846,15 +874,18 @@ async fn main() -> anyhow::Result<()> {
                     )
                     .await;
                 }
-                Err(e) => println!("{} {}", "✗".red(), e),
+                Err(e) => {
+                    println!("{} {}", "✗".red(), e);
+                    std::process::exit(1);
+                }
             }
         }
 
         Commands::Fetch { packages } => {
             let pkgs: Vec<&str> = packages.iter().map(|s| s.as_str()).collect();
-            match backend_ref.build_fetch(&pkgs) {
+            match backend_ref.build_fetch_with_opts(&pkgs, &tx_options_from_cli(&cli, true)) {
                 Ok(plan) => {
-                    let _ = crate::core::process::execute_plan(
+                    crate::core::process::execute_or_exit(
                         &plan,
                         "fetching packages...",
                         "packages fetched successfully.",
@@ -863,7 +894,10 @@ async fn main() -> anyhow::Result<()> {
                     )
                     .await;
                 }
-                Err(e) => println!("{} {}", "✗".red(), e),
+                Err(e) => {
+                    println!("{} {}", "✗".red(), e);
+                    std::process::exit(1);
+                }
             }
         }
 
@@ -883,7 +917,7 @@ async fn main() -> anyhow::Result<()> {
 
             if explicit_flag && deps_flag {
                 println!("{} choose either explicit or dependency.", "✗".red());
-                return Ok(());
+                std::process::exit(1);
             }
             if let Some(ref r) = reason
                 && !explicit_flag
@@ -894,24 +928,27 @@ async fn main() -> anyhow::Result<()> {
                     "✗".red(),
                     r
                 );
-                return Ok(());
+                std::process::exit(1);
             }
 
+            let mark_opts = tx_options_from_cli(&cli, true);
             let mark_res = if explicit_flag {
                 backend_ref
-                    .build_mark_explicit(&package)
+                    .build_mark_explicit_with_opts(&package, &mark_opts)
                     .map(|p| (p, "explicit"))
             } else if deps_flag {
                 backend_ref
-                    .build_mark_dependency(&package)
+                    .build_mark_dependency_with_opts(&package, &mark_opts)
                     .map(|p| (p, "dependency"))
             } else {
-                backend_ref.toggle_mark(&package).await
+                backend_ref
+                    .toggle_mark_with_opts(&package, &mark_opts)
+                    .await
             };
 
             match mark_res {
                 Ok((plan, new_state)) => {
-                    let _ = crate::core::process::execute_plan(
+                    crate::core::process::execute_or_exit(
                         &plan,
                         "updating database records...",
                         &format!("marked {package} as {new_state}."),
@@ -920,7 +957,10 @@ async fn main() -> anyhow::Result<()> {
                     )
                     .await;
                 }
-                Err(e) => println!("{} {}", "✗".red(), e),
+                Err(e) => {
+                    println!("{} {}", "✗".red(), e);
+                    std::process::exit(1);
+                }
             }
         }
 
@@ -1069,18 +1109,28 @@ async fn main() -> anyhow::Result<()> {
                 }
 
                 let names: Vec<&str> = pkgs.iter().map(|p| p.name.as_str()).collect();
-                if let Ok(plan) = backend_ref.build_install(&names) {
-                    let _ = crate::core::process::execute_plan(
-                        &plan,
-                        &format!("installing group {}...", name.clone().cyan()),
-                        &format!("group {} installed successfully.", name.cyan()),
-                        cli.dry_run,
-                        cli.verbose,
-                    )
-                    .await;
+                match backend_ref.build_install_with_opts(&names, &tx_options_from_cli(&cli, true))
+                {
+                    Ok(plan) => {
+                        crate::core::process::execute_or_exit(
+                            &plan,
+                            &format!("installing group {}...", name.clone().cyan()),
+                            &format!("group {} installed successfully.", name.cyan()),
+                            cli.dry_run,
+                            cli.verbose,
+                        )
+                        .await;
+                    }
+                    Err(e) => {
+                        println!("{} {}", "✗".red(), e);
+                        std::process::exit(1);
+                    }
                 }
             }
-            Err(e) => println!("{} {}", "✗".red(), e),
+            Err(e) => {
+                println!("{} {}", "✗".red(), e);
+                std::process::exit(1);
+            }
         },
 
         Commands::Locate { query } => match backend_ref.locate_file(&query).await {
@@ -1105,7 +1155,7 @@ async fn main() -> anyhow::Result<()> {
             if backend_ref.capabilities().supports_config_merge {
                 match backend_ref.build_config_merge() {
                     Ok(plan) => {
-                        let _ = crate::core::process::execute_plan(
+                        crate::core::process::execute_or_exit(
                             &plan,
                             "merging configuration files...",
                             "config file merge complete.",
@@ -1114,7 +1164,10 @@ async fn main() -> anyhow::Result<()> {
                         )
                         .await;
                     }
-                    Err(e) => eprintln!("{} {}", "error:".red(), e),
+                    Err(e) => {
+                        eprintln!("{} {}", "error:".red(), e);
+                        std::process::exit(1);
+                    }
                 }
             } else {
                 println!("Not supported by this backend.");

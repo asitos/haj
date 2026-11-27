@@ -268,15 +268,56 @@ pub trait PackageManager: Send + Sync {
     fn build_clean_keep(&self, _keep: usize) -> Result<CommandPlan, BackendError> {
         self.build_clean()
     }
+    fn build_clean_keep_with_opts(
+        &self,
+        keep: usize,
+        _opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
+        self.build_clean_keep(keep)
+    }
     fn build_clean_orphans(&self) -> Result<CommandPlan, BackendError>;
+    fn build_clean_orphans_with_opts(
+        &self,
+        _opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
+        self.build_clean_orphans()
+    }
     fn build_fetch(&self, packages: &[&str]) -> Result<CommandPlan, BackendError>;
+    fn build_fetch_with_opts(
+        &self,
+        packages: &[&str],
+        _opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
+        self.build_fetch(packages)
+    }
     fn build_mark_explicit(&self, package: &str) -> Result<CommandPlan, BackendError>;
+    fn build_mark_explicit_with_opts(
+        &self,
+        package: &str,
+        _opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
+        self.build_mark_explicit(package)
+    }
     fn build_mark_dependency(&self, package: &str) -> Result<CommandPlan, BackendError>;
+    fn build_mark_dependency_with_opts(
+        &self,
+        package: &str,
+        _opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
+        self.build_mark_dependency(package)
+    }
     async fn toggle_mark(
         &self,
         package: &str,
     ) -> Result<(CommandPlan, &'static str), BackendError> {
         Ok((self.build_mark_explicit(package)?, "explicit"))
+    }
+    async fn toggle_mark_with_opts(
+        &self,
+        package: &str,
+        _opts: &TxOptions,
+    ) -> Result<(CommandPlan, &'static str), BackendError> {
+        self.toggle_mark(package).await
     }
     async fn check_native_updates(&self) -> Result<Vec<(String, String, String)>, BackendError> {
         Ok(Vec::new())

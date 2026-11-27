@@ -183,3 +183,19 @@ pub async fn execute_plan(
         ))
     }
 }
+
+pub async fn execute_or_exit(
+    plan: &CommandPlan,
+    spinner_msg: &str,
+    success_msg: &str,
+    is_dry_run: bool,
+    is_verbose: bool,
+) {
+    match execute_plan(plan, spinner_msg, success_msg, is_dry_run, is_verbose).await {
+        Ok(()) => {}
+        Err(BackendError::ExecutionError(code, _)) => {
+            std::process::exit(if code == 0 { 1 } else { code });
+        }
+        Err(_) => std::process::exit(1),
+    }
+}

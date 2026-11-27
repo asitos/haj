@@ -68,7 +68,7 @@ pub async fn process_installation(
             .build_install_local_with_opts(std::path::Path::new(&archive), &base_local_opts)
         {
             Ok(plan) => {
-                let _ = crate::core::process::execute_plan(
+                crate::core::process::execute_or_exit(
                     &plan,
                     &format!("installing local archive {archive}..."),
                     &format!("installed {archive}."),
@@ -77,7 +77,10 @@ pub async fn process_installation(
                 )
                 .await;
             }
-            Err(e) => eprintln!("{} {}", "✗".red(), e),
+            Err(e) => {
+                eprintln!("{} {}", "✗".red(), e);
+                std::process::exit(1);
+            }
         }
     }
 
@@ -228,19 +231,26 @@ pub async fn process_installation(
             config: cli.config.clone(),
             allow_conflict_removal,
         };
-        if let Ok(plan) = backend.build_install_with_opts(&native_pkgs_str, &tx_opts) {
-            let _ = crate::core::process::execute_plan(
-                &plan,
-                "installing native packages...",
-                "native packages installed successfully.",
-                cli.dry_run,
-                cli.verbose,
-            )
-            .await;
+        match backend.build_install_with_opts(&native_pkgs_str, &tx_opts) {
+            Ok(plan) => {
+                crate::core::process::execute_or_exit(
+                    &plan,
+                    "installing native packages...",
+                    "native packages installed successfully.",
+                    cli.dry_run,
+                    cli.verbose,
+                )
+                .await;
+            }
+            Err(e) => {
+                eprintln!("{} {}", "✗".red(), e);
+                std::process::exit(1);
+            }
         }
     }
 
     if !resolved_aur_pkgs.is_empty() {
+        let mut had_aur_error = false;
         for (pkg, aur_ver, is_update, _) in resolved_aur_pkgs {
             if cli.dry_run {
                 println!(
@@ -288,20 +298,35 @@ pub async fn process_installation(
                         allow_conflict_removal,
                         ..Default::default()
                     };
-                    if let Ok(plan) = backend.build_install_local_with_opts(&pkg_path, &local_opts)
-                    {
-                        let _ = crate::core::process::execute_plan(
-                            &plan,
-                            &spinner_msg,
-                            &success_msg,
-                            cli.dry_run,
-                            cli.verbose,
-                        )
-                        .await;
+                    match backend.build_install_local_with_opts(&pkg_path, &local_opts) {
+                        Ok(plan) => {
+                            if crate::core::process::execute_plan(
+                                &plan,
+                                &spinner_msg,
+                                &success_msg,
+                                cli.dry_run,
+                                cli.verbose,
+                            )
+                            .await
+                            .is_err()
+                            {
+                                had_aur_error = true;
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("{} {}", "error:".red().bold(), e);
+                            had_aur_error = true;
+                        }
                     }
                 }
-                Err(e) => eprintln!("{} {}", "error:".red().bold(), e),
+                Err(e) => {
+                    eprintln!("{} {}", "error:".red().bold(), e);
+                    had_aur_error = true;
+                }
             }
+        }
+        if had_aur_error {
+            std::process::exit(1);
         }
     }
 }

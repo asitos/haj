@@ -586,23 +586,37 @@ impl PackageManager for PacmanBackend {
     }
 
     fn build_clean_keep(&self, keep: usize) -> Result<CommandPlan, BackendError> {
+        self.build_clean_keep_with_opts(keep, &TxOptions::default())
+    }
+
+    fn build_clean_keep_with_opts(
+        &self,
+        keep: usize,
+        opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
         if has_paccache() {
-            Ok(CommandPlan::new(
-                "paccache",
-                vec!["-r".into(), "-k".into(), keep.to_string()],
-                true,
-            ))
+            let mut args = vec!["-r".into(), "-k".into(), keep.to_string()];
+            if let Some(ref root) = opts.root {
+                let cache = std::path::Path::new(root).join("var/cache/pacman/pkg");
+                args.push("-c".into());
+                args.push(cache.to_string_lossy().to_string());
+            }
+            Ok(CommandPlan::new("paccache", args, true))
         } else {
             let flag = if keep == 0 { "-Scc" } else { "-Sc" };
             Ok(pacman_plan(
                 vec![flag.into(), "--noconfirm".into()],
-                None,
+                Some(opts),
                 false,
             ))
         }
     }
 
     fn build_clean_orphans(&self) -> Result<CommandPlan, BackendError> {
+        self.build_clean_orphans_with_opts(&TxOptions::default())
+    }
+
+    fn build_clean_orphans_with_opts(&self, opts: &TxOptions) -> Result<CommandPlan, BackendError> {
         let orphans = ops::list_orphans()?;
         if orphans.is_empty() {
             return Err(BackendError::NotFound(
@@ -613,27 +627,51 @@ impl PackageManager for PacmanBackend {
         let mut args = vec!["-Rns".to_string(), "--noconfirm".to_string()];
         args.extend(orphans.into_iter().map(|p| p.name));
 
-        Ok(pacman_plan(args, None, false))
+        Ok(pacman_plan(args, Some(opts), false))
     }
 
     fn build_fetch(&self, packages: &[&str]) -> Result<CommandPlan, BackendError> {
+        self.build_fetch_with_opts(packages, &TxOptions::default())
+    }
+
+    fn build_fetch_with_opts(
+        &self,
+        packages: &[&str],
+        opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
         let mut args = vec!["-Sw".to_string(), "--noconfirm".to_string()];
         args.extend(packages.iter().map(|s| s.to_string()));
-        Ok(pacman_plan(args, None, false))
+        Ok(pacman_plan(args, Some(opts), false))
     }
 
     fn build_mark_explicit(&self, package: &str) -> Result<CommandPlan, BackendError> {
+        self.build_mark_explicit_with_opts(package, &TxOptions::default())
+    }
+
+    fn build_mark_explicit_with_opts(
+        &self,
+        package: &str,
+        opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
         Ok(pacman_plan(
             vec!["-D".into(), "--asexplicit".into(), package.to_string()],
-            None,
+            Some(opts),
             false,
         ))
     }
 
     fn build_mark_dependency(&self, package: &str) -> Result<CommandPlan, BackendError> {
+        self.build_mark_dependency_with_opts(package, &TxOptions::default())
+    }
+
+    fn build_mark_dependency_with_opts(
+        &self,
+        package: &str,
+        opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
         Ok(pacman_plan(
             vec!["-D".into(), "--asdeps".into(), package.to_string()],
-            None,
+            Some(opts),
             false,
         ))
     }
@@ -642,10 +680,25 @@ impl PackageManager for PacmanBackend {
         &self,
         package: &str,
     ) -> Result<(CommandPlan, &'static str), BackendError> {
+        self.toggle_mark_with_opts(package, &TxOptions::default())
+            .await
+    }
+
+    async fn toggle_mark_with_opts(
+        &self,
+        package: &str,
+        opts: &TxOptions,
+    ) -> Result<(CommandPlan, &'static str), BackendError> {
         if ops::is_explicitly_installed(package)? {
-            Ok((self.build_mark_dependency(package)?, "dependency"))
+            Ok((
+                self.build_mark_dependency_with_opts(package, opts)?,
+                "dependency",
+            ))
         } else {
-            Ok((self.build_mark_explicit(package)?, "explicit"))
+            Ok((
+                self.build_mark_explicit_with_opts(package, opts)?,
+                "explicit",
+            ))
         }
     }
 
