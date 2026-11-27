@@ -195,6 +195,26 @@ pub fn format_haj_config(cfg: &HajConfig) -> String {
     out
 }
 
+pub fn expand_tilde(path: &str, home: Option<&str>) -> PathBuf {
+    if path == "~"
+        && let Some(h) = home
+    {
+        return PathBuf::from(h);
+    }
+    if let Some(rest) = path.strip_prefix("~/")
+        && let Some(h) = home
+    {
+        return PathBuf::from(h).join(rest);
+    }
+    PathBuf::from(path)
+}
+
+pub fn resolve_aur_cache_dir() -> PathBuf {
+    let cfg = load_config();
+    let home = std::env::var("HOME").ok();
+    expand_tilde(&cfg.general.build_dir, home.as_deref())
+}
+
 pub fn load_config() -> HajConfig {
     let config_dir = std::env::var("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -279,5 +299,17 @@ privilege_cmd = "doas"
         assert!(parse_haj_config("[general\naur_only = true").is_err());
         assert!(parse_haj_config("[general]\nverbose = \"yes\"").is_err());
         assert!(parse_haj_config("[general]\ndiff_prog = \"unclosed").is_err());
+    }
+
+    #[test]
+    fn test_expand_tilde() {
+        assert_eq!(
+            expand_tilde("~/.cache/haj/aur", Some("/home/alice")),
+            PathBuf::from("/home/alice/.cache/haj/aur")
+        );
+        assert_eq!(
+            expand_tilde("/var/tmp/aur", Some("/home/alice")),
+            PathBuf::from("/var/tmp/aur")
+        );
     }
 }
