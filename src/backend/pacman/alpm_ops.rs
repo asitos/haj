@@ -301,6 +301,29 @@ pub fn list_group_or_meta(name: &str) -> Result<Vec<PackageModel>, BackendError>
     Ok(group_pkgs)
 }
 
+pub fn list_groups() -> Result<Vec<(String, Vec<String>)>, BackendError> {
+    let alpm_handle = init_alpm_backend()?;
+    let mut map: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for db in alpm_handle.syncdbs() {
+        for pkg in db.pkgs() {
+            for group in pkg.groups() {
+                map.entry(group.to_string())
+                    .or_default()
+                    .push(pkg.name().to_string());
+            }
+        }
+    }
+    Ok(map
+        .into_iter()
+        .map(|(k, mut pkgs)| {
+            pkgs.sort();
+            pkgs.dedup();
+            (k, pkgs)
+        })
+        .collect())
+}
+
 pub fn get_stats() -> Result<SystemStats, BackendError> {
     let alpm_handle = init_alpm_backend()?;
     let mut explicit = 0usize;

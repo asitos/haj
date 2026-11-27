@@ -465,6 +465,20 @@ impl PackageManager for DnfBackend {
         Ok(parser::parse_dnf_group_info(&stdout, &installed))
     }
 
+    async fn list_groups(&self) -> Result<Vec<(String, Vec<String>)>, BackendError> {
+        let output = self
+            .cmd()
+            .args(["group", "list"])
+            .output()
+            .await
+            .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+        if !output.status.success() {
+            return Ok(Vec::new());
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(parser::parse_dnf_group_list(&stdout))
+    }
+
     async fn get_history(&self, limit: usize) -> Result<Vec<HistoryEntry>, BackendError> {
         let output = self
             .cmd()

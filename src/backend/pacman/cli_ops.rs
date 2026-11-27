@@ -509,6 +509,33 @@ pub fn list_group_or_meta(name: &str) -> Result<Vec<PackageModel>, BackendError>
         .collect())
 }
 
+pub(crate) fn parse_pacman_sg_lines<'a>(
+    lines: impl IntoIterator<Item = &'a str>,
+) -> Vec<(String, Vec<String>)> {
+    let mut map: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for line in lines {
+        let mut parts = line.split_whitespace();
+        if let (Some(group), Some(pkg)) = (parts.next(), parts.next()) {
+            map.entry(group.to_string())
+                .or_default()
+                .push(pkg.to_string());
+        }
+    }
+    map.into_iter()
+        .map(|(k, mut pkgs)| {
+            pkgs.sort();
+            pkgs.dedup();
+            (k, pkgs)
+        })
+        .collect()
+}
+
+pub fn list_groups() -> Result<Vec<(String, Vec<String>)>, BackendError> {
+    let lines = pacman_lines(&["-Sg"])?;
+    Ok(parse_pacman_sg_lines(lines.iter().map(String::as_str)))
+}
+
 pub fn get_stats() -> Result<SystemStats, BackendError> {
     let explicit = pacman_lines(&["-Qeq"])?.len();
     let dependencies = pacman_lines(&["-Qdq"])?.len();
@@ -689,5 +716,13 @@ Install Reason  : Explicitly installed
 
         assert_eq!(escape_regex("gtk+3.0[x]"), r"gtk\+3\.0\[x\]");
         assert_eq!(strip_dep_constraint("foo>=1.2.3-1"), "foo");
+
+        let groups =
+            parse_pacman_sg_lines(["base-devel autoconf", "xorg xorg-server", "base-devel gcc"]);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(
+            groups[0],
+            ("base-devel".into(), vec!["autoconf".into(), "gcc".into()])
+        );
     }
 }

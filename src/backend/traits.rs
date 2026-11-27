@@ -249,6 +249,9 @@ pub trait PackageManager: Send + Sync {
     }
 
     async fn list_group_or_meta(&self, name: &str) -> Result<Vec<PackageModel>, BackendError>;
+    async fn list_groups(&self) -> Result<Vec<(String, Vec<String>)>, BackendError> {
+        Ok(Vec::new())
+    }
     async fn get_history(&self, limit: usize) -> Result<Vec<HistoryEntry>, BackendError>;
     async fn get_log(&self, lines: usize) -> Result<Vec<LogEntry>, BackendError>;
     async fn get_stats(&self) -> Result<SystemStats, BackendError>;

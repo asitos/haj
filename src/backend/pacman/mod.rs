@@ -453,6 +453,10 @@ impl PackageManager for PacmanBackend {
         ops::list_group_or_meta(name)
     }
 
+    async fn list_groups(&self) -> Result<Vec<(String, Vec<String>)>, BackendError> {
+        ops::list_groups()
+    }
+
     async fn get_history(&self, limit: usize) -> Result<Vec<HistoryEntry>, BackendError> {
         let Ok(file) = std::fs::File::open("/var/log/pacman.log") else {
             return Ok(Vec::new());

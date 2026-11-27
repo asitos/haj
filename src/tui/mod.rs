@@ -691,17 +691,36 @@ impl App {
         }
         self.update_history_filter();
 
-        let groups_map: std::collections::BTreeMap<String, Vec<(String, bool)>> =
-            std::collections::BTreeMap::new();
-        // Groups fetching omitted for now.
+        let installed_set: HashSet<&str> = self
+            .package_list
+            .iter()
+            .filter(|p| p.is_installed)
+            .map(|p| p.name.as_str())
+            .collect();
 
-        self.groups = groups_map
+        self.groups = backend
+            .list_groups()
+            .await
+            .unwrap_or_default()
             .into_iter()
-            .map(|(name, pkgs)| GroupInfo {
-                name,
-                packages: pkgs,
-                description: "package group".to_string(),
-                is_favorite: false,
+            .map(|(name, pkg_names)| {
+                let packages: Vec<(String, bool)> = pkg_names
+                    .into_iter()
+                    .map(|p| {
+                        let inst = installed_set.contains(p.as_str());
+                        (p, inst)
+                    })
+                    .collect();
+                let inst_count = packages.iter().filter(|(_, inst)| *inst).count();
+                let total = packages.len();
+                GroupInfo {
+                    name,
+                    packages,
+                    description: format!(
+                        "Package group containing {total} packages ({inst_count} installed)"
+                    ),
+                    is_favorite: false,
+                }
             })
             .collect();
 
@@ -752,15 +771,6 @@ impl App {
         self.last_refreshed = chrono::Local::now().format("%H:%M:%S").to_string();
 
         self.update_search();
-
-        for group in &mut self.groups {
-            for pkg in &mut group.packages {
-                pkg.1 = self
-                    .package_list
-                    .iter()
-                    .any(|p| p.name == pkg.0 && p.is_installed);
-            }
-        }
         self.update_group_filter();
     }
 

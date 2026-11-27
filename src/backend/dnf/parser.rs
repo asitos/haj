@@ -497,6 +497,37 @@ pub fn parse_dnf_group_info(stdout: &str, installed: &HashSet<String>) -> Vec<Pa
     pkgs
 }
 
+pub fn parse_dnf_group_list(stdout: &str) -> Vec<(String, Vec<String>)> {
+    let mut groups = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("ID")
+            || trimmed.starts_with("Available")
+            || trimmed.starts_with("Installed")
+            || trimmed.starts_with("Updating")
+            || trimmed.starts_with("Last metadata")
+        {
+            continue;
+        }
+        // DNF5 prints `<id>  <Name>  <yes|no>`; DNF4 indents group display names.
+        let id = if line.starts_with(' ') {
+            trimmed.to_string()
+        } else {
+            trimmed
+                .split("  ")
+                .next()
+                .unwrap_or(trimmed)
+                .trim()
+                .to_string()
+        };
+        if !id.is_empty() && !groups.iter().any(|(g, _)| g == &id) {
+            groups.push((id, Vec::new()));
+        }
+    }
+    groups
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -593,5 +624,11 @@ mod tests {
         assert_eq!(grp_pkgs.len(), 3);
         assert!(grp_pkgs[0].is_installed);
         assert!(!grp_pkgs[1].is_installed);
+
+        let gl = "ID  Name  Installed\nc-development  C Development  no\n\nAvailable Groups:\n   Container Management\n";
+        let list = parse_dnf_group_list(gl);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].0, "c-development");
+        assert_eq!(list[1].0, "Container Management");
     }
 }
