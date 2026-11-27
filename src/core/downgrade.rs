@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 fn parse_package_filename(filename: &str) -> Option<(&str, &str)> {
     let clean = filename
         .strip_suffix(".pkg.tar.zst")
-        .or_else(|| filename.strip_suffix(".pkg.tar.xz"))?;
+        .or_else(|| filename.strip_suffix(".pkg.tar.xz"))
+        .or_else(|| filename.strip_suffix(".pkg.tar.gz"))
+        .or_else(|| filename.strip_suffix(".pkg.tar"))?;
 
     let parts: Vec<&str> = clean.split('-').collect();
     if parts.len() < 4 {
@@ -46,10 +48,8 @@ pub fn list_candidates(package: &str) -> Vec<(PathBuf, String)> {
 
     scan_dir(Path::new("/var/cache/pacman/pkg"), &mut candidate_entries);
 
-    if let Ok(home) = std::env::var("HOME").map(PathBuf::from) {
-        let aur_cache = home.join(format!(".cache/haj/aur/{package}"));
-        scan_dir(&aur_cache, &mut candidate_entries);
-    }
+    let aur_cache = crate::config::resolve_aur_cache_dir().join(package);
+    scan_dir(&aur_cache, &mut candidate_entries);
 
     candidate_entries.sort_by(|a, b| {
         match crate::core::pacman::vercmp(a.1.as_str(), b.1.as_str()) {
@@ -109,10 +109,15 @@ pub fn select_downgrade_target(package: &str) -> Option<PathBuf> {
     }
 
     let candidate_entries = list_candidates(package);
+    if candidate_entries.is_empty() {
+        println!("{} no cached versions found for '{package}'.", "✗".red());
+        return None;
+    }
 
+    let aur_root = crate::config::resolve_aur_cache_dir();
     println!("{}", "\navailable versions:".bold().white());
     for (i, (path, ver)) in candidate_entries.iter().enumerate() {
-        let is_aur = path.to_string_lossy().contains(".cache/haj");
+        let is_aur = path.starts_with(&aur_root);
         let tag = if is_aur { " (aur)" } else { "" };
         let status_tag = if let Some(ref cur_ver) = current_version {
             let cmp = crate::core::pacman::vercmp(ver.as_str(), cur_ver.as_str());
@@ -152,4 +157,30 @@ pub fn select_downgrade_target(package: &str) -> Option<PathBuf> {
 
     println!("{} invalid selection or aborted.", "✗".red());
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_package_filename;
+
+    #[test]
+    fn test_parse_package_filename_extensions() {
+        assert_eq!(
+            parse_package_filename("bash-5.2.026-1-x86_64.pkg.tar.zst"),
+            Some(("bash", "5.2.026-1"))
+        );
+        assert_eq!(
+            parse_package_filename("foo-bar-1.2-3-any.pkg.tar.xz"),
+            Some(("foo-bar", "1.2-3"))
+        );
+        assert_eq!(
+            parse_package_filename("old-pkg-1.0-1-x86_64.pkg.tar.gz"),
+            Some(("old-pkg", "1.0-1"))
+        );
+        assert_eq!(
+            parse_package_filename("plain-2.0-1-x86_64.pkg.tar"),
+            Some(("plain", "2.0-1"))
+        );
+        assert_eq!(parse_package_filename("not-a-pkg.txt"), None);
+    }
 }

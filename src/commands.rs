@@ -119,9 +119,12 @@ pub async fn process_installation(
         }
     }
 
-    let native_pkgs_str: Vec<&str> = native_pkgs.iter().map(|s| s.as_str()).collect();
+    let mut all_targets: Vec<&str> = native_pkgs.iter().map(String::as_str).collect();
+    for (pkg, _, _, _) in &resolved_aur_pkgs {
+        all_targets.push(pkg.as_str());
+    }
     let conflicts = backend
-        .detect_conflicts(&native_pkgs_str)
+        .detect_conflicts(&all_targets)
         .await
         .unwrap_or_default();
 

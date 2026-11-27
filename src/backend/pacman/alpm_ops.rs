@@ -215,10 +215,25 @@ pub fn get_install_summaries(packages: &[&str]) -> Result<Vec<InstallSummary>, B
         .collect())
 }
 
-pub fn detect_conflicts(packages: &[&str]) -> Result<Vec<ConflictInfo>, BackendError> {
+pub fn filter_non_repo(packages: &[&str]) -> Vec<String> {
+    let Ok(alpm_handle) = init_alpm_backend() else {
+        return Vec::new();
+    };
+    packages
+        .iter()
+        .filter(|&&pkg| !alpm_handle.syncdbs().iter().any(|db| db.pkg(pkg).is_ok()))
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+pub fn detect_conflicts(
+    packages: &[&str],
+    aur_conflicts_map: &HashMap<String, Vec<String>>,
+) -> Result<Vec<ConflictInfo>, BackendError> {
     let alpm_handle = init_alpm_backend()?;
     let pkgs = packages.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let conflicts = crate::core::conflicts::detect_conflicts(&alpm_handle, &pkgs, &HashMap::new());
+    let conflicts =
+        crate::core::conflicts::detect_conflicts(&alpm_handle, &pkgs, aur_conflicts_map);
     Ok(conflicts
         .into_iter()
         .map(|c| ConflictInfo {

@@ -673,6 +673,16 @@ async fn main() -> anyhow::Result<()> {
 
             match backend_ref.build_clean_keep(keep) {
                 Ok(plan) => {
+                    if backend_ref.name() == "pacman"
+                        && plan.executable == "pacman"
+                        && keep != 0
+                        && keep != 1
+                    {
+                        println!(
+                            "{} 'paccache' (pacman-contrib) not found; falling back to 'pacman -Sc' (exact -k {keep} retention requires paccache).",
+                            "::".yellow()
+                        );
+                    }
                     let res = crate::core::process::execute_plan(
                         &plan,
                         &format!("scrubbing package cache (keeping {keep})..."),

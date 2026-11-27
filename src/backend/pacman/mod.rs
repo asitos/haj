@@ -232,7 +232,22 @@ impl PackageManager for PacmanBackend {
     }
 
     async fn detect_conflicts(&self, packages: &[&str]) -> Result<Vec<ConflictInfo>, BackendError> {
-        ops::detect_conflicts(packages)
+        if packages.is_empty() {
+            return Ok(Vec::new());
+        }
+        let non_repo = ops::filter_non_repo(packages);
+        let mut aur_conflicts = HashMap::new();
+        if !non_repo.is_empty() && !crate::config::load_config().general.repo_only {
+            let refs: Vec<&str> = non_repo.iter().map(String::as_str).collect();
+            if let Ok(res) = crate::core::aur::info(&refs).await {
+                for pkg in res.results {
+                    if !pkg.conflicts.is_empty() {
+                        aur_conflicts.insert(pkg.name, pkg.conflicts);
+                    }
+                }
+            }
+        }
+        ops::detect_conflicts(packages, &aur_conflicts)
     }
 
     async fn resolve_external(
@@ -417,10 +432,7 @@ impl PackageManager for PacmanBackend {
         if !has_paccache() {
             return Vec::new();
         }
-        let Ok(home) = std::env::var("HOME").map(std::path::PathBuf::from) else {
-            return Vec::new();
-        };
-        let aur_cache = home.join(".cache/haj/aur");
+        let aur_cache = crate::config::resolve_aur_cache_dir();
         let Ok(entries) = std::fs::read_dir(&aur_cache) else {
             return Vec::new();
         };
@@ -428,6 +440,14 @@ impl PackageManager for PacmanBackend {
         entries
             .filter_map(Result::ok)
             .filter(|e| e.path().is_dir())
+            .filter(|e| {
+                std::fs::read_dir(e.path())
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Result::ok)
+                    .any(|f| f.file_name().to_string_lossy().contains(".pkg.tar"))
+            })
             .filter_map(|e| e.path().to_str().map(str::to_string))
             .map(|path_str| {
                 CommandPlan::new(
@@ -500,16 +520,12 @@ impl PackageManager for PacmanBackend {
 
     fn cache_size(&self) -> Option<String> {
         let pkg_dir = std::path::Path::new("/var/cache/pacman/pkg");
-        let aur_dir = std::env::var("HOME")
-            .ok()
-            .map(|h| std::path::PathBuf::from(h).join(".cache/haj/aur"));
-        if !pkg_dir.exists() && !aur_dir.as_ref().is_some_and(|p| p.exists()) {
+        let aur_dir = crate::config::resolve_aur_cache_dir();
+        if !pkg_dir.exists() && !aur_dir.exists() {
             return None;
         }
         let mut bytes = crate::backend::traits::dir_size_bytes(pkg_dir);
-        if let Some(aur) = aur_dir {
-            bytes = bytes.saturating_add(crate::backend::traits::dir_size_bytes(&aur));
-        }
+        bytes = bytes.saturating_add(crate::backend::traits::dir_size_bytes(&aur_dir));
         Some(crate::backend::traits::format_byte_size(bytes))
     }
 

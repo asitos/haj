@@ -411,14 +411,38 @@ pub fn get_install_summaries(packages: &[&str]) -> Result<Vec<InstallSummary>, B
     Ok(summaries)
 }
 
-pub fn detect_conflicts(packages: &[&str]) -> Result<Vec<ConflictInfo>, BackendError> {
+pub fn filter_non_repo(packages: &[&str]) -> Vec<String> {
     if packages.is_empty() {
+        return Vec::new();
+    }
+    let mut args = vec!["-Si"];
+    args.extend_from_slice(packages);
+    let stanzas = fetch_first_stanzas(&args);
+    packages
+        .iter()
+        .filter(|&&p| {
+            let lookup = p.split('/').next_back().unwrap_or(p);
+            !stanzas.contains_key(lookup)
+        })
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+pub fn detect_conflicts(
+    packages: &[&str],
+    aur_conflicts_map: &HashMap<String, Vec<String>>,
+) -> Result<Vec<ConflictInfo>, BackendError> {
+    if packages.is_empty() && aur_conflicts_map.is_empty() {
         return Ok(Vec::new());
     }
     let installed: HashSet<String> = pacman_lines(&["-Qq"])?.into_iter().collect();
     let mut args = vec!["-Si"];
     args.extend_from_slice(packages);
-    let stanzas = fetch_first_stanzas(&args);
+    let stanzas = if packages.is_empty() {
+        HashMap::new()
+    } else {
+        fetch_first_stanzas(&args)
+    };
 
     let mut conflicts = Vec::new();
     for &pkg in packages {
@@ -439,6 +463,23 @@ pub fn detect_conflicts(packages: &[&str]) -> Result<Vec<ConflictInfo>, BackendE
                     incoming_pkg: lookup.to_string(),
                     installed_pkg: target_name,
                     constraint: Some(raw_conflict.to_string()),
+                });
+            }
+        }
+    }
+
+    for (aur_pkg, aur_conflicts) in aur_conflicts_map {
+        for raw_conflict in aur_conflicts {
+            let c_name = raw_conflict
+                .split(['<', '>', '='])
+                .next()
+                .unwrap_or(raw_conflict);
+            if c_name != aur_pkg && installed.contains(c_name) {
+                conflicts.push(ConflictInfo {
+                    incoming_pkg: aur_pkg.clone(),
+                    installed_pkg: c_name.to_string(),
+                    constraint: (c_name.len() < raw_conflict.len())
+                        .then(|| raw_conflict[c_name.len()..].to_string()),
                 });
             }
         }

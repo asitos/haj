@@ -8,6 +8,45 @@ pub struct ConflictInfo {
     pub constraint: Option<String>,
 }
 
+pub fn parse_aur_conflict(raw: &str) -> (&str, Option<String>) {
+    for op in ["<=", ">=", "==", "<", ">", "="] {
+        if let Some(idx) = raw.find(op) {
+            return (&raw[..idx], Some(raw[idx..].to_string()));
+        }
+    }
+    (raw, None)
+}
+
+fn find_matching_installed(local_db: &alpm::Db, c_name: &str) -> Vec<String> {
+    let mut matches = Vec::new();
+    if let Ok(installed) = local_db.pkg(c_name) {
+        matches.push(installed.name().to_string());
+    }
+    for installed in local_db.pkgs() {
+        if installed.name() != c_name
+            && installed
+                .provides()
+                .iter()
+                .any(|prov| prov.name() == c_name)
+        {
+            matches.push(installed.name().to_string());
+        }
+    }
+    matches
+}
+
+fn format_dep_constraint(dep: &alpm::Dep) -> Option<String> {
+    let mod_str = match dep.depmod() {
+        alpm::DepMod::Any => "",
+        alpm::DepMod::Eq => "=",
+        alpm::DepMod::Ge => ">=",
+        alpm::DepMod::Le => "<=",
+        alpm::DepMod::Gt => ">",
+        alpm::DepMod::Lt => "<",
+    };
+    dep.version().map(|v| format!("{mod_str}{}", v.as_str()))
+}
+
 pub fn detect_conflicts(
     alpm_handle: &Alpm,
     native_pkgs: &[String],
@@ -20,24 +59,15 @@ pub fn detect_conflicts(
         for db in alpm_handle.syncdbs() {
             if let Ok(pkg) = db.pkg(target.as_str()) {
                 for conflict in pkg.conflicts() {
-                    let c_name = conflict.name();
-                    if let Ok(installed) = local_db.pkg(c_name) {
-                        let mod_str = match conflict.depmod() {
-                            alpm::DepMod::Any => "",
-                            alpm::DepMod::Eq => "=",
-                            alpm::DepMod::Ge => ">=",
-                            alpm::DepMod::Le => "<=",
-                            alpm::DepMod::Gt => ">",
-                            alpm::DepMod::Lt => "<",
-                        };
-                        let constraint = conflict
-                            .version()
-                            .map(|v| format!("{}{}", mod_str, v.as_str()));
-                        conflicts.push(ConflictInfo {
-                            incoming_pkg: target.clone(),
-                            installed_pkg: installed.name().to_string(),
-                            constraint,
-                        });
+                    let constraint = format_dep_constraint(conflict);
+                    for installed_name in find_matching_installed(local_db, conflict.name()) {
+                        if &installed_name != target {
+                            conflicts.push(ConflictInfo {
+                                incoming_pkg: target.clone(),
+                                installed_pkg: installed_name,
+                                constraint: constraint.clone(),
+                            });
+                        }
                     }
                 }
                 break;
@@ -47,22 +77,15 @@ pub fn detect_conflicts(
 
     for (aur_pkg, aur_conflicts) in aur_conflicts_map {
         for constraint_str in aur_conflicts {
-            let ops = ["<=", ">=", "==", "<", ">", "="];
-            let mut c_name = constraint_str.as_str();
-            let mut constraint_val = None;
-            for op in ops {
-                if let Some(idx) = constraint_str.find(op) {
-                    c_name = &constraint_str[..idx];
-                    constraint_val = Some(constraint_str[idx..].to_string());
-                    break;
+            let (c_name, constraint_val) = parse_aur_conflict(constraint_str);
+            for installed_name in find_matching_installed(local_db, c_name) {
+                if &installed_name != aur_pkg {
+                    conflicts.push(ConflictInfo {
+                        incoming_pkg: aur_pkg.clone(),
+                        installed_pkg: installed_name,
+                        constraint: constraint_val.clone(),
+                    });
                 }
-            }
-            if let Ok(installed) = local_db.pkg(c_name) {
-                conflicts.push(ConflictInfo {
-                    incoming_pkg: aur_pkg.clone(),
-                    installed_pkg: installed.name().to_string(),
-                    constraint: constraint_val,
-                });
             }
         }
     }
@@ -70,25 +93,17 @@ pub fn detect_conflicts(
     for installed in local_db.pkgs() {
         for conflict in installed.conflicts() {
             let c_name = conflict.name();
-
-            if native_pkgs.iter().any(|p| p == c_name)
-                || aur_conflicts_map.keys().any(|p| p == c_name)
+            let matching_incoming = native_pkgs
+                .iter()
+                .chain(aur_conflicts_map.keys())
+                .find(|p| p.as_str() == c_name);
+            if let Some(incoming) = matching_incoming
+                && incoming != installed.name()
             {
-                let mod_str = match conflict.depmod() {
-                    alpm::DepMod::Any => "",
-                    alpm::DepMod::Eq => "=",
-                    alpm::DepMod::Ge => ">=",
-                    alpm::DepMod::Le => "<=",
-                    alpm::DepMod::Gt => ">",
-                    alpm::DepMod::Lt => "<",
-                };
-                let constraint = conflict
-                    .version()
-                    .map(|v| format!("{}{}", mod_str, v.as_str()));
                 conflicts.push(ConflictInfo {
-                    incoming_pkg: c_name.to_string(),
+                    incoming_pkg: incoming.clone(),
                     installed_pkg: installed.name().to_string(),
-                    constraint,
+                    constraint: format_dep_constraint(conflict),
                 });
             }
         }
@@ -97,4 +112,19 @@ pub fn detect_conflicts(
     conflicts.sort();
     conflicts.dedup();
     conflicts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_aur_conflict;
+
+    #[test]
+    fn test_parse_aur_conflict_ops() {
+        assert_eq!(parse_aur_conflict("nvidia"), ("nvidia", None));
+        assert_eq!(
+            parse_aur_conflict("nvidia>=550"),
+            ("nvidia", Some(">=550".into()))
+        );
+        assert_eq!(parse_aur_conflict("foo=1.0"), ("foo", Some("=1.0".into())));
+    }
 }
