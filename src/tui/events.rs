@@ -17,6 +17,161 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, mpsc};
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct TuiStreamUpdate {
+    pub action: Option<String>,
+    pub log: Option<String>,
+    pub progress: Option<u16>,
+}
+
+fn parse_percent_before(prefix: &str) -> Option<u16> {
+    let token = prefix.split_whitespace().last()?;
+    let trimmed = token.trim_matches(|c: char| !c.is_ascii_digit());
+    if trimmed.is_empty() {
+        return None;
+    }
+    let val = trimmed.parse::<u16>().ok()?;
+    (val <= 100).then_some(val)
+}
+
+pub(crate) fn parse_tui_stream_line(line: &str, in_hook_phase: &mut bool) -> TuiStreamUpdate {
+    let latest = line.rsplit('\r').next().unwrap_or(line);
+    let clean = latest.trim();
+    if clean.is_empty() {
+        return TuiStreamUpdate::default();
+    }
+    let lower = clean.to_lowercase();
+    let action = if lower.contains("resolving dependencies")
+        || lower.contains("conflicting packages")
+        || lower.contains("reading package lists")
+        || lower.contains("building dependency tree")
+    {
+        Some("resolving package dependencies...".into())
+    } else if lower.contains("checking keys")
+        || lower.contains("checking package integrity")
+        || lower.contains("running transaction check")
+    {
+        Some("verifying package integrity...".into())
+    } else if lower.contains("loading package files") {
+        Some("loading package files...".into())
+    } else if lower.contains("checking for file conflicts")
+        || lower.contains("running transaction test")
+    {
+        Some("checking for file conflicts...".into())
+    } else if lower.contains("checking available disk space") {
+        Some("checking available disk space...".into())
+    } else if lower.contains("retrieving packages")
+        || lower.contains("downloading packages")
+        || clean.starts_with("Get:")
+        || clean.starts_with("Hit:")
+        || clean.starts_with("Ign:")
+        || lower.starts_with("downloading ")
+    {
+        Some("downloading packages...".into())
+    } else if lower.contains("processing package changes") || lower == "running transaction" {
+        Some("processing package changes...".into())
+    } else if clean.starts_with('(')
+        && (lower.contains(") upgrading")
+            || lower.contains(") installing")
+            || lower.contains(") removing"))
+    {
+        clean.find(')').map(|idx_end| {
+            let counter = &clean[..=idx_end];
+            let verb = if lower.contains("installing") {
+                "installing"
+            } else if lower.contains("removing") {
+                "removing"
+            } else {
+                "upgrading"
+            };
+            format!("{counter} packages {verb}...")
+        })
+    } else if clean.starts_with('[')
+        && (lower.contains("] installing ")
+            || lower.contains("] upgrading ")
+            || lower.contains("] removing ")
+            || lower.contains("] erasing "))
+    {
+        clean.find(']').map(|idx_end| {
+            let counter = &clean[..=idx_end];
+            let verb = if lower.contains("installing") {
+                "installing"
+            } else if lower.contains("upgrading") {
+                "upgrading"
+            } else {
+                "removing"
+            };
+            format!("{counter} packages {verb}...")
+        })
+    } else if clean.starts_with("Preparing to unpack") || clean.starts_with("Unpacking ") {
+        Some("unpacking packages...".into())
+    } else if clean.starts_with("Setting up ") {
+        Some("configuring packages...".into())
+    } else if clean.starts_with("Installing") && clean.contains(':') {
+        Some("installing packages...".into())
+    } else if clean.starts_with("Upgrading") && clean.contains(':') {
+        Some("upgrading packages...".into())
+    } else if (clean.starts_with("Removing ") || clean.starts_with("Erasing"))
+        && (clean.contains(':') || !lower.contains("removing ..."))
+    {
+        Some("removing packages...".into())
+    } else if clean.starts_with("Verifying") && clean.contains(':') {
+        Some("verifying packages...".into())
+    } else if clean.starts_with("Processing triggers") {
+        Some("running post-transaction triggers...".into())
+    } else if lower.contains("running pre-transaction hooks") {
+        *in_hook_phase = true;
+        Some("running pre-transaction hooks...".into())
+    } else if lower.contains("running post-transaction hooks") {
+        *in_hook_phase = true;
+        Some("running post-transaction hooks...".into())
+    } else if lower.starts_with("running scriptlet:") {
+        *in_hook_phase = true;
+        Some("running package scriptlets...".into())
+    } else if *in_hook_phase
+        && (clean.starts_with("==> Building image")
+            || clean.starts_with("==> Install DKMS")
+            || clean.starts_with("==> Generating"))
+    {
+        Some(clean.to_string())
+    } else {
+        None
+    };
+
+    let should_log = lower.contains("error:")
+        || lower.contains("warning:")
+        || lower.contains("failed")
+        || clean.starts_with("::")
+        || clean.starts_with("E:")
+        || clean.starts_with("W:")
+        || clean.starts_with("Err:")
+        || clean.starts_with("Get:")
+        || clean.starts_with("Unpacking ")
+        || clean.starts_with("Setting up ")
+        || clean.starts_with("Removing ")
+        || (clean.starts_with('[') && clean.contains("] "))
+        || ((clean.starts_with("Installing")
+            || clean.starts_with("Upgrading")
+            || clean.starts_with("Erasing"))
+            && clean.contains(':'))
+        || lower.contains("up to date")
+        || lower.contains("downloading")
+        || lower == "complete!"
+        || lower.contains("nothing to do")
+        || (*in_hook_phase && (lower.contains("missing") || lower.contains("not found")));
+
+    let log = should_log.then(|| clean.to_string());
+    let progress = clean
+        .split_once('%')
+        .and_then(|(before_pct, _)| parse_percent_before(before_pct));
+
+    TuiStreamUpdate {
+        action,
+        log,
+        progress,
+    }
+}
+
 struct TuiPrivilegeGate {
     paused: AtomicBool,
     lock: Mutex<()>,
@@ -271,117 +426,15 @@ where
                     let mut in_hook_phase = false;
 
                     while let Ok(Some(line)) = reader.next_line().await {
-                        let clean = line.trim();
-                        if clean.is_empty() {
-                            continue;
+                        let update = parse_tui_stream_line(&line, &mut in_hook_phase);
+                        if let Some(action) = update.action {
+                            let _ = tx_out.send(TuiEvent::UpdateAction(action)).await;
                         }
-                        let lower_clean = clean.to_lowercase();
-
-                        if lower_clean.contains("resolving dependencies")
-                            || lower_clean.contains("conflicting packages")
-                        {
-                            let _ = tx_out
-                                .send(TuiEvent::UpdateAction(
-                                    "resolving package dependencies...".into(),
-                                ))
-                                .await;
-                        } else if lower_clean.contains("checking keys")
-                            || lower_clean.contains("checking package integrity")
-                        {
-                            let _ = tx_out
-                                .send(TuiEvent::UpdateAction(
-                                    "verifying package integrity...".into(),
-                                ))
-                                .await;
-                        } else if lower_clean.contains("loading package files") {
-                            let _ = tx_out
-                                .send(TuiEvent::UpdateAction("loading package files...".into()))
-                                .await;
-                        } else if lower_clean.contains("checking for file conflicts") {
-                            let _ = tx_out
-                                .send(TuiEvent::UpdateAction(
-                                    "checking for file conflicts...".into(),
-                                ))
-                                .await;
-                        } else if lower_clean.contains("checking available disk space") {
-                            let _ = tx_out
-                                .send(TuiEvent::UpdateAction(
-                                    "checking available disk space...".into(),
-                                ))
-                                .await;
-                        } else if lower_clean.contains("retrieving packages") {
-                            let _ = tx_out
-                                .send(TuiEvent::UpdateAction("downloading packages...".into()))
-                                .await;
-                        } else if lower_clean.contains("processing package changes") {
-                            let _ = tx_out
-                                .send(TuiEvent::UpdateAction(
-                                    "processing package changes...".into(),
-                                ))
-                                .await;
-                        } else if clean.starts_with('(')
-                            && (lower_clean.contains(") upgrading")
-                                || lower_clean.contains(") installing")
-                                || lower_clean.contains(") removing"))
-                        {
-                            if let Some(idx_end) = clean.find(')') {
-                                let counter = &clean[..=idx_end];
-                                let action = if lower_clean.contains("installing") {
-                                    "installing"
-                                } else if lower_clean.contains("removing") {
-                                    "removing"
-                                } else {
-                                    "upgrading"
-                                };
-                                let _ = tx_out
-                                    .send(TuiEvent::UpdateAction(format!(
-                                        "{counter} packages {action}..."
-                                    )))
-                                    .await;
-                            }
-                        } else if lower_clean.contains("running pre-transaction hooks") {
-                            in_hook_phase = true;
-                            let _ = tx_out
-                                .send(TuiEvent::UpdateAction(
-                                    "running pre-transaction hooks...".into(),
-                                ))
-                                .await;
-                        } else if lower_clean.contains("running post-transaction hooks") {
-                            in_hook_phase = true;
-                            let _ = tx_out
-                                .send(TuiEvent::UpdateAction(
-                                    "running post-transaction hooks...".into(),
-                                ))
-                                .await;
-                        } else if in_hook_phase
-                            && (clean.starts_with("==> Building image")
-                                || clean.starts_with("==> Install DKMS")
-                                || clean.starts_with("==> Generating"))
-                        {
-                            let _ = tx_out.send(TuiEvent::UpdateAction(clean.to_string())).await;
+                        if let Some(log) = update.log {
+                            let _ = tx_out.send(TuiEvent::PacmanLog(log)).await;
                         }
-
-                        if lower_clean.contains("error:")
-                            || lower_clean.contains("warning:")
-                            || lower_clean.contains("failed")
-                            || clean.starts_with("::")
-                            || lower_clean.contains("up to date")
-                            || lower_clean.contains("downloading")
-                            || (in_hook_phase
-                                && (lower_clean.contains("missing")
-                                    || lower_clean.contains("not found")))
-                        {
-                            let _ = tx_out.send(TuiEvent::PacmanLog(clean.to_string())).await;
-                        }
-
-                        if clean.contains('%') {
-                            let parts: Vec<&str> = clean.split('%').collect();
-                            if !parts.is_empty() {
-                                let num_str = parts[0].split_whitespace().last().unwrap_or("0");
-                                if let Ok(val) = num_str.parse::<u16>() {
-                                    let _ = tx_out.send(TuiEvent::PacmanProgress(val)).await;
-                                }
-                            }
+                        if let Some(val) = update.progress {
+                            let _ = tx_out.send(TuiEvent::PacmanProgress(val)).await;
                         }
                     }
                 });
@@ -1586,5 +1639,58 @@ where
         if app.should_quit {
             return Ok(());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_tui_stream_line_pacman_apt_and_dnf() {
+        let mut hook = false;
+
+        let apt_dl = parse_tui_stream_line(
+            "Get:1 http://deb.debian.org bookworm InRelease [151 kB]",
+            &mut hook,
+        );
+        assert_eq!(apt_dl.action.as_deref(), Some("downloading packages..."));
+        assert!(apt_dl.log.is_some());
+
+        let apt_prog = parse_tui_stream_line("Progress: [ 42%]", &mut hook);
+        assert_eq!(apt_prog.progress, Some(42));
+
+        let apt_prog_tight = parse_tui_stream_line("Progress: [85%]", &mut hook);
+        assert_eq!(apt_prog_tight.progress, Some(85));
+
+        let apt_cfg = parse_tui_stream_line("Setting up ripgrep (14.1.0-1) ...", &mut hook);
+        assert_eq!(apt_cfg.action.as_deref(), Some("configuring packages..."));
+        assert!(apt_cfg.log.is_some());
+
+        let dnf5_inst = parse_tui_stream_line(
+            "[1/3] Installing ripgrep-0:14.1.0-1.fc41.x86_64 100%",
+            &mut hook,
+        );
+        assert_eq!(
+            dnf5_inst.action.as_deref(),
+            Some("[1/3] packages installing...")
+        );
+        assert_eq!(dnf5_inst.progress, Some(100));
+        assert!(dnf5_inst.log.is_some());
+
+        let dnf4_inst = parse_tui_stream_line(
+            "  Upgrading        : bash-5.2.26-3.fc40.x86_64    1/2",
+            &mut hook,
+        );
+        assert_eq!(dnf4_inst.action.as_deref(), Some("upgrading packages..."));
+        assert!(dnf4_inst.log.is_some());
+
+        let pac_hook = parse_tui_stream_line(":: Running post-transaction hooks...", &mut hook);
+        assert!(hook);
+        assert_eq!(
+            pac_hook.action.as_deref(),
+            Some("running post-transaction hooks...")
+        );
+        assert!(pac_hook.log.is_some());
     }
 }
