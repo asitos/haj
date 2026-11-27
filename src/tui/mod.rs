@@ -947,8 +947,6 @@ pub(crate) fn transactions_from_history(
 }
 
 pub async fn run(backend_pkg_mgr: &dyn crate::backend::traits::PackageManager) -> Result<()> {
-    println!("🦈 haj requires root privileges for package management.");
-    crate::core::pre_auth_sync()?;
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;

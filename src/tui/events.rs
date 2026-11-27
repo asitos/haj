@@ -6,10 +6,99 @@ use super::{
 };
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyModifiers};
+use crossterm::execute;
+use crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex, mpsc};
+
+struct TuiPrivilegeGate {
+    paused: AtomicBool,
+    lock: Mutex<()>,
+}
+
+async fn ensure_tui_plan_privilege<B: Backend>(
+    terminal: &mut Terminal<B>,
+    gate: &TuiPrivilegeGate,
+) -> Result<()>
+where
+    <B as Backend>::Error: Send + Sync + 'static,
+{
+    if crate::core::has_cached_privilege_ticket().await {
+        return Ok(());
+    }
+    gate.paused.store(true, Ordering::Release);
+    let _guard = gate.lock.lock().await;
+
+    disable_raw_mode()?;
+    execute!(std::io::stdout(), LeaveAlternateScreen)?;
+    terminal.show_cursor()?;
+
+    let auth_res = crate::core::ensure_sudo().await;
+
+    while event::poll(Duration::ZERO).unwrap_or(false) {
+        let _ = event::read();
+    }
+    execute!(std::io::stdout(), EnterAlternateScreen)?;
+    enable_raw_mode()?;
+    terminal.hide_cursor()?;
+    terminal.clear()?;
+
+    gate.paused.store(false, Ordering::Release);
+    auth_res
+}
+
+async fn launch_tui_plan<B: Backend>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    tx: &mpsc::Sender<TuiEvent>,
+    gate: &TuiPrivilegeGate,
+    action_title: String,
+    plan_res: Result<crate::backend::traits::CommandPlan, crate::backend::traits::BackendError>,
+    spawn: impl FnOnce(
+        mpsc::Sender<TuiEvent>,
+        crate::backend::traits::CommandPlan,
+        String,
+        mpsc::Receiver<()>,
+    ),
+) where
+    <B as Backend>::Error: Send + Sync + 'static,
+{
+    app.is_installing = true;
+    app.current_action = action_title.clone();
+    app.transaction_logs.clear();
+    app.progress = 0;
+
+    let fail = |logs: &mut Vec<String>, msg: String| {
+        logs.push(format!("error: {msg}"));
+        let _ = tx.try_send(TuiEvent::TransactionFailed);
+        let _ = tx.try_send(TuiEvent::CloseTransaction);
+    };
+
+    let plan = match plan_res {
+        Ok(plan) => plan,
+        Err(e) => {
+            fail(&mut app.transaction_logs, e.to_string());
+            return;
+        }
+    };
+
+    if plan.requires_root
+        && let Err(e) = ensure_tui_plan_privilege(terminal, gate).await
+    {
+        fail(&mut app.transaction_logs, e.to_string());
+        return;
+    }
+
+    let (abort_tx, abort_rx) = mpsc::channel(1);
+    app.abort_tx = Some(abort_tx);
+    spawn(tx.clone(), plan, action_title, abort_rx);
+}
 pub async fn run_app<B: Backend>(
     terminal: &mut Terminal<B>,
     app: &mut App,
@@ -33,17 +122,32 @@ where
         }
     });
 
+    let priv_gate = Arc::new(TuiPrivilegeGate {
+        paused: AtomicBool::new(false),
+        lock: Mutex::new(()),
+    });
     let tx_input = tx.clone();
+    let gate_task = Arc::clone(&priv_gate);
     tokio::spawn(async move {
         loop {
             if tx_input.is_closed() {
                 break;
             }
+            if gate_task.paused.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                continue;
+            }
+            let guard = gate_task.lock.lock().await;
+            if gate_task.paused.load(Ordering::Acquire) {
+                continue;
+            }
             if event::poll(Duration::from_millis(50)).unwrap_or(false) {
                 if let Ok(Event::Key(key)) = event::read() {
+                    drop(guard);
                     let _ = tx_input.send(TuiEvent::Key(key)).await;
                 }
             } else {
+                drop(guard);
                 let _ = tx_input.try_send(TuiEvent::_Tick);
             }
         }
@@ -522,11 +626,7 @@ where
                         match key.code {
                             KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
                                 app.show_prompt = false;
-                                app.is_installing = true;
-                                app.transaction_logs.clear();
-                                app.progress = 0;
-
-                                app.current_action = if app.prompt_targets.len() > 1 {
+                                let action_title = if app.prompt_targets.len() > 1 {
                                     format!(
                                         "{}ing {} packages...",
                                         app.prompt_type,
@@ -535,7 +635,6 @@ where
                                 } else {
                                     format!("{}ing {}...", app.prompt_type, app.prompt_targets[0])
                                 };
-
                                 let target_refs: Vec<&str> =
                                     app.prompt_targets.iter().map(String::as_str).collect();
                                 let plan_res = if app.prompt_type == "install" {
@@ -543,24 +642,16 @@ where
                                 } else {
                                     backend_pkg_mgr.build_remove(&target_refs)
                                 };
-
-                                match plan_res {
-                                    Ok(plan) => {
-                                        let (abort_tx, abort_rx) = mpsc::channel(1);
-                                        app.abort_tx = Some(abort_tx);
-                                        spawn_command_plan(
-                                            tx.clone(),
-                                            plan,
-                                            app.prompt_type.clone(),
-                                            abort_rx,
-                                        );
-                                    }
-                                    Err(e) => {
-                                        app.transaction_logs.push(format!("error: {e}"));
-                                        let _ = tx.try_send(TuiEvent::TransactionFailed);
-                                        let _ = tx.try_send(TuiEvent::CloseTransaction);
-                                    }
-                                }
+                                launch_tui_plan(
+                                    terminal,
+                                    app,
+                                    &tx,
+                                    &priv_gate,
+                                    action_title,
+                                    plan_res,
+                                    spawn_command_plan,
+                                )
+                                .await;
 
                                 app.selected_packages.clear();
                                 app.prompt_targets.clear();
@@ -583,40 +674,26 @@ where
                             }
 
                             KeyCode::Char('u') => {
-                                app.is_installing = true;
-                                app.current_action = "syncing repositories...".to_string();
-                                app.transaction_logs.clear();
-                                app.progress = 0;
-
-                                match backend_pkg_mgr.build_update() {
-                                    Ok(plan) => {
-                                        let (abort_tx, abort_rx) = mpsc::channel(1);
-                                        app.abort_tx = Some(abort_tx);
-                                        spawn_command_plan(
-                                            tx.clone(),
-                                            plan,
-                                            "syncing repositories".into(),
-                                            abort_rx,
-                                        );
-                                    }
-                                    Err(e) => {
-                                        app.transaction_logs.push(format!("error: {e}"));
-                                        let _ = tx.try_send(TuiEvent::TransactionFailed);
-                                        let _ = tx.try_send(TuiEvent::CloseTransaction);
-                                    }
-                                }
+                                launch_tui_plan(
+                                    terminal,
+                                    app,
+                                    &tx,
+                                    &priv_gate,
+                                    "syncing repositories...".to_string(),
+                                    backend_pkg_mgr.build_update(),
+                                    spawn_command_plan,
+                                )
+                                .await;
                             }
 
                             KeyCode::Char('o') => {
                                 let orphans =
                                     backend_pkg_mgr.list_orphans().await.unwrap_or_default();
-                                app.is_installing = true;
-                                app.transaction_logs.clear();
-                                app.progress = 0;
-
                                 if orphans.is_empty() {
-                                    app.current_action = "system clean".to_string();
+                                    app.is_installing = true;
+                                    app.transaction_logs.clear();
                                     app.progress = 100;
+                                    app.current_action = "system clean".to_string();
                                     app.transaction_logs
                                         .push("no orphaned packages to remove.".to_string());
 
@@ -626,50 +703,29 @@ where
                                         let _ = tx_clone.send(TuiEvent::CloseTransaction).await;
                                     });
                                 } else {
-                                    app.current_action =
-                                        format!("sweeping {} orphans...", orphans.len());
-                                    match backend_pkg_mgr.build_clean_orphans() {
-                                        Ok(plan) => {
-                                            let (abort_tx, abort_rx) = mpsc::channel(1);
-                                            app.abort_tx = Some(abort_tx);
-                                            spawn_command_plan(
-                                                tx.clone(),
-                                                plan,
-                                                "cleaning orphans".into(),
-                                                abort_rx,
-                                            );
-                                        }
-                                        Err(e) => {
-                                            app.transaction_logs.push(format!("error: {e}"));
-                                            let _ = tx.try_send(TuiEvent::TransactionFailed);
-                                            let _ = tx.try_send(TuiEvent::CloseTransaction);
-                                        }
-                                    }
+                                    launch_tui_plan(
+                                        terminal,
+                                        app,
+                                        &tx,
+                                        &priv_gate,
+                                        format!("sweeping {} orphans...", orphans.len()),
+                                        backend_pkg_mgr.build_clean_orphans(),
+                                        spawn_command_plan,
+                                    )
+                                    .await;
                                 }
                             }
                             KeyCode::Char('c') => {
-                                app.is_installing = true;
-                                app.current_action = "cleaning package cache...".to_string();
-                                app.transaction_logs.clear();
-                                app.progress = 0;
-
-                                match backend_pkg_mgr.build_clean() {
-                                    Ok(plan) => {
-                                        let (abort_tx, abort_rx) = mpsc::channel(1);
-                                        app.abort_tx = Some(abort_tx);
-                                        spawn_command_plan(
-                                            tx.clone(),
-                                            plan,
-                                            "cleaning cache".into(),
-                                            abort_rx,
-                                        );
-                                    }
-                                    Err(e) => {
-                                        app.transaction_logs.push(format!("error: {e}"));
-                                        let _ = tx.try_send(TuiEvent::TransactionFailed);
-                                        let _ = tx.try_send(TuiEvent::CloseTransaction);
-                                    }
-                                }
+                                launch_tui_plan(
+                                    terminal,
+                                    app,
+                                    &tx,
+                                    &priv_gate,
+                                    "cleaning package cache...".to_string(),
+                                    backend_pkg_mgr.build_clean(),
+                                    spawn_command_plan,
+                                )
+                                .await;
                             }
 
                             KeyCode::Char('n') => {

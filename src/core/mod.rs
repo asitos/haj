@@ -104,85 +104,56 @@ pub fn format_dry_run_prefix(requires_root: bool) -> String {
     }
 }
 
-pub fn pre_auth_sync() -> anyhow::Result<()> {
+fn priv_needs_tty_ticket(priv_cmd: &str) -> bool {
+    matches!(priv_bin_name(priv_cmd), "sudo" | "doas")
+}
+
+pub async fn has_cached_privilege_ticket() -> bool {
     if is_root() {
-        return Ok(());
+        return true;
     }
     let priv_cmd = resolve_privilege_cmd();
-    let ok = match priv_bin_name(&priv_cmd) {
-        "sudo" => std::process::Command::new(&priv_cmd)
-            .arg("-v")
-            .status()?
-            .success(),
-        "doas" => std::process::Command::new(&priv_cmd)
-            .arg("true")
-            .status()?
-            .success(),
-        // `run0` / `pkexec` prompt at invocation via polkit.
+    match priv_bin_name(&priv_cmd) {
+        "sudo" => Command::new(&priv_cmd)
+            .args(["-n", "-v"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await
+            .is_ok_and(|s| s.success()),
+        "doas" => Command::new(&priv_cmd)
+            .args(["-n", "true"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await
+            .is_ok_and(|s| s.success()),
+        // `run0` / `pkexec` prompt at invocation via polkit (no cached TTY ticket).
         _ => true,
-    };
-    if !ok {
-        anyhow::bail!("{priv_cmd} authentication failed or was cancelled.");
     }
-    Ok(())
 }
 
 pub async fn refresh_privilege_ticket() {
-    if is_root() {
-        return;
-    }
-    let priv_cmd = resolve_privilege_cmd();
-    match priv_bin_name(&priv_cmd) {
-        "sudo" => {
-            let _ = Command::new(&priv_cmd).args(["-n", "-v"]).status().await;
-        }
-        "doas" => {
-            let _ = Command::new(&priv_cmd).args(["-n", "true"]).status().await;
-        }
-        _ => {}
-    }
+    let _ = has_cached_privilege_ticket().await;
 }
 
 pub async fn ensure_sudo() -> anyhow::Result<()> {
-    if is_root() {
+    if has_cached_privilege_ticket().await {
         return Ok(());
     }
 
     let priv_cmd = resolve_privilege_cmd();
-    match priv_bin_name(&priv_cmd) {
-        "sudo" => {
-            let check = Command::new(&priv_cmd)
-                .args(["-n", "-v"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .await?;
-
-            if !check.success() {
-                println!("{} haj demands elevated privileges.", "::".blue().bold());
-                let auth = Command::new(&priv_cmd).arg("-v").status().await?;
-                if !auth.success() {
-                    anyhow::bail!("authentication failed or aborted.");
-                }
-            }
+    if priv_needs_tty_ticket(&priv_cmd) {
+        let auth_arg = if priv_bin_name(&priv_cmd) == "sudo" {
+            "-v"
+        } else {
+            "true"
+        };
+        println!("{} haj demands elevated privileges.", "::".blue().bold());
+        let auth = Command::new(&priv_cmd).arg(auth_arg).status().await?;
+        if !auth.success() {
+            anyhow::bail!("authentication failed or aborted.");
         }
-        "doas" => {
-            let check = Command::new(&priv_cmd)
-                .args(["-n", "true"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .await?;
-
-            if !check.success() {
-                println!("{} haj demands elevated privileges.", "::".blue().bold());
-                let auth = Command::new(&priv_cmd).arg("true").status().await?;
-                if !auth.success() {
-                    anyhow::bail!("authentication failed or aborted.");
-                }
-            }
-        }
-        _ => {}
     }
 
     Ok(())
@@ -268,5 +239,13 @@ mod privilege_tests {
             args_doas,
             vec!["env", "LC_ALL=C.UTF-8", "apt-get", "install", "-y", "htop"]
         );
+    }
+
+    #[test]
+    fn test_priv_needs_tty_ticket() {
+        assert!(priv_needs_tty_ticket("sudo"));
+        assert!(priv_needs_tty_ticket("/usr/bin/doas"));
+        assert!(!priv_needs_tty_ticket("run0"));
+        assert!(!priv_needs_tty_ticket("pkexec"));
     }
 }
