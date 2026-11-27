@@ -677,6 +677,31 @@ impl PackageManager for DnfBackend {
         let stdout = String::from_utf8_lossy(&output.stdout);
         Ok(parser::parse_dnf_check_update(&stdout, &versions))
     }
+
+    fn cache_size(&self) -> Option<String> {
+        let dirs = if self.is_dnf5 {
+            ["/var/cache/libdnf5", "/var/cache/dnf"]
+        } else {
+            ["/var/cache/dnf", "/var/cache/libdnf5"]
+        };
+        dirs.iter()
+            .map(std::path::Path::new)
+            .find(|p| p.exists())
+            .map(|p| {
+                crate::backend::traits::format_byte_size(crate::backend::traits::dir_size_bytes(p))
+            })
+    }
+
+    fn last_sync_timestamp(&self) -> Option<i64> {
+        let dirs = if self.is_dnf5 {
+            ["/var/cache/libdnf5", "/var/cache/dnf"]
+        } else {
+            ["/var/cache/dnf", "/var/cache/libdnf5"]
+        };
+        dirs.iter()
+            .map(std::path::Path::new)
+            .find_map(|p| crate::backend::traits::newest_mtime_epoch(p, None, true))
+    }
 }
 
 #[cfg(test)]

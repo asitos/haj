@@ -726,7 +726,9 @@ impl App {
 
         self.group_items = self.groups.iter().map(|g| g.name.clone()).collect();
 
-        self.cache_size = "unknown".to_string();
+        self.cache_size = backend
+            .cache_size()
+            .unwrap_or_else(|| "unknown".to_string());
 
         if !self.transactions.is_empty() {
             self.history_state.select(Some(0));
@@ -753,21 +755,15 @@ impl App {
         {
             self.free_space = String::from_utf8_lossy(&output.stdout).trim().to_string();
         }
-        if false {
-            let ts = 0;
+        self.last_sync = if let Some(ts) = backend.last_sync_timestamp() {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs() as i64;
-            let diff = now - ts;
-            if diff < 3600 {
-                self.last_sync = format!("{} min ago", diff / 60);
-            } else if diff < 86400 {
-                self.last_sync = format!("{} hrs ago", diff / 3600);
-            } else {
-                self.last_sync = format!("{} days ago", diff / 86400);
-            }
-        }
+            format_elapsed_ago(ts, now)
+        } else {
+            "unknown".to_string()
+        };
         self.last_refreshed = chrono::Local::now().format("%H:%M:%S").to_string();
 
         self.update_search();
@@ -972,6 +968,19 @@ pub async fn run(backend_pkg_mgr: &dyn crate::backend::traits::PackageManager) -
     std::process::exit(0);
 }
 
+fn format_elapsed_ago(ts: i64, now: i64) -> String {
+    let diff = (now - ts).max(0);
+    if diff < 60 {
+        "just now".to_string()
+    } else if diff < 3600 {
+        format!("{} min ago", diff / 60)
+    } else if diff < 86400 {
+        format!("{} hrs ago", diff / 3600)
+    } else {
+        format!("{} days ago", diff / 86400)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1017,5 +1026,14 @@ mod tests {
         assert_eq!(dnf_app.backend_name, "dnf");
         assert!(!dnf_app.filters.contains(&PackageFilter::Aur));
         assert!(!dnf_app.is_fetching_news);
+    }
+
+    #[test]
+    fn test_format_elapsed_ago() {
+        assert_eq!(format_elapsed_ago(1000, 1005), "just now");
+        assert_eq!(format_elapsed_ago(1050, 1000), "just now");
+        assert_eq!(format_elapsed_ago(1000, 1600), "10 min ago");
+        assert_eq!(format_elapsed_ago(1000, 8200), "2 hrs ago");
+        assert_eq!(format_elapsed_ago(0, 3 * 86400), "3 days ago");
     }
 }

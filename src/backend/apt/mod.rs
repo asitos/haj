@@ -649,6 +649,21 @@ impl PackageManager for AptBackend {
             total: explicit_count + auto_count,
         })
     }
+
+    fn cache_size(&self) -> Option<String> {
+        let dir = std::path::Path::new("/var/cache/apt/archives");
+        dir.exists().then(|| {
+            crate::backend::traits::format_byte_size(crate::backend::traits::dir_size_bytes(dir))
+        })
+    }
+
+    fn last_sync_timestamp(&self) -> Option<i64> {
+        crate::backend::traits::newest_mtime_epoch(
+            std::path::Path::new("/var/lib/apt/lists"),
+            None,
+            false,
+        )
+    }
 }
 
 impl AptBackend {

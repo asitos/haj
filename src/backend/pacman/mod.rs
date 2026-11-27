@@ -498,6 +498,29 @@ impl PackageManager for PacmanBackend {
         ops::get_stats()
     }
 
+    fn cache_size(&self) -> Option<String> {
+        let pkg_dir = std::path::Path::new("/var/cache/pacman/pkg");
+        let aur_dir = std::env::var("HOME")
+            .ok()
+            .map(|h| std::path::PathBuf::from(h).join(".cache/haj/aur"));
+        if !pkg_dir.exists() && !aur_dir.as_ref().is_some_and(|p| p.exists()) {
+            return None;
+        }
+        let mut bytes = crate::backend::traits::dir_size_bytes(pkg_dir);
+        if let Some(aur) = aur_dir {
+            bytes = bytes.saturating_add(crate::backend::traits::dir_size_bytes(&aur));
+        }
+        Some(crate::backend::traits::format_byte_size(bytes))
+    }
+
+    fn last_sync_timestamp(&self) -> Option<i64> {
+        crate::backend::traits::newest_mtime_epoch(
+            std::path::Path::new("/var/lib/pacman/sync"),
+            Some("db"),
+            false,
+        )
+    }
+
     async fn get_orphan_count(&self) -> Result<usize, BackendError> {
         ops::get_orphan_count()
     }

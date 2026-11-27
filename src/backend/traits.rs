@@ -288,6 +288,101 @@ pub trait PackageManager: Send + Sync {
     fn lock_file_path(&self) -> Option<&'static str> {
         None
     }
+
+    fn cache_size(&self) -> Option<String> {
+        None
+    }
+
+    fn last_sync_timestamp(&self) -> Option<i64> {
+        None
+    }
+}
+
+pub(crate) fn dir_size_bytes(root: &std::path::Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
+pub(crate) fn newest_mtime_epoch(
+    root: &std::path::Path,
+    ext_filter: Option<&str>,
+    recursive: bool,
+) -> Option<i64> {
+    let mut newest: Option<i64> = None;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.file_name().and_then(|n| n.to_str()) == Some("lock") {
+                continue;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                if recursive {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if !meta.is_file() {
+                continue;
+            }
+            if let Some(ext) = ext_filter
+                && path.extension().and_then(|e| e.to_str()) != Some(ext)
+            {
+                continue;
+            }
+            if let Ok(modified) = meta.modified()
+                && let Ok(secs) = modified.duration_since(std::time::UNIX_EPOCH)
+            {
+                let ts = secs.as_secs() as i64;
+                newest = Some(newest.map_or(ts, |cur| cur.max(ts)));
+            }
+        }
+    }
+    newest
+}
+
+pub(crate) fn format_byte_size(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.1} gib", b / GIB)
+    } else if b >= MIB {
+        format!("{:.1} mib", b / MIB)
+    } else if b >= KIB {
+        format!("{:.1} kib", b / KIB)
+    } else {
+        format!("{bytes} b")
+    }
 }
 
 #[cfg(test)]
@@ -302,5 +397,38 @@ mod tests {
         assert!(plan.is_success_code(Some(100)));
         assert!(!plan.is_success_code(Some(1)));
         assert!(!plan.is_success_code(None));
+    }
+
+    #[test]
+    fn test_format_byte_size_units() {
+        assert_eq!(format_byte_size(512), "512 b");
+        assert_eq!(format_byte_size(2048), "2.0 kib");
+        assert_eq!(format_byte_size(5 * 1024 * 1024), "5.0 mib");
+        assert_eq!(format_byte_size(3 * 1024 * 1024 * 1024 / 2), "1.5 gib");
+    }
+
+    #[test]
+    fn test_dir_size_and_newest_mtime_helpers() {
+        let unique = format!(
+            "haj-traits-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(unique);
+        let sub = root.join("nested");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(root.join("core.db"), vec![b'a'; 128]).unwrap();
+        std::fs::write(root.join("lock"), vec![b'x'; 64]).unwrap();
+        std::fs::write(sub.join("extra.xml"), vec![b'b'; 256]).unwrap();
+
+        assert_eq!(dir_size_bytes(&root), 128 + 64 + 256);
+        assert!(newest_mtime_epoch(&root, Some("db"), false).is_some());
+        assert!(newest_mtime_epoch(&root, Some("xml"), false).is_none());
+        assert!(newest_mtime_epoch(&root, Some("xml"), true).is_some());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
