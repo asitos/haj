@@ -23,7 +23,6 @@ alpm = ["pacman"]
 
 [dependencies]
 clap = { version = "4.4", features = ["derive"] }
-clap_complete = "4.5"
 
 alpm = { version = "5.0.2", optional = true }
 
@@ -32,14 +31,11 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 serde_json = "1.0"
 
 serde = { version = "1.0", features = ["derive"] }
-toml = "0.8"
 
 anyhow = "1.0"
 
 ratatui = "0.30.2"
 crossterm = "0.29.0"
-ansi-to-tui = "8.0.1"
-libc = "0.2.189"
 pacmanconf = { version = "3.1.0", optional = true }
 chrono = "0.4.45"
 async-trait = "0.1.92"

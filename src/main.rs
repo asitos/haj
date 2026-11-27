@@ -238,16 +238,16 @@ async fn main() -> anyhow::Result<()> {
         .open("/tmp/haj.lock")
         .map_err(|e| anyhow::anyhow!("failed to open lock file: {e}"))?;
 
-    use std::os::unix::io::AsRawFd;
-    let fd = lock_file.as_raw_fd();
-    if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        println!(
-            "{} haj is already running. waiting for lock...",
-            "::".blue()
-        );
-        unsafe {
-            libc::flock(fd, libc::LOCK_EX);
+    match lock_file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            println!(
+                "{} haj is already running. waiting for lock...",
+                "::".blue()
+            );
+            let _ = lock_file.lock();
         }
+        Err(_) => {}
     }
 
     let _haj_lock = lock_file;
@@ -305,15 +305,9 @@ async fn main() -> anyhow::Result<()> {
 
     if let Commands::Completions { shell } = active_command {
         match shell {
-            clap_complete::Shell::Bash => print!("{}", include_str!("completions/bash.sh")),
-            clap_complete::Shell::Zsh => print!("{}", include_str!("completions/zsh.sh")),
-            clap_complete::Shell::Fish => print!("{}", include_str!("completions/fish.sh")),
-            _ => {
-                use clap::CommandFactory;
-                let mut cmd = Cli::command();
-                let bin_name = cmd.get_name().to_string();
-                clap_complete::generate(shell, &mut cmd, bin_name, &mut std::io::stdout());
-            }
+            cli::CompletionShell::Bash => print!("{}", include_str!("completions/bash.sh")),
+            cli::CompletionShell::Zsh => print!("{}", include_str!("completions/zsh.sh")),
+            cli::CompletionShell::Fish => print!("{}", include_str!("completions/fish.sh")),
         }
         return Ok(());
     }

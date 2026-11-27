@@ -9,8 +9,6 @@ use std::{collections::HashSet, io, time::Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 use tokio::sync::mpsc;
 
-use ansi_to_tui::IntoText;
-
 pub const NEWS_PAGE_SIZE: usize = 25;
 
 pub mod browser;

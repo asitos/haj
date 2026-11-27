@@ -1,8 +1,8 @@
 use super::{
     App, AsyncBufReadExt, AsyncReadExt, BrowserCache, BrowserTab, CurrentScreen, DashboardWidget,
-    GroupSortMode, InputMode, IntoText, NEWS_PAGE_SIZE, NewsFocus, PackageFilter, SelectionMode,
-    SortMode, Text, TuiEvent, browser, dashboard, fetch_arch_news, fetch_article_body, groups,
-    help, history, news, stats, transaction,
+    GroupSortMode, InputMode, NEWS_PAGE_SIZE, NewsFocus, PackageFilter, SelectionMode, SortMode,
+    Text, TuiEvent, browser, dashboard, fetch_arch_news, fetch_article_body, groups, help, history,
+    news, stats, transaction,
 };
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyModifiers};
@@ -12,10 +12,128 @@ use crossterm::terminal::{
 };
 use ratatui::Terminal;
 use ratatui::backend::Backend;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, mpsc};
+
+fn basic_ansi_color(code: u8, bright: bool) -> Color {
+    match (code, bright) {
+        (0, false) => Color::Black,
+        (1, false) => Color::Red,
+        (2, false) => Color::Green,
+        (3, false) => Color::Yellow,
+        (4, false) => Color::Blue,
+        (5, false) => Color::Magenta,
+        (6, false) => Color::Cyan,
+        (7, false) => Color::Gray,
+        (0, true) => Color::DarkGray,
+        (1, true) => Color::LightRed,
+        (2, true) => Color::LightGreen,
+        (3, true) => Color::LightYellow,
+        (4, true) => Color::LightBlue,
+        (5, true) => Color::LightMagenta,
+        (6, true) => Color::LightCyan,
+        _ => Color::White,
+    }
+}
+
+fn apply_sgr_params(style: &mut Style, params_str: &str) {
+    let nums: Vec<u16> = if params_str.is_empty() {
+        vec![0]
+    } else {
+        params_str
+            .split(';')
+            .map(|p| p.parse::<u16>().unwrap_or(0))
+            .collect()
+    };
+    let mut i = 0;
+    while i < nums.len() {
+        match nums[i] {
+            0 => *style = Style::default(),
+            1 => *style = style.add_modifier(Modifier::BOLD),
+            2 => *style = style.add_modifier(Modifier::DIM),
+            3 => *style = style.add_modifier(Modifier::ITALIC),
+            4 => *style = style.add_modifier(Modifier::UNDERLINED),
+            7 => *style = style.add_modifier(Modifier::REVERSED),
+            22 => *style = style.remove_modifier(Modifier::BOLD | Modifier::DIM),
+            23 => *style = style.remove_modifier(Modifier::ITALIC),
+            24 => *style = style.remove_modifier(Modifier::UNDERLINED),
+            27 => *style = style.remove_modifier(Modifier::REVERSED),
+            n @ 30..=37 => *style = style.fg(basic_ansi_color((n - 30) as u8, false)),
+            39 => style.fg = None,
+            n @ 40..=47 => *style = style.bg(basic_ansi_color((n - 40) as u8, false)),
+            49 => style.bg = None,
+            n @ 90..=97 => *style = style.fg(basic_ansi_color((n - 90) as u8, true)),
+            n @ 100..=107 => *style = style.bg(basic_ansi_color((n - 100) as u8, true)),
+            kind @ (38 | 48) => {
+                if let Some(&mode) = nums.get(i + 1) {
+                    let color = if mode == 5 {
+                        nums.get(i + 2).map(|&idx| {
+                            i += 2;
+                            Color::Indexed(idx as u8)
+                        })
+                    } else if mode == 2 && i + 4 < nums.len() {
+                        let c = Color::Rgb(nums[i + 2] as u8, nums[i + 3] as u8, nums[i + 4] as u8);
+                        i += 4;
+                        Some(c)
+                    } else {
+                        None
+                    };
+                    if let Some(c) = color {
+                        *style = if kind == 38 { style.fg(c) } else { style.bg(c) };
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+pub(crate) fn ansi_bytes_to_text(bytes: &[u8]) -> Text<'static> {
+    let input = String::from_utf8_lossy(bytes);
+    let mut style = Style::default();
+    let mut lines = Vec::new();
+
+    for raw_line in input.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        let mut spans = Vec::new();
+        let mut buf = String::new();
+        let mut chars = line.chars().peekable();
+
+        while let Some(ch) = chars.next() {
+            if ch == '\x1b' && chars.peek() == Some(&'[') {
+                chars.next();
+                let mut params = String::new();
+                let mut final_byte = '\0';
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        final_byte = c;
+                        break;
+                    }
+                    params.push(c);
+                }
+                if final_byte == 'm' {
+                    if !buf.is_empty() {
+                        spans.push(Span::styled(std::mem::take(&mut buf), style));
+                    }
+                    apply_sgr_params(&mut style, &params);
+                }
+            } else {
+                buf.push(ch);
+            }
+        }
+        if !buf.is_empty() {
+            spans.push(Span::styled(buf, style));
+        }
+        lines.push(Line::from(spans));
+    }
+
+    Text::from(lines)
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct TuiStreamUpdate {
@@ -359,9 +477,8 @@ where
                             {
                                 let frame = frame_buffer[..pos].to_vec();
                                 frame_buffer.drain(..=pos + 2);
-                                if let Ok(text) = frame.into_text() {
-                                    let _ = tx_art.send(TuiEvent::DashboardArtFrame(text)).await;
-                                }
+                                let text = ansi_bytes_to_text(&frame);
+                                let _ = tx_art.send(TuiEvent::DashboardArtFrame(text)).await;
                             }
                         }
                         Err(_) => break,
@@ -1692,5 +1809,26 @@ mod tests {
             Some("running post-transaction hooks...")
         );
         assert!(pac_hook.log.is_some());
+    }
+
+    #[test]
+    fn test_ansi_bytes_to_text_sgr_and_truecolor() {
+        let sample = b"\x1b[?25l\x1b[J\x1b[0m  \x1b[38;2;97;158;176m((@\x1b[0m\r\n\x1b[1;38;5;208m!!\x1b[0m\n";
+        let text = ansi_bytes_to_text(sample);
+        assert_eq!(text.lines.len(), 2);
+        assert_eq!(text.lines[0].spans[0].content, "  ");
+        assert_eq!(text.lines[0].spans[1].content, "((@");
+        assert_eq!(
+            text.lines[0].spans[1].style.fg,
+            Some(Color::Rgb(97, 158, 176))
+        );
+        assert_eq!(text.lines[1].spans[0].content, "!!");
+        assert_eq!(text.lines[1].spans[0].style.fg, Some(Color::Indexed(208)));
+        assert!(
+            text.lines[1].spans[0]
+                .style
+                .add_modifier
+                .contains(Modifier::BOLD)
+        );
     }
 }

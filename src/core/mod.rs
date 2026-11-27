@@ -21,8 +21,19 @@ use tokio::process::Command;
 
 pub const PRIVILEGE_CANDIDATES: &[&str] = &["sudo", "doas", "run0", "pkexec"];
 
+fn parse_euid_from_proc_status(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .and_then(|rest| rest.split_whitespace().nth(1))
+        .and_then(|euid| euid.parse::<u32>().ok())
+}
+
 pub fn is_root() -> bool {
-    unsafe { libc::geteuid() == 0 }
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| parse_euid_from_proc_status(&s))
+        .is_some_and(|euid| euid == 0)
 }
 
 fn binary_in_path(bin: &str) -> bool {
@@ -247,5 +258,18 @@ mod privilege_tests {
         assert!(priv_needs_tty_ticket("/usr/bin/doas"));
         assert!(!priv_needs_tty_ticket("run0"));
         assert!(!priv_needs_tty_ticket("pkexec"));
+    }
+
+    #[test]
+    fn test_parse_euid_from_proc_status() {
+        assert_eq!(
+            parse_euid_from_proc_status("Name:\thaj\nUid:\t1000\t1000\t1000\t1000\n"),
+            Some(1000)
+        );
+        assert_eq!(
+            parse_euid_from_proc_status("Name:\thaj\nUid:\t1000\t0\t0\t0\n"),
+            Some(0)
+        );
+        assert_eq!(parse_euid_from_proc_status("Name:\thaj\n"), None);
     }
 }

@@ -7,6 +7,13 @@ pub enum SourceScope {
     Repos,
 }
 
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompletionShell {
+    Bash,
+    Zsh,
+    Fish,
+}
+
 #[derive(Parser, Debug)]
 #[command(
     name = "haj",
@@ -648,7 +655,7 @@ Options:
     #[command(hide = true)]
     Completions {
         #[arg(value_enum)]
-        shell: clap_complete::Shell,
+        shell: CompletionShell,
     },
 
     #[command(external_subcommand)]
@@ -1014,5 +1021,34 @@ mod tests {
             "install".into(),
             "-h".into()
         ]));
+    }
+
+    #[test]
+    fn test_completion_shell_enum_parsing() {
+        assert!(matches!(
+            Cli::try_parse_from(["haj", "completions", "bash"])
+                .unwrap()
+                .command,
+            Some(Commands::Completions {
+                shell: CompletionShell::Bash
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["haj", "completions", "zsh"])
+                .unwrap()
+                .command,
+            Some(Commands::Completions {
+                shell: CompletionShell::Zsh
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["haj", "completions", "fish"])
+                .unwrap()
+                .command,
+            Some(Commands::Completions {
+                shell: CompletionShell::Fish
+            })
+        ));
+        assert!(Cli::try_parse_from(["haj", "completions", "powershell"]).is_err());
     }
 }
