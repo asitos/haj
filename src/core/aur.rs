@@ -6,6 +6,8 @@ use std::process::Stdio;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
+pub type AurProgressTx = tokio::sync::mpsc::Sender<(Option<String>, Option<String>)>;
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct AurPackage {
@@ -80,6 +82,12 @@ pub(crate) fn select_built_archive(packagelist_stdout: &str) -> Option<PathBuf> 
         .or_else(|| candidates.into_iter().next())
 }
 
+async fn emit_progress(tx: Option<&AurProgressTx>, action: Option<String>, log: Option<String>) {
+    if let Some(ch) = tx {
+        let _ = ch.send((action, log)).await;
+    }
+}
+
 async fn run_priv_pacman(args: &[String]) -> anyhow::Result<bool> {
     let is_root = crate::core::is_root();
     let (prog, final_args) = if is_root {
@@ -101,12 +109,21 @@ async fn run_priv_pacman(args: &[String]) -> anyhow::Result<bool> {
 
 pub async fn build(pkg_name: &str, is_verbose: bool) -> anyhow::Result<PathBuf> {
     let mut visited = HashSet::new();
-    build_internal(pkg_name, is_verbose, &mut visited).await
+    build_internal(pkg_name, is_verbose, None, &mut visited).await
+}
+
+pub async fn build_with_progress(
+    pkg_name: &str,
+    tx: Option<&AurProgressTx>,
+) -> anyhow::Result<PathBuf> {
+    let mut visited = HashSet::new();
+    build_internal(pkg_name, false, tx, &mut visited).await
 }
 
 fn build_internal<'a>(
     pkg_name: &'a str,
     is_verbose: bool,
+    progress_tx: Option<&'a AurProgressTx>,
     visited: &'a mut HashSet<String>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<PathBuf>> + Send + 'a>> {
     Box::pin(async move {
@@ -121,7 +138,9 @@ fn build_internal<'a>(
             anyhow::bail!("circular AUR dependency detected involving '{pkg_name}'");
         }
 
-        crate::core::ensure_sudo().await?;
+        if progress_tx.is_none() {
+            crate::core::ensure_sudo().await?;
+        }
 
         let aur_cache_dir = crate::config::resolve_aur_cache_dir();
         tokio::fs::create_dir_all(&aur_cache_dir).await?;
@@ -137,8 +156,15 @@ fn build_internal<'a>(
         };
         let pkg_dir = aur_cache_dir.join(&clone_name);
 
-        let fetch_spinner =
-            crate::ui::spinner(&format!("fetching {} from aur...", pkg_name.bold()));
+        let fetch_spinner = progress_tx
+            .is_none()
+            .then(|| crate::ui::spinner(&format!("fetching {} from aur...", pkg_name.bold())));
+        emit_progress(
+            progress_tx,
+            Some(format!("fetching {pkg_name} from aur...")),
+            Some(format!(":: fetching {pkg_name} from aur...")),
+        )
+        .await;
 
         if pkg_dir.exists() {
             let fetch_ok = Command::new("git")
@@ -175,7 +201,9 @@ fn build_internal<'a>(
             };
 
             if !reset_ok {
-                fetch_spinner.finish_and_clear();
+                if let Some(sp) = fetch_spinner {
+                    sp.finish_and_clear();
+                }
                 anyhow::bail!("failed to update cached repository for {pkg_name}");
             }
         } else {
@@ -191,13 +219,25 @@ fn build_internal<'a>(
                 .await?;
 
             if !status.success() {
-                fetch_spinner.finish_and_clear();
+                if let Some(sp) = fetch_spinner {
+                    sp.finish_and_clear();
+                }
                 anyhow::bail!("failed to clone {pkg_name}. does it exist?");
             }
         }
-        fetch_spinner.finish_and_clear();
+        if let Some(sp) = fetch_spinner {
+            sp.finish_and_clear();
+        }
 
-        let dep_spinner = crate::ui::spinner("resolving dependencies...");
+        let dep_spinner = progress_tx
+            .is_none()
+            .then(|| crate::ui::spinner("resolving dependencies..."));
+        emit_progress(
+            progress_tx,
+            Some("resolving aur dependencies...".into()),
+            None,
+        )
+        .await;
 
         let srcinfo_out = Command::new("makepkg")
             .arg("--printsrcinfo")
@@ -206,7 +246,9 @@ fn build_internal<'a>(
             .await?;
 
         if !srcinfo_out.status.success() {
-            dep_spinner.finish_and_clear();
+            if let Some(sp) = dep_spinner {
+                sp.finish_and_clear();
+            }
             anyhow::bail!("failed to read PKGBUILD for {pkg_name}");
         }
 
@@ -229,7 +271,9 @@ fn build_internal<'a>(
                 }
             }
         }
-        dep_spinner.finish_and_clear();
+        if let Some(sp) = dep_spinner {
+            sp.finish_and_clear();
+        }
 
         if !missing_deps.is_empty() {
             let mut repo_deps = Vec::new();
@@ -252,10 +296,21 @@ fn build_internal<'a>(
             }
 
             if !repo_deps.is_empty() {
-                let install_spinner = crate::ui::spinner(&format!(
-                    "installing {} missing repo dependencies...",
-                    repo_deps.len()
-                ));
+                let install_spinner = progress_tx.is_none().then(|| {
+                    crate::ui::spinner(&format!(
+                        "installing {} missing repo dependencies...",
+                        repo_deps.len()
+                    ))
+                });
+                emit_progress(
+                    progress_tx,
+                    Some(format!(
+                        "installing {} build dependencies...",
+                        repo_deps.len()
+                    )),
+                    Some(format!(":: installing repo deps: {}", repo_deps.join(" "))),
+                )
+                .await;
 
                 let mut pac_args = vec![
                     "-S".to_string(),
@@ -266,7 +321,9 @@ fn build_internal<'a>(
                 pac_args.extend(repo_deps.iter().cloned());
 
                 let ok = run_priv_pacman(&pac_args).await?;
-                install_spinner.finish_and_clear();
+                if let Some(sp) = install_spinner {
+                    sp.finish_and_clear();
+                }
                 if !ok {
                     anyhow::bail!(
                         "failed to install missing build dependencies: {}",
@@ -285,7 +342,15 @@ fn build_internal<'a>(
                     continue;
                 }
 
-                let dep_archive = build_internal(&aur_dep, is_verbose, visited).await?;
+                let dep_archive =
+                    build_internal(&aur_dep, is_verbose, progress_tx, visited).await?;
+                emit_progress(
+                    progress_tx,
+                    Some(format!("installing aur dependency {aur_dep}...")),
+                    Some(format!(":: installing aur dep {aur_dep}")),
+                )
+                .await;
+
                 let u_args = vec![
                     "-U".to_string(),
                     "--asdeps".to_string(),
@@ -299,7 +364,7 @@ fn build_internal<'a>(
             }
         }
 
-        if is_verbose {
+        if is_verbose && progress_tx.is_none() {
             println!(
                 "{} [verbose] building {} with native output...",
                 "::".blue(),
@@ -318,8 +383,15 @@ fn build_internal<'a>(
                 anyhow::bail!("makepkg failed with code {}", status.code().unwrap_or(1));
             }
         } else {
-            let build_spinner =
-                crate::ui::spinner(&format!("preparing to build {}...", pkg_name.bold()));
+            let build_spinner = progress_tx
+                .is_none()
+                .then(|| crate::ui::spinner(&format!("preparing to build {}...", pkg_name.bold())));
+            emit_progress(
+                progress_tx,
+                Some(format!("building {pkg_name}...")),
+                Some(format!(":: building {pkg_name} with makepkg")),
+            )
+            .await;
 
             let mut child = Command::new("makepkg")
                 .current_dir(&pkg_dir)
@@ -363,22 +435,55 @@ fn build_internal<'a>(
                     if c == '\n' || c == '\r' {
                         let clean = current_line.trim();
                         if clean.starts_with("==> Making package:") {
-                            build_spinner.set_message(format!(
-                                "{} initializing build environment...",
-                                "::".blue()
-                            ));
+                            if let Some(ref sp) = build_spinner {
+                                sp.set_message(format!(
+                                    "{} initializing build environment...",
+                                    "::".blue()
+                                ));
+                            }
+                            emit_progress(
+                                progress_tx,
+                                Some(format!("initializing build for {pkg_name}...")),
+                                None,
+                            )
+                            .await;
                         } else if clean.starts_with("==> Retrieving sources") {
-                            build_spinner
-                                .set_message(format!("{} downloading source code...", "::".blue()));
+                            if let Some(ref sp) = build_spinner {
+                                sp.set_message(format!(
+                                    "{} downloading source code...",
+                                    "::".blue()
+                                ));
+                            }
+                            emit_progress(
+                                progress_tx,
+                                Some(format!("downloading sources for {pkg_name}...")),
+                                None,
+                            )
+                            .await;
                         } else if clean.starts_with("==> Starting build()") {
-                            build_spinner.set_message(format!(
-                                "{} compiling {} (this may take a while)...",
-                                "::".blue(),
-                                pkg_name.bold()
-                            ));
+                            if let Some(ref sp) = build_spinner {
+                                sp.set_message(format!(
+                                    "{} compiling {} (this may take a while)...",
+                                    "::".blue(),
+                                    pkg_name.bold()
+                                ));
+                            }
+                            emit_progress(
+                                progress_tx,
+                                Some(format!("compiling {pkg_name}...")),
+                                None,
+                            )
+                            .await;
                         } else if clean.starts_with("==> Starting package()") {
-                            build_spinner
-                                .set_message(format!("{} packaging binary...", "::".blue()));
+                            if let Some(ref sp) = build_spinner {
+                                sp.set_message(format!("{} packaging binary...", "::".blue()));
+                            }
+                            emit_progress(
+                                progress_tx,
+                                Some(format!("packaging {pkg_name}...")),
+                                None,
+                            )
+                            .await;
                         }
                         current_line.clear();
                     } else {
@@ -388,7 +493,9 @@ fn build_internal<'a>(
             }
 
             let status = child.wait().await?;
-            build_spinner.finish_and_clear();
+            if let Some(sp) = build_spinner {
+                sp.finish_and_clear();
+            }
 
             let err_output = err_handle.await.unwrap_or_default();
 

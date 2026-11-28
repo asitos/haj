@@ -19,21 +19,6 @@ pub fn render_popup(f: &mut Frame) {
 
     let help_text = vec![
         Line::from(Span::styled(
-            "navigation",
-            Style::default()
-                .fg(Color::Magenta)
-                .add_modifier(Modifier::BOLD),
-        )),
-        Line::from(Span::styled(
-            "──────────",
-            Style::default().fg(Color::DarkGray),
-        )),
-        format_bind("tab", "next widget"),
-        format_bind("shift+tab", "previous widget"),
-        format_bind("enter", "open widget"),
-        format_bind("esc", "back"),
-        Line::from(""),
-        Line::from(Span::styled(
             "dashboard",
             Style::default()
                 .fg(Color::Magenta)
@@ -43,14 +28,31 @@ pub fn render_popup(f: &mut Frame) {
             "─────────",
             Style::default().fg(Color::DarkGray),
         )),
-        format_bind("b", "BLAHAJ :3"),
-        format_bind("n", "news"),
-        format_bind("u", "sync repos"),
-        format_bind("t", "statistics"),
-        format_bind("h", "history"),
-        format_bind("g", "groups"),
-        format_bind("o", "orphans"),
-        format_bind("c", "clean cache"),
+        format_bind("tab / enter", "switch widget / open browser or news"),
+        format_bind("/ / f", "open package browser"),
+        format_bind("u", "system upgrade (sync + upgrade)"),
+        format_bind("n / t / h / g", "news / stats / history / groups"),
+        format_bind("o / c", "sweep orphans / clean cache"),
+        format_bind("b / r", "toggle blahaj / refresh data"),
+        Line::from(""),
+        Line::from(Span::styled(
+            "package browser",
+            Style::default()
+                .fg(Color::Magenta)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            "───────────────",
+            Style::default().fg(Color::DarkGray),
+        )),
+        format_bind("j / k / g / G", "move cursor / top / bottom"),
+        format_bind("/ / esc", "search repos & aur / exit search"),
+        format_bind("tab / S", "cycle filter / cycle sort"),
+        format_bind("space / a / A", "toggle select / all visible / clear"),
+        format_bind("i / r", "install / remove selected"),
+        format_bind("1 - 4", "overview / deps / files / queue"),
+        format_bind("ctrl+u / ctrl+d", "scroll details pane"),
+        format_bind("R", "refresh package index"),
         Line::from(""),
         Line::from(Span::styled(
             "global",
@@ -59,8 +61,7 @@ pub fn render_popup(f: &mut Frame) {
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from(Span::styled("──────", Style::default().fg(Color::DarkGray))),
-        format_bind("?", "toggle help"),
-        format_bind("q", "quit"),
+        format_bind("esc / ? / q", "back to dashboard / toggle help / quit"),
     ];
 
     let paragraph = Paragraph::new(help_text)

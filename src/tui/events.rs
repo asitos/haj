@@ -326,6 +326,39 @@ where
     auth_res
 }
 
+struct TuiTxWork {
+    action_title: String,
+    plans: Vec<crate::backend::traits::CommandPlan>,
+    aur_targets: Vec<String>,
+}
+
+async fn launch_tui_sequence<B: Backend>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    tx: &mpsc::Sender<TuiEvent>,
+    gate: &TuiPrivilegeGate,
+    work: TuiTxWork,
+) where
+    <B as Backend>::Error: Send + Sync + 'static,
+{
+    app.is_installing = true;
+    app.current_action = work.action_title;
+    app.transaction_logs.clear();
+    app.progress = 0;
+
+    let requires_root = work.plans.iter().any(|p| p.requires_root) || !work.aur_targets.is_empty();
+    if requires_root && let Err(e) = ensure_tui_plan_privilege(terminal, gate).await {
+        app.transaction_logs.push(format!("error: {e}"));
+        let _ = tx.try_send(TuiEvent::TransactionFailed);
+        let _ = tx.try_send(TuiEvent::CloseTransaction);
+        return;
+    }
+
+    let (abort_tx, abort_rx) = mpsc::channel(1);
+    app.abort_tx = Some(abort_tx);
+    spawn_transaction_sequence(tx.clone(), work.plans, work.aur_targets, abort_rx);
+}
+
 async fn launch_tui_plan<B: Backend>(
     terminal: &mut Terminal<B>,
     app: &mut App,
@@ -333,44 +366,292 @@ async fn launch_tui_plan<B: Backend>(
     gate: &TuiPrivilegeGate,
     action_title: String,
     plan_res: Result<crate::backend::traits::CommandPlan, crate::backend::traits::BackendError>,
-    spawn: impl FnOnce(
-        mpsc::Sender<TuiEvent>,
-        crate::backend::traits::CommandPlan,
-        String,
-        mpsc::Receiver<()>,
-    ),
 ) where
     <B as Backend>::Error: Send + Sync + 'static,
 {
-    app.is_installing = true;
-    app.current_action = action_title.clone();
-    app.transaction_logs.clear();
-    app.progress = 0;
-
-    let fail = |logs: &mut Vec<String>, msg: String| {
-        logs.push(format!("error: {msg}"));
-        let _ = tx.try_send(TuiEvent::TransactionFailed);
-        let _ = tx.try_send(TuiEvent::CloseTransaction);
-    };
-
-    let plan = match plan_res {
-        Ok(plan) => plan,
-        Err(e) => {
-            fail(&mut app.transaction_logs, e.to_string());
-            return;
+    match plan_res {
+        Ok(plan) => {
+            launch_tui_sequence(
+                terminal,
+                app,
+                tx,
+                gate,
+                TuiTxWork {
+                    action_title,
+                    plans: vec![plan],
+                    aur_targets: Vec::new(),
+                },
+            )
+            .await;
         }
+        Err(e) => {
+            app.is_installing = true;
+            app.current_action = action_title;
+            app.transaction_logs = vec![format!("error: {e}")];
+            app.progress = 0;
+            let _ = tx.try_send(TuiEvent::TransactionFailed);
+            let _ = tx.try_send(TuiEvent::CloseTransaction);
+        }
+    }
+}
+
+async fn run_streamed_plan(
+    tx_channel: &mpsc::Sender<TuiEvent>,
+    plan: &crate::backend::traits::CommandPlan,
+    abort_rx: &mut mpsc::Receiver<()>,
+) -> std::result::Result<(), String> {
+    let (cmd_name, final_args, direct_env) = if plan.requires_root && !crate::core::is_root() {
+        let priv_cmd = crate::core::resolve_privilege_cmd();
+        let (prog, args) = crate::core::build_privileged_invocation(
+            &priv_cmd,
+            &plan.executable,
+            &plan.args,
+            &plan.env,
+        );
+        (prog, args, Vec::new())
+    } else {
+        (plan.executable.clone(), plan.args.clone(), plan.env.clone())
     };
 
-    if plan.requires_root
-        && let Err(e) = ensure_tui_plan_privilege(terminal, gate).await
-    {
-        fail(&mut app.transaction_logs, e.to_string());
-        return;
+    let mut cmd = tokio::process::Command::new(cmd_name);
+    for (k, v) in direct_env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd
+        .args(final_args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| "fatal: failed to spawn privileged process".to_string())?;
+
+    let pid = child.id();
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "failed to capture stdout".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "failed to capture stderr".to_string())?;
+
+    let tx_out = tx_channel.clone();
+    let out_task = tokio::spawn(async move {
+        let mut reader = tokio::io::BufReader::new(stdout).lines();
+        let mut in_hook_phase = false;
+
+        while let Ok(Some(line)) = reader.next_line().await {
+            let update = parse_tui_stream_line(&line, &mut in_hook_phase);
+            if let Some(action) = update.action {
+                let _ = tx_out.send(TuiEvent::UpdateAction(action)).await;
+            }
+            if let Some(log) = update.log {
+                let _ = tx_out.send(TuiEvent::PacmanLog(log)).await;
+            }
+            if let Some(val) = update.progress {
+                let _ = tx_out.send(TuiEvent::PacmanProgress(val)).await;
+            }
+        }
+    });
+
+    let tx_err = tx_channel.clone();
+    let err_task = tokio::spawn(async move {
+        let mut reader = tokio::io::BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = reader.next_line().await {
+            let clean = line.trim();
+            if clean.is_empty() {
+                continue;
+            }
+            let _ = tx_err
+                .send(TuiEvent::PacmanLog(format!("error: {clean}")))
+                .await;
+        }
+    });
+
+    let mut status = None;
+    let mut aborted = false;
+
+    tokio::select! {
+        () = async {
+            let _ = tokio::join!(out_task, err_task);
+        } => {
+            status = Some(child.wait().await.unwrap_or_else(|_| std::os::unix::process::ExitStatusExt::from_raw(1)));
+        }
+        Some(()) = abort_rx.recv() => {
+            aborted = true;
+            if let Some(p) = pid {
+                let priv_cmd = crate::core::resolve_privilege_cmd();
+                let priv_bin = crate::core::priv_bin_name(&priv_cmd);
+                let mut int_cmd = tokio::process::Command::new(&priv_cmd);
+                if matches!(priv_bin, "sudo" | "doas") {
+                    int_cmd.arg("-n");
+                }
+                let _ = int_cmd.args(["kill", "-INT", &p.to_string()]).status().await;
+
+                tokio::select! {
+                    s = child.wait() => {
+                        status = s.ok();
+                    }
+                    () = tokio::time::sleep(Duration::from_millis(500)) => {
+                        let mut kill_cmd = tokio::process::Command::new(&priv_cmd);
+                        if matches!(priv_bin, "sudo" | "doas") {
+                            kill_cmd.arg("-n");
+                        }
+                        let _ = kill_cmd.args(["kill", "-KILL", &p.to_string()]).status().await;
+                        tokio::select! {
+                            s = child.wait() => {
+                                status = s.ok();
+                            }
+                            () = tokio::time::sleep(Duration::from_millis(200)) => {}
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    let (abort_tx, abort_rx) = mpsc::channel(1);
-    app.abort_tx = Some(abort_tx);
-    spawn(tx.clone(), plan, action_title, abort_rx);
+    if aborted {
+        return Err("transaction aborted by user".to_string());
+    }
+    if status.is_some_and(|s| plan.is_success_code(s.code())) {
+        Ok(())
+    } else {
+        Err("transaction failed".to_string())
+    }
+}
+
+fn spawn_transaction_sequence(
+    tx_channel: mpsc::Sender<TuiEvent>,
+    plans: Vec<crate::backend::traits::CommandPlan>,
+    aur_targets: Vec<String>,
+    mut abort_rx: mpsc::Receiver<()>,
+) {
+    tokio::spawn(async move {
+        for plan in &plans {
+            if let Err(err) = run_streamed_plan(&tx_channel, plan, &mut abort_rx).await {
+                let _ = tx_channel.send(TuiEvent::PacmanLog(err)).await;
+                let _ = tx_channel.send(TuiEvent::TransactionFailed).await;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let _ = tx_channel.send(TuiEvent::CloseTransaction).await;
+                return;
+            }
+        }
+
+        if !aur_targets.is_empty() {
+            let backend = match crate::backend::detect_backend() {
+                Ok(b) => b,
+                Err(e) => {
+                    let _ = tx_channel
+                        .send(TuiEvent::PacmanLog(format!("error: {e}")))
+                        .await;
+                    let _ = tx_channel.send(TuiEvent::TransactionFailed).await;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let _ = tx_channel.send(TuiEvent::CloseTransaction).await;
+                    return;
+                }
+            };
+
+            let (aur_tx, mut aur_rx) = mpsc::channel::<(Option<String>, Option<String>)>(32);
+            let tx_fwd = tx_channel.clone();
+            tokio::spawn(async move {
+                while let Some((action, log)) = aur_rx.recv().await {
+                    if let Some(a) = action {
+                        let _ = tx_fwd.send(TuiEvent::UpdateAction(a)).await;
+                    }
+                    if let Some(l) = log {
+                        let _ = tx_fwd.send(TuiEvent::PacmanLog(l)).await;
+                    }
+                }
+            });
+
+            for pkg in aur_targets {
+                let build_res = tokio::select! {
+                    res = crate::core::aur::build_with_progress(&pkg, Some(&aur_tx)) => res,
+                    Some(()) = abort_rx.recv() => {
+                        Err(anyhow::anyhow!("aur build aborted by user"))
+                    }
+                };
+                match build_res {
+                    Ok(pkg_path) => match backend.build_install_local(&pkg_path) {
+                        Ok(local_plan) => {
+                            let _ = tx_channel
+                                .send(TuiEvent::UpdateAction(format!("installing {pkg}...")))
+                                .await;
+                            if let Err(err) =
+                                run_streamed_plan(&tx_channel, &local_plan, &mut abort_rx).await
+                            {
+                                let _ = tx_channel.send(TuiEvent::PacmanLog(err)).await;
+                                let _ = tx_channel.send(TuiEvent::TransactionFailed).await;
+                                tokio::time::sleep(Duration::from_secs(2)).await;
+                                let _ = tx_channel.send(TuiEvent::CloseTransaction).await;
+                                return;
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx_channel
+                                .send(TuiEvent::PacmanLog(format!("error: {e}")))
+                                .await;
+                            let _ = tx_channel.send(TuiEvent::TransactionFailed).await;
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            let _ = tx_channel.send(TuiEvent::CloseTransaction).await;
+                            return;
+                        }
+                    },
+                    Err(e) => {
+                        let _ = tx_channel
+                            .send(TuiEvent::PacmanLog(format!("error: {e}")))
+                            .await;
+                        let _ = tx_channel.send(TuiEvent::TransactionFailed).await;
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        let _ = tx_channel.send(TuiEvent::CloseTransaction).await;
+                        return;
+                    }
+                }
+            }
+        }
+
+        let _ = tx_channel.send(TuiEvent::PacmanProgress(100)).await;
+        let _ = tx_channel.send(TuiEvent::TransactionComplete).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let _ = tx_channel.send(TuiEvent::CloseTransaction).await;
+    });
+}
+
+fn maybe_trigger_aur_search(app: &mut App, tx: &mpsc::Sender<TuiEvent>, force: bool) {
+    if !app.supports_external {
+        return;
+    }
+    let query = app.search_query.trim().to_string();
+    if query.is_empty() {
+        app.remote_aur_packages.clear();
+        app.aur_last_query.clear();
+        app.update_search();
+        return;
+    }
+    if query == app.aur_last_query || (!force && query.len() < 3) {
+        return;
+    }
+    app.aur_last_query = query.clone();
+    let tx_clone = tx.clone();
+    tokio::spawn(async move {
+        if let Ok(res) = crate::core::aur::search(&query).await {
+            let pkgs = res
+                .results
+                .into_iter()
+                .map(|p| crate::core::package::PackageModel {
+                    name: p.name,
+                    version: p.version,
+                    repo: "aur".to_string(),
+                    desc: p.description,
+                    is_installed: false,
+                    is_upgradable: false,
+                    size_mb: 0.0,
+                })
+                .collect();
+            let _ = tx_clone.send(TuiEvent::AurResultsLoaded(query, pkgs)).await;
+        }
+    });
 }
 pub async fn run_app<B: Backend>(
     terminal: &mut Terminal<B>,
@@ -493,149 +774,6 @@ where
         let _ = tx_art.send(TuiEvent::DashboardArtFrame(text)).await;
     });
 
-    let spawn_command_plan = |tx_channel: mpsc::Sender<TuiEvent>,
-                              plan: crate::backend::traits::CommandPlan,
-                              _action_name: String,
-                              mut abort_rx: mpsc::Receiver<()>| {
-        tokio::spawn(async move {
-            let (cmd_name, final_args, direct_env) =
-                if plan.requires_root && !crate::core::is_root() {
-                    let priv_cmd = crate::core::resolve_privilege_cmd();
-                    let (prog, args) = crate::core::build_privileged_invocation(
-                        &priv_cmd,
-                        &plan.executable,
-                        &plan.args,
-                        &plan.env,
-                    );
-                    (prog, args, Vec::new())
-                } else {
-                    (plan.executable.clone(), plan.args.clone(), plan.env.clone())
-                };
-
-            let mut cmd = tokio::process::Command::new(cmd_name);
-            for (k, v) in direct_env {
-                cmd.env(k, v);
-            }
-            let child_res = cmd
-                .args(final_args)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .kill_on_drop(true)
-                .spawn();
-
-            if let Ok(mut child) = child_res {
-                let pid = child.id();
-                let stdout = if let Some(s) = child.stdout.take() {
-                    s
-                } else {
-                    return;
-                };
-                let stderr = if let Some(s) = child.stderr.take() {
-                    s
-                } else {
-                    return;
-                };
-
-                let tx_out = tx_channel.clone();
-                let out_task = tokio::spawn(async move {
-                    let mut reader = tokio::io::BufReader::new(stdout).lines();
-                    let mut in_hook_phase = false;
-
-                    while let Ok(Some(line)) = reader.next_line().await {
-                        let update = parse_tui_stream_line(&line, &mut in_hook_phase);
-                        if let Some(action) = update.action {
-                            let _ = tx_out.send(TuiEvent::UpdateAction(action)).await;
-                        }
-                        if let Some(log) = update.log {
-                            let _ = tx_out.send(TuiEvent::PacmanLog(log)).await;
-                        }
-                        if let Some(val) = update.progress {
-                            let _ = tx_out.send(TuiEvent::PacmanProgress(val)).await;
-                        }
-                    }
-                });
-
-                let tx_err = tx_channel.clone();
-                let err_task = tokio::spawn(async move {
-                    let mut reader = tokio::io::BufReader::new(stderr).lines();
-                    while let Ok(Some(line)) = reader.next_line().await {
-                        let clean = line.trim();
-                        if clean.is_empty() {
-                            continue;
-                        }
-                        let _ = tx_err
-                            .send(TuiEvent::PacmanLog(format!("error: {clean}")))
-                            .await;
-                    }
-                });
-
-                let mut status = None;
-                let mut aborted = false;
-
-                tokio::select! {
-                    () = async {
-                        let _ = tokio::join!(out_task, err_task);
-                    } => {
-                        status = Some(child.wait().await.unwrap_or_else(|_| std::os::unix::process::ExitStatusExt::from_raw(1)));
-                    }
-                    Some(()) = abort_rx.recv() => {
-                        aborted = true;
-                        if let Some(p) = pid {
-                            let priv_cmd = crate::core::resolve_privilege_cmd();
-                            let priv_bin = crate::core::priv_bin_name(&priv_cmd);
-                            let mut int_cmd = tokio::process::Command::new(&priv_cmd);
-                            if matches!(priv_bin, "sudo" | "doas") {
-                                int_cmd.arg("-n");
-                            }
-                            let _ = int_cmd.args(["kill", "-INT", &p.to_string()]).status().await;
-
-                            tokio::select! {
-                                s = child.wait() => {
-                                    status = s.ok();
-                                }
-                                () = tokio::time::sleep(Duration::from_millis(500)) => {
-                                    let mut kill_cmd = tokio::process::Command::new(&priv_cmd);
-                                    if matches!(priv_bin, "sudo" | "doas") {
-                                        kill_cmd.arg("-n");
-                                    }
-                                    let _ = kill_cmd.args(["kill", "-KILL", &p.to_string()]).status().await;
-                                    tokio::select! {
-                                        s = child.wait() => {
-                                            status = s.ok();
-                                        }
-                                        () = tokio::time::sleep(Duration::from_millis(200)) => {}
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                let _ = tx_channel.send(TuiEvent::PacmanProgress(100)).await;
-
-                let success = status.is_some_and(|s| plan.is_success_code(s.code()));
-                if success && !aborted {
-                    let _ = tx_channel.send(TuiEvent::TransactionComplete).await;
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                } else {
-                    let _ = tx_channel.send(TuiEvent::TransactionFailed).await;
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                }
-            } else {
-                let _ = tx_channel.send(TuiEvent::TransactionFailed).await;
-                let _ = tx_channel
-                    .send(TuiEvent::PacmanLog(
-                        "fatal: failed to spawn privileged process".into(),
-                    ))
-                    .await;
-                tokio::time::sleep(Duration::from_secs(4)).await;
-            }
-
-            let _ = tx_channel.send(TuiEvent::CloseTransaction).await;
-        });
-    };
-
     loop {
         if app.needs_refresh {
             app.needs_refresh = false;
@@ -750,6 +888,12 @@ where
                         cache.loading_files = false;
                     }
                 }
+                TuiEvent::AurResultsLoaded(query, pkgs) => {
+                    if app.search_query.trim() == query {
+                        app.remote_aur_packages = pkgs;
+                        app.update_search();
+                    }
+                }
 
                 TuiEvent::Key(key) => {
                     let prev_pkg = app.browser_pkg_name.clone();
@@ -805,23 +949,59 @@ where
                                 } else {
                                     format!("{}ing {}...", app.prompt_type, app.prompt_targets[0])
                                 };
-                                let target_refs: Vec<&str> =
-                                    app.prompt_targets.iter().map(String::as_str).collect();
-                                let plan_res = if app.prompt_type == "install" {
-                                    backend_pkg_mgr.build_install(&target_refs)
+
+                                if app.prompt_type == "install" {
+                                    let mut native_targets = Vec::new();
+                                    let mut aur_targets = Vec::new();
+                                    for t in &app.prompt_targets {
+                                        if app.is_package_external(t) {
+                                            aur_targets.push(t.clone());
+                                        } else {
+                                            native_targets.push(t.as_str());
+                                        }
+                                    }
+                                    let mut plans = Vec::new();
+                                    if !native_targets.is_empty() {
+                                        match backend_pkg_mgr.build_install(&native_targets) {
+                                            Ok(p) => plans.push(p),
+                                            Err(e) => {
+                                                app.is_installing = true;
+                                                app.current_action = action_title;
+                                                app.transaction_logs = vec![format!("error: {e}")];
+                                                app.progress = 0;
+                                                let _ = tx.try_send(TuiEvent::TransactionFailed);
+                                                let _ = tx.try_send(TuiEvent::CloseTransaction);
+                                                app.selected_packages.clear();
+                                                app.prompt_targets.clear();
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                    launch_tui_sequence(
+                                        terminal,
+                                        app,
+                                        &tx,
+                                        &priv_gate,
+                                        TuiTxWork {
+                                            action_title,
+                                            plans,
+                                            aur_targets,
+                                        },
+                                    )
+                                    .await;
                                 } else {
-                                    backend_pkg_mgr.build_remove(&target_refs)
-                                };
-                                launch_tui_plan(
-                                    terminal,
-                                    app,
-                                    &tx,
-                                    &priv_gate,
-                                    action_title,
-                                    plan_res,
-                                    spawn_command_plan,
-                                )
-                                .await;
+                                    let target_refs: Vec<&str> =
+                                        app.prompt_targets.iter().map(String::as_str).collect();
+                                    launch_tui_plan(
+                                        terminal,
+                                        app,
+                                        &tx,
+                                        &priv_gate,
+                                        action_title,
+                                        backend_pkg_mgr.build_remove(&target_refs),
+                                    )
+                                    .await;
+                                }
 
                                 app.selected_packages.clear();
                                 app.prompt_targets.clear();
@@ -838,22 +1018,46 @@ where
                     match app.screen {
                         CurrentScreen::Dashboard => match key.code {
                             KeyCode::Char('q') => app.should_quit = true,
+                            KeyCode::Char('r') => app.refresh_state(),
                             KeyCode::Char('/' | 'f') => {
                                 app.screen = CurrentScreen::Browser;
                                 app.input_mode = InputMode::Editing;
                             }
 
                             KeyCode::Char('u') => {
-                                launch_tui_plan(
-                                    terminal,
-                                    app,
-                                    &tx,
-                                    &priv_gate,
-                                    "syncing repositories...".to_string(),
+                                let aur_updates: Vec<String> = app
+                                    .package_list
+                                    .iter()
+                                    .filter(|p| p.is_upgradable && p.is_external())
+                                    .map(|p| p.name.clone())
+                                    .collect();
+                                match (
                                     backend_pkg_mgr.build_update(),
-                                    spawn_command_plan,
-                                )
-                                .await;
+                                    backend_pkg_mgr.build_upgrade(),
+                                ) {
+                                    (Ok(update_plan), Ok(upgrade_plan)) => {
+                                        launch_tui_sequence(
+                                            terminal,
+                                            app,
+                                            &tx,
+                                            &priv_gate,
+                                            TuiTxWork {
+                                                action_title: "upgrading system...".to_string(),
+                                                plans: vec![update_plan, upgrade_plan],
+                                                aur_targets: aur_updates,
+                                            },
+                                        )
+                                        .await;
+                                    }
+                                    (Err(e), _) | (_, Err(e)) => {
+                                        app.is_installing = true;
+                                        app.current_action = "upgrading system...".to_string();
+                                        app.transaction_logs = vec![format!("error: {e}")];
+                                        app.progress = 0;
+                                        let _ = tx.try_send(TuiEvent::TransactionFailed);
+                                        let _ = tx.try_send(TuiEvent::CloseTransaction);
+                                    }
+                                }
                             }
 
                             KeyCode::Char('o') => {
@@ -880,7 +1084,6 @@ where
                                         &priv_gate,
                                         format!("sweeping {} orphans...", orphans.len()),
                                         backend_pkg_mgr.build_clean_orphans(),
-                                        spawn_command_plan,
                                     )
                                     .await;
                                 }
@@ -893,7 +1096,6 @@ where
                                     &priv_gate,
                                     "cleaning package cache...".to_string(),
                                     backend_pkg_mgr.build_clean(),
-                                    spawn_command_plan,
                                 )
                                 .await;
                             }
@@ -1517,10 +1719,17 @@ where
                                 KeyCode::Char('x') => {
                                     app.search_query.pop();
                                     app.update_search();
+                                    maybe_trigger_aur_search(app, &tx, false);
                                 }
                                 KeyCode::Tab => {
                                     app.filter_idx = (app.filter_idx + 1) % app.filters.len();
                                     app.update_search();
+                                    if matches!(
+                                        app.filters.get(app.filter_idx),
+                                        Some(PackageFilter::Aur)
+                                    ) {
+                                        maybe_trigger_aur_search(app, &tx, true);
+                                    }
                                 }
                                 KeyCode::BackTab => {
                                     app.filter_idx = if app.filter_idx == 0 {
@@ -1529,7 +1738,14 @@ where
                                         app.filter_idx - 1
                                     };
                                     app.update_search();
+                                    if matches!(
+                                        app.filters.get(app.filter_idx),
+                                        Some(PackageFilter::Aur)
+                                    ) {
+                                        maybe_trigger_aur_search(app, &tx, true);
+                                    }
                                 }
+                                KeyCode::Char('R') => app.refresh_state(),
                                 KeyCode::Char('S') => {
                                     app.sort_mode = match app.sort_mode {
                                         SortMode::Alphabetical => SortMode::Installed,
@@ -1648,14 +1864,19 @@ where
                             },
 
                             InputMode::Editing => match key.code {
-                                KeyCode::Esc | KeyCode::Enter => app.input_mode = InputMode::Normal,
+                                KeyCode::Esc | KeyCode::Enter => {
+                                    app.input_mode = InputMode::Normal;
+                                    maybe_trigger_aur_search(app, &tx, true);
+                                }
                                 KeyCode::Backspace | KeyCode::Delete => {
                                     app.search_query.pop();
                                     app.update_search();
+                                    maybe_trigger_aur_search(app, &tx, false);
                                 }
                                 KeyCode::Char(c) => {
                                     app.search_query.push(c);
                                     app.update_search();
+                                    maybe_trigger_aur_search(app, &tx, false);
                                 }
                                 _ => {}
                             },

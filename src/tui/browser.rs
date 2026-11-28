@@ -272,21 +272,40 @@ fn render_overview_tab(
     cache: &BrowserCache,
     area: Rect,
 ) {
-    let mut details = vec![
-        Line::from(vec![
-            Span::styled(
-                pkg.name.clone(),
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!(" v{}", pkg.version),
-                Style::default().fg(Color::White),
-            ),
-        ]),
-        Line::from(""),
+    let mut header_spans = vec![
+        Span::styled(
+            pkg.name.clone(),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(" v{}", pkg.version),
+            Style::default().fg(Color::White),
+        ),
+        Span::styled(
+            format!(" [{}]", pkg.repo),
+            Style::default().fg(if pkg.is_external() {
+                COLOR_AUR
+            } else {
+                COLOR_MULTI
+            }),
+        ),
     ];
+    if pkg.is_upgradable {
+        header_spans.push(Span::styled(
+            " [upgradable]",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else if pkg.is_installed {
+        header_spans.push(Span::styled(
+            " [installed]",
+            Style::default().fg(Color::Green),
+        ));
+    }
+    let mut details = vec![Line::from(header_spans), Line::from("")];
 
     for line in cache.info.lines() {
         if let Some((key, val)) = line.split_once(':') {
@@ -477,7 +496,7 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
         app.get_selected_count(),
         app.updates_count
     );
-    let keys = " j/k/g/G:nav • x:del • ctrl-u/d:scroll • space:toggle • a:all/none • i:install • r:remove ";
+    let keys = " /:search • tab:filter • space:queue • i:install • r:remove • R:refresh • ?:help ";
     let layout = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(70), Constraint::Percentage(30)])

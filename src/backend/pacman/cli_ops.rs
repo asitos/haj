@@ -330,7 +330,7 @@ pub fn get_all_packages() -> Result<(Vec<PackageModel>, usize, usize), BackendEr
     let sl_out = pacman_output(&["-Sl"])?;
     let mut packages = Vec::new();
     let mut seen_names = HashSet::new();
-    let mut sync_count = 0usize;
+    let mut updates_count = 0usize;
 
     if sl_out.status.success() {
         for line in String::from_utf8_lossy(&sl_out.stdout).lines() {
@@ -340,12 +340,14 @@ pub fn get_all_packages() -> Result<(Vec<PackageModel>, usize, usize), BackendEr
             else {
                 continue;
             };
-            sync_count += 1;
             if !seen_names.insert(name.to_string()) {
                 continue;
             }
             let is_installed = local_versions.contains_key(name);
             let is_upgradable = line.contains("[installed: ");
+            if is_upgradable {
+                updates_count += 1;
+            }
             packages.push(PackageModel {
                 name: name.to_string(),
                 version: version.to_string(),
@@ -372,7 +374,7 @@ pub fn get_all_packages() -> Result<(Vec<PackageModel>, usize, usize), BackendEr
         }
     }
 
-    Ok((packages, local_count, sync_count))
+    Ok((packages, local_count, updates_count))
 }
 
 pub fn get_install_summaries(packages: &[&str]) -> Result<Vec<InstallSummary>, BackendError> {
