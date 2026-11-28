@@ -30,7 +30,7 @@ pub(crate) fn parse_package_filename(filename: &str) -> Option<(&str, &str)> {
 }
 
 /// Lists cached package archives for `package`, sorted newest-first.
-pub fn list_candidates(package: &str) -> Vec<(PathBuf, String)> {
+pub fn list_candidates_with_root(root: Option<&str>, package: &str) -> Vec<(PathBuf, String)> {
     let mut candidate_entries: Vec<(PathBuf, String)> = Vec::new();
 
     let scan_dir = |dir: &Path, entries_out: &mut Vec<(PathBuf, String)>| {
@@ -46,7 +46,8 @@ pub fn list_candidates(package: &str) -> Vec<(PathBuf, String)> {
         }
     };
 
-    scan_dir(Path::new("/var/cache/pacman/pkg"), &mut candidate_entries);
+    let pacman_cache = Path::new(root.unwrap_or("/")).join("var/cache/pacman/pkg");
+    scan_dir(&pacman_cache, &mut candidate_entries);
 
     let aur_cache = crate::config::resolve_aur_cache_dir().join(package);
     scan_dir(&aur_cache, &mut candidate_entries);
@@ -63,14 +64,22 @@ pub fn list_candidates(package: &str) -> Vec<(PathBuf, String)> {
 }
 
 /// Finds a cached archive matching an exact package version.
-pub fn find_cached_version(package: &str, version: &str) -> Option<PathBuf> {
-    list_candidates(package)
+pub fn find_cached_version_with_root(
+    root: Option<&str>,
+    package: &str,
+    version: &str,
+) -> Option<PathBuf> {
+    list_candidates_with_root(root, package)
         .into_iter()
         .find(|(_, ver)| ver == version)
         .map(|(path, _)| path)
 }
 
-pub fn select_downgrade_target(package: &str) -> Option<PathBuf> {
+pub fn select_downgrade_target_with_paths(
+    root: Option<&str>,
+    config: Option<&str>,
+    package: &str,
+) -> Option<PathBuf> {
     println!(
         "{} searching caches for '{}'...",
         "::".blue(),
@@ -78,26 +87,35 @@ pub fn select_downgrade_target(package: &str) -> Option<PathBuf> {
     );
 
     #[cfg(feature = "pacman")]
-    let current_version = if let Ok(alpm) = crate::core::alpm_init::init_alpm() {
-        alpm.localdb()
-            .pkg(package)
-            .map(|pkg| pkg.version().to_string())
-            .ok()
-    } else {
-        None
-    };
+    let current_version =
+        if let Ok(alpm) = crate::core::alpm_init::init_alpm_with_opts(root, config) {
+            alpm.localdb()
+                .pkg(package)
+                .map(|pkg| pkg.version().to_string())
+                .ok()
+        } else {
+            None
+        };
     #[cfg(not(feature = "pacman"))]
-    let current_version = std::process::Command::new("pacman")
-        .args(["-Q", package])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .split_whitespace()
-                .nth(1)
-                .map(|s| s.to_string())
-        });
+    let current_version = {
+        let mut cmd = std::process::Command::new("pacman");
+        if let Some(c) = config {
+            cmd.args(["--config", c]);
+        }
+        if let Some(r) = root {
+            cmd.args(["--root", r]);
+        }
+        cmd.args(["-Q", package])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .split_whitespace()
+                    .nth(1)
+                    .map(|s| s.to_string())
+            })
+    };
 
     if let Some(ref cur_ver) = current_version {
         println!(
@@ -108,7 +126,7 @@ pub fn select_downgrade_target(package: &str) -> Option<PathBuf> {
         );
     }
 
-    let candidate_entries = list_candidates(package);
+    let candidate_entries = list_candidates_with_root(root, package);
     if candidate_entries.is_empty() {
         println!("{} no cached versions found for '{package}'.", "✗".red());
         return None;

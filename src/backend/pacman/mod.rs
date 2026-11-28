@@ -58,11 +58,34 @@ where
     entries
 }
 
-pub struct PacmanBackend {}
+#[derive(Default)]
+pub struct PacmanBackend {
+    pub root: Option<String>,
+    pub config: Option<String>,
+}
 
 impl PacmanBackend {
     pub fn new() -> Result<Self, BackendError> {
-        Ok(Self {})
+        Ok(Self::default())
+    }
+
+    pub fn with_paths(root: Option<String>, config: Option<String>) -> Result<Self, BackendError> {
+        Ok(Self { root, config })
+    }
+
+    fn paths(&self) -> (Option<&str>, Option<&str>) {
+        (self.root.as_deref(), self.config.as_deref())
+    }
+
+    fn merge_opts(&self, opts: Option<&TxOptions>) -> TxOptions {
+        let mut merged = opts.cloned().unwrap_or_default();
+        if merged.root.is_none() {
+            merged.root = self.root.clone();
+        }
+        if merged.config.is_none() {
+            merged.config = self.config.clone();
+        }
+        merged
     }
 }
 
@@ -142,8 +165,9 @@ impl PackageManager for PacmanBackend {
         aur_only: bool,
     ) -> Result<Vec<PackageModel>, BackendError> {
         let query_lower = query.to_lowercase();
+        let (root, config) = self.paths();
         let (mut results, installed_pkgs) =
-            ops::search_native_and_installed(&query_lower, !aur_only || repo_only)?;
+            ops::search_native_and_installed(&query_lower, !aur_only || repo_only, root, config)?;
 
         if !repo_only {
             match crate::core::aur::search(query).await {
@@ -177,12 +201,13 @@ impl PackageManager for PacmanBackend {
     }
 
     async fn details(&self, package: &str) -> Result<Option<PackageDetails>, BackendError> {
-        if let Some(details) = ops::native_or_local_details(package)? {
+        let (root, config) = self.paths();
+        if let Some(details) = ops::native_or_local_details(package, root, config)? {
             return Ok(Some(details));
         }
 
-        let config = crate::config::load_config();
-        if !config.general.repo_only
+        let cfg = crate::config::load_config();
+        if !cfg.general.repo_only
             && let Ok(res) = crate::core::aur::info(&[package]).await
             && let Some(pkg) = res.results.into_iter().find(|p| p.name == package)
         {
@@ -217,25 +242,29 @@ impl PackageManager for PacmanBackend {
         deps: bool,
         foreign: bool,
     ) -> Result<Vec<PackageModel>, BackendError> {
-        ops::list_installed_filtered(explicit, deps, foreign)
+        let (root, config) = self.paths();
+        ops::list_installed_filtered(explicit, deps, foreign, root, config)
     }
 
     async fn get_all_packages(&self) -> Result<(Vec<PackageModel>, usize, usize), BackendError> {
-        ops::get_all_packages()
+        let (root, config) = self.paths();
+        ops::get_all_packages(root, config)
     }
 
     async fn get_install_summaries(
         &self,
         packages: &[&str],
     ) -> Result<Vec<InstallSummary>, BackendError> {
-        ops::get_install_summaries(packages)
+        let (root, config) = self.paths();
+        ops::get_install_summaries(packages, root, config)
     }
 
     async fn detect_conflicts(&self, packages: &[&str]) -> Result<Vec<ConflictInfo>, BackendError> {
         if packages.is_empty() {
             return Ok(Vec::new());
         }
-        let non_repo = ops::filter_non_repo(packages);
+        let (root, config) = self.paths();
+        let non_repo = ops::filter_non_repo(packages, root, config);
         let mut aur_conflicts = HashMap::new();
         if !non_repo.is_empty() && !crate::config::load_config().general.repo_only {
             let refs: Vec<&str> = non_repo.iter().map(String::as_str).collect();
@@ -247,7 +276,7 @@ impl PackageManager for PacmanBackend {
                 }
             }
         }
-        ops::detect_conflicts(packages, &aur_conflicts)
+        ops::detect_conflicts(packages, &aur_conflicts, root, config)
     }
 
     async fn resolve_external(
@@ -258,7 +287,8 @@ impl PackageManager for PacmanBackend {
             .await
             .map_err(|e| BackendError::NetworkError(e.to_string()))?;
 
-        let local_versions = ops::local_versions(packages);
+        let (root, config) = self.paths();
+        let local_versions = ops::local_versions(packages, root, config);
         let mut by_name: HashMap<String, crate::core::aur::AurPackage> = res
             .results
             .into_iter()
@@ -307,7 +337,8 @@ impl PackageManager for PacmanBackend {
     ) -> Result<CommandPlan, BackendError> {
         let mut args = vec!["-S".to_string(), "--noconfirm".to_string()];
         args.extend(packages.iter().map(|s| s.to_string()));
-        Ok(pacman_plan(args, Some(opts), true))
+        let merged = self.merge_opts(Some(opts));
+        Ok(pacman_plan(args, Some(&merged), true))
     }
 
     fn build_remove(&self, packages: &[&str]) -> Result<CommandPlan, BackendError> {
@@ -327,7 +358,8 @@ impl PackageManager for PacmanBackend {
     ) -> Result<CommandPlan, BackendError> {
         let mut args = vec!["-Rs".to_string(), "--noconfirm".to_string()];
         args.extend(packages.iter().map(|s| s.to_string()));
-        Ok(pacman_plan(args, Some(opts), false))
+        let merged = self.merge_opts(Some(opts));
+        Ok(pacman_plan(args, Some(&merged), false))
     }
 
     fn build_update(&self) -> Result<CommandPlan, BackendError> {
@@ -338,9 +370,10 @@ impl PackageManager for PacmanBackend {
     }
 
     fn build_update_with_opts(&self, opts: &TxOptions) -> Result<CommandPlan, BackendError> {
+        let merged = self.merge_opts(Some(opts));
         Ok(pacman_plan(
             vec!["-Sy".to_string(), "--noconfirm".to_string()],
-            Some(opts),
+            Some(&merged),
             false,
         ))
     }
@@ -358,7 +391,8 @@ impl PackageManager for PacmanBackend {
             args.push("--ignore".to_string());
             args.push(opts.ignore.join(","));
         }
-        Ok(pacman_plan(args, Some(opts), false))
+        let merged = self.merge_opts(Some(opts));
+        Ok(pacman_plan(args, Some(&merged), false))
     }
 
     fn build_install_local(&self, path: &Path) -> Result<CommandPlan, BackendError> {
@@ -384,12 +418,16 @@ impl PackageManager for PacmanBackend {
         if opts.allow_conflict_removal {
             args.push("--ask=4".to_string());
         }
-        Ok(pacman_plan(args, Some(opts), false))
+        let merged = self.merge_opts(Some(opts));
+        Ok(pacman_plan(args, Some(&merged), false))
     }
 
     fn build_downgrade(&self, package: &str, version: &str) -> Result<CommandPlan, BackendError> {
-        let Some(archive_path) = crate::core::downgrade::find_cached_version(package, version)
-        else {
+        let Some(archive_path) = crate::core::downgrade::find_cached_version_with_root(
+            self.root.as_deref(),
+            package,
+            version,
+        ) else {
             return Err(BackendError::NotFound(format!(
                 "cached archive for '{package}' version '{version}' not found"
             )));
@@ -413,15 +451,19 @@ impl PackageManager for PacmanBackend {
     }
 
     async fn pre_query_check(&self, root: Option<&str>, dry_run: bool) {
-        crate::core::pacman::check_sync_freshness(root, dry_run);
+        crate::core::pacman::check_sync_freshness(root.or(self.root.as_deref()), dry_run);
     }
 
     fn list_downgrade_candidates(&self, package: &str) -> Vec<(std::path::PathBuf, String)> {
-        crate::core::downgrade::list_candidates(package)
+        crate::core::downgrade::list_candidates_with_root(self.root.as_deref(), package)
     }
 
     fn select_downgrade_target(&self, package: &str) -> Option<std::path::PathBuf> {
-        crate::core::downgrade::select_downgrade_target(package)
+        crate::core::downgrade::select_downgrade_target_with_paths(
+            self.root.as_deref(),
+            self.config.as_deref(),
+            package,
+        )
     }
 
     fn build_config_merge(&self) -> Result<CommandPlan, BackendError> {
@@ -470,15 +512,18 @@ impl PackageManager for PacmanBackend {
     }
 
     async fn list_group_or_meta(&self, name: &str) -> Result<Vec<PackageModel>, BackendError> {
-        ops::list_group_or_meta(name)
+        let (root, config) = self.paths();
+        ops::list_group_or_meta(name, root, config)
     }
 
     async fn list_groups(&self) -> Result<Vec<(String, Vec<String>)>, BackendError> {
-        ops::list_groups()
+        let (root, config) = self.paths();
+        ops::list_groups(root, config)
     }
 
     async fn get_history(&self, limit: usize) -> Result<Vec<HistoryEntry>, BackendError> {
-        let Ok(file) = std::fs::File::open("/var/log/pacman.log") else {
+        let log_path = Path::new(self.root.as_deref().unwrap_or("/")).join("var/log/pacman.log");
+        let Ok(file) = std::fs::File::open(log_path) else {
             return Ok(Vec::new());
         };
         Ok(parse_pacman_history_lines(
@@ -488,7 +533,8 @@ impl PackageManager for PacmanBackend {
     }
 
     async fn get_log(&self, lines: usize) -> Result<Vec<LogEntry>, BackendError> {
-        let Ok(file) = std::fs::File::open("/var/log/pacman.log") else {
+        let log_path = Path::new(self.root.as_deref().unwrap_or("/")).join("var/log/pacman.log");
+        let Ok(file) = std::fs::File::open(log_path) else {
             return Ok(Vec::new());
         };
         let reader = BufReader::new(file);
@@ -515,11 +561,14 @@ impl PackageManager for PacmanBackend {
     }
 
     async fn get_stats(&self) -> Result<SystemStats, BackendError> {
-        ops::get_stats()
+        let (root, config) = self.paths();
+        ops::get_stats(root, config)
     }
 
     fn cache_size(&self) -> Option<String> {
-        let pkg_dir = std::path::Path::new("/var/cache/pacman/pkg");
+        let pkg_dir_buf =
+            Path::new(self.root.as_deref().unwrap_or("/")).join("var/cache/pacman/pkg");
+        let pkg_dir = pkg_dir_buf.as_path();
         let aur_dir = crate::config::resolve_aur_cache_dir();
         if !pkg_dir.exists() && !aur_dir.exists() {
             return None;
@@ -530,32 +579,40 @@ impl PackageManager for PacmanBackend {
     }
 
     fn last_sync_timestamp(&self) -> Option<i64> {
-        crate::backend::traits::newest_mtime_epoch(
-            std::path::Path::new("/var/lib/pacman/sync"),
-            Some("db"),
-            false,
-        )
+        let sync_dir = Path::new(self.root.as_deref().unwrap_or("/")).join("var/lib/pacman/sync");
+        crate::backend::traits::newest_mtime_epoch(&sync_dir, Some("db"), false)
     }
 
     async fn get_orphan_count(&self) -> Result<usize, BackendError> {
-        ops::get_orphan_count()
+        let (root, config) = self.paths();
+        ops::get_orphan_count(root, config)
     }
 
     async fn list_orphans(&self) -> Result<Vec<PackageModel>, BackendError> {
-        ops::list_orphans()
+        let (root, config) = self.paths();
+        ops::list_orphans(root, config)
     }
 
     async fn owns_file(&self, path: &str) -> Result<Option<PackageModel>, BackendError> {
-        ops::owns_file(path)
+        let (root, config) = self.paths();
+        ops::owns_file(path, root, config)
     }
 
     async fn list_files(&self, package: &str) -> Result<Vec<String>, BackendError> {
-        ops::list_files(package)
+        let (root, config) = self.paths();
+        ops::list_files(package, root, config)
     }
 
     async fn locate_file(&self, file: &str) -> Result<Vec<String>, BackendError> {
-        let output = tokio::process::Command::new("pacman")
-            .arg("-F")
+        let mut cmd = tokio::process::Command::new("pacman");
+        cmd.arg("-F");
+        if let Some(ref cfg) = self.config {
+            cmd.args(["--config", cfg]);
+        }
+        if let Some(ref root) = self.root {
+            cmd.args(["--root", root]);
+        }
+        let output = cmd
             .arg(file)
             .output()
             .await
@@ -594,9 +651,10 @@ impl PackageManager for PacmanBackend {
         keep: usize,
         opts: &TxOptions,
     ) -> Result<CommandPlan, BackendError> {
+        let merged = self.merge_opts(Some(opts));
         if has_paccache() {
             let mut args = vec!["-r".into(), "-k".into(), keep.to_string()];
-            if let Some(ref root) = opts.root {
+            if let Some(ref root) = merged.root {
                 let cache = std::path::Path::new(root).join("var/cache/pacman/pkg");
                 args.push("-c".into());
                 args.push(cache.to_string_lossy().to_string());
@@ -606,7 +664,7 @@ impl PackageManager for PacmanBackend {
             let flag = if keep == 0 { "-Scc" } else { "-Sc" };
             Ok(pacman_plan(
                 vec![flag.into(), "--noconfirm".into()],
-                Some(opts),
+                Some(&merged),
                 false,
             ))
         }
@@ -617,7 +675,8 @@ impl PackageManager for PacmanBackend {
     }
 
     fn build_clean_orphans_with_opts(&self, opts: &TxOptions) -> Result<CommandPlan, BackendError> {
-        let orphans = ops::list_orphans()?;
+        let merged = self.merge_opts(Some(opts));
+        let orphans = ops::list_orphans(merged.root.as_deref(), merged.config.as_deref())?;
         if orphans.is_empty() {
             return Err(BackendError::NotFound(
                 "no orphaned packages found".to_string(),
@@ -627,7 +686,7 @@ impl PackageManager for PacmanBackend {
         let mut args = vec!["-Rns".to_string(), "--noconfirm".to_string()];
         args.extend(orphans.into_iter().map(|p| p.name));
 
-        Ok(pacman_plan(args, Some(opts), false))
+        Ok(pacman_plan(args, Some(&merged), false))
     }
 
     fn build_fetch(&self, packages: &[&str]) -> Result<CommandPlan, BackendError> {
@@ -639,9 +698,10 @@ impl PackageManager for PacmanBackend {
         packages: &[&str],
         opts: &TxOptions,
     ) -> Result<CommandPlan, BackendError> {
+        let merged = self.merge_opts(Some(opts));
         let mut args = vec!["-Sw".to_string(), "--noconfirm".to_string()];
         args.extend(packages.iter().map(|s| s.to_string()));
-        Ok(pacman_plan(args, Some(opts), false))
+        Ok(pacman_plan(args, Some(&merged), false))
     }
 
     fn build_mark_explicit(&self, package: &str) -> Result<CommandPlan, BackendError> {
@@ -653,9 +713,10 @@ impl PackageManager for PacmanBackend {
         package: &str,
         opts: &TxOptions,
     ) -> Result<CommandPlan, BackendError> {
+        let merged = self.merge_opts(Some(opts));
         Ok(pacman_plan(
             vec!["-D".into(), "--asexplicit".into(), package.to_string()],
-            Some(opts),
+            Some(&merged),
             false,
         ))
     }
@@ -669,9 +730,10 @@ impl PackageManager for PacmanBackend {
         package: &str,
         opts: &TxOptions,
     ) -> Result<CommandPlan, BackendError> {
+        let merged = self.merge_opts(Some(opts));
         Ok(pacman_plan(
             vec!["-D".into(), "--asdeps".into(), package.to_string()],
-            Some(opts),
+            Some(&merged),
             false,
         ))
     }
@@ -689,22 +751,31 @@ impl PackageManager for PacmanBackend {
         package: &str,
         opts: &TxOptions,
     ) -> Result<(CommandPlan, &'static str), BackendError> {
-        if ops::is_explicitly_installed(package)? {
+        let merged = self.merge_opts(Some(opts));
+        if ops::is_explicitly_installed(package, merged.root.as_deref(), merged.config.as_deref())?
+        {
             Ok((
-                self.build_mark_dependency_with_opts(package, opts)?,
+                self.build_mark_dependency_with_opts(package, &merged)?,
                 "dependency",
             ))
         } else {
             Ok((
-                self.build_mark_explicit_with_opts(package, opts)?,
+                self.build_mark_explicit_with_opts(package, &merged)?,
                 "explicit",
             ))
         }
     }
 
     async fn check_native_updates(&self) -> Result<Vec<(String, String, String)>, BackendError> {
-        let output = tokio::process::Command::new("pacman")
-            .arg("-Qu")
+        let mut cmd = tokio::process::Command::new("pacman");
+        cmd.arg("-Qu");
+        if let Some(ref cfg) = self.config {
+            cmd.args(["--config", cfg]);
+        }
+        if let Some(ref root) = self.root {
+            cmd.args(["--root", root]);
+        }
+        let output = cmd
             .output()
             .await
             .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
@@ -729,7 +800,8 @@ impl PackageManager for PacmanBackend {
     }
 
     async fn check_external_updates(&self) -> Result<Vec<(String, String, String)>, BackendError> {
-        let foreign_pkgs = ops::foreign_versions()?;
+        let (root, config) = self.paths();
+        let foreign_pkgs = ops::foreign_versions(root, config)?;
 
         let mut updates = Vec::new();
         for chunk in foreign_pkgs.chunks(50) {

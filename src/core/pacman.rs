@@ -58,6 +58,9 @@ pub fn get_all_packages(
     for db in alpm.syncdbs() {
         for pkg in db.pkgs() {
             let name = pkg.name().to_string();
+            if !seen_packages.insert(name.clone()) {
+                continue;
+            }
             let local_pkg = local_db.pkg(name.as_str());
             let is_installed = local_pkg.is_ok();
             let mut is_upgradable = false;
@@ -72,7 +75,6 @@ pub fn get_all_packages(
                 }
             }
 
-            seen_packages.insert(name.clone());
             package_list.push(crate::core::package::PackageModel {
                 name,
                 version: pkg.version().to_string(),

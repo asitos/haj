@@ -5,8 +5,44 @@ use crate::core::package::PackageModel;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-fn init_alpm_backend() -> Result<alpm::Alpm, BackendError> {
-    crate::core::alpm_init::init_alpm().map_err(|e| BackendError::ExecutionError(1, e.to_string()))
+fn init_alpm_backend(root: Option<&str>, config: Option<&str>) -> Result<alpm::Alpm, BackendError> {
+    crate::core::alpm_init::init_alpm_with_opts(root, config)
+        .map_err(|e| BackendError::ExecutionError(1, e.to_string()))
+}
+
+fn find_sync_pkg<'a>(
+    alpm_handle: &'a alpm::Alpm,
+    target: &str,
+) -> Option<(&'a alpm::Db, &'a alpm::Package)> {
+    let (repo_filter, lookup) = match target.split_once('/') {
+        Some((repo, name)) => (Some(repo), name),
+        None => (None, target),
+    };
+    for db in alpm_handle.syncdbs() {
+        if let Some(repo) = repo_filter
+            && db.name() != repo
+        {
+            continue;
+        }
+        if let Ok(pkg) = db.pkg(lookup) {
+            return Some((db, pkg));
+        }
+    }
+    for db in alpm_handle.syncdbs() {
+        if let Some(repo) = repo_filter
+            && db.name() != repo
+        {
+            continue;
+        }
+        if let Some(pkg) = db
+            .pkgs()
+            .iter()
+            .find(|p| p.provides().iter().any(|prov| prov.name() == lookup))
+        {
+            return Some((db, pkg));
+        }
+    }
+    None
 }
 
 fn is_orphan(pkg: &alpm::Package) -> bool {
@@ -33,8 +69,11 @@ fn collect_orphans(alpm_handle: &alpm::Alpm) -> Vec<PackageModel> {
         .collect()
 }
 
-pub fn foreign_versions() -> Result<Vec<(String, String)>, BackendError> {
-    let alpm_handle = init_alpm_backend()?;
+pub fn foreign_versions(
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<(String, String)>, BackendError> {
+    let alpm_handle = init_alpm_backend(root, config)?;
     Ok(alpm_handle
         .localdb()
         .pkgs()
@@ -52,11 +91,13 @@ pub fn foreign_versions() -> Result<Vec<(String, String)>, BackendError> {
 pub fn search_native_and_installed(
     query_lower: &str,
     include_sync: bool,
+    root: Option<&str>,
+    config: Option<&str>,
 ) -> Result<(Vec<PackageModel>, HashSet<String>), BackendError> {
     let mut results = Vec::new();
     let mut installed_pkgs = HashSet::new();
 
-    let alpm_handle = init_alpm_backend()?;
+    let alpm_handle = init_alpm_backend(root, config)?;
     let local_db = alpm_handle.localdb();
 
     for pkg in local_db.pkgs() {
@@ -84,46 +125,50 @@ pub fn search_native_and_installed(
     Ok((results, installed_pkgs))
 }
 
-pub fn native_or_local_details(package: &str) -> Result<Option<PackageDetails>, BackendError> {
-    let alpm_handle = init_alpm_backend()?;
+pub fn native_or_local_details(
+    package: &str,
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Option<PackageDetails>, BackendError> {
+    let alpm_handle = init_alpm_backend(root, config)?;
     let local_db = alpm_handle.localdb();
 
-    for db in alpm_handle.syncdbs() {
-        if let Ok(pkg) = db.pkg(package) {
-            let local_pkg = local_db.pkg(package).ok();
-            let install_reason = local_pkg.as_ref().map(|lp| match lp.reason() {
-                alpm::PackageReason::Explicit => "explicitly installed".to_string(),
-                alpm::PackageReason::Depend => "installed as a dependency".to_string(),
-            });
-            let required_by = local_pkg
-                .as_ref()
-                .map(|lp| lp.required_by().iter().map(|s| s.to_string()).collect())
-                .unwrap_or_default();
+    if let Some((db, pkg)) = find_sync_pkg(&alpm_handle, package) {
+        let local_pkg = local_db.pkg(pkg.name()).ok();
+        let install_reason = local_pkg.as_ref().map(|lp| match lp.reason() {
+            alpm::PackageReason::Explicit => "explicitly installed".to_string(),
+            alpm::PackageReason::Depend => "installed as a dependency".to_string(),
+        });
+        let required_by = local_pkg
+            .as_ref()
+            .map(|lp| lp.required_by().iter().map(|s| s.to_string()).collect())
+            .unwrap_or_default();
 
-            return Ok(Some(PackageDetails {
-                package: PackageModel {
-                    name: pkg.name().to_string(),
-                    version: pkg.version().to_string(),
-                    repo: db.name().to_string(),
-                    desc: pkg.desc().map(|s| s.to_string()),
-                    is_installed: local_pkg.is_some(),
-                    is_upgradable: false,
-                    size_mb: pkg.isize() as f64 / 1_048_576.0,
-                },
-                install_reason,
-                depends: pkg.depends().iter().map(|d| d.name().to_string()).collect(),
-                required_by,
-                opt_depends: pkg
-                    .optdepends()
-                    .iter()
-                    .map(|d| d.name().to_string())
-                    .collect(),
-                votes: None,
-            }));
-        }
+        return Ok(Some(PackageDetails {
+            package: PackageModel {
+                name: pkg.name().to_string(),
+                version: pkg.version().to_string(),
+                repo: db.name().to_string(),
+                desc: pkg.desc().map(|s| s.to_string()),
+                is_installed: local_pkg.is_some(),
+                is_upgradable: false,
+                size_mb: pkg.isize() as f64 / 1_048_576.0,
+            },
+            install_reason,
+            depends: pkg.depends().iter().map(|d| d.name().to_string()).collect(),
+            required_by,
+            opt_depends: pkg
+                .optdepends()
+                .iter()
+                .map(|d| d.name().to_string())
+                .collect(),
+            votes: None,
+        }));
     }
 
-    if let Ok(pkg) = local_db.pkg(package) {
+    if !package.contains('/')
+        && let Ok(pkg) = local_db.pkg(package)
+    {
         let reason = match pkg.reason() {
             alpm::PackageReason::Explicit => "explicitly installed".to_string(),
             alpm::PackageReason::Depend => "installed as a dependency".to_string(),
@@ -157,8 +202,10 @@ pub fn list_installed_filtered(
     explicit: bool,
     deps: bool,
     foreign: bool,
+    root: Option<&str>,
+    config: Option<&str>,
 ) -> Result<Vec<PackageModel>, BackendError> {
-    let alpm_handle = init_alpm_backend()?;
+    let alpm_handle = init_alpm_backend(root, config)?;
     let local_db = alpm_handle.localdb();
     let mut results = Vec::new();
 
@@ -193,35 +240,45 @@ pub fn list_installed_filtered(
     Ok(results)
 }
 
-pub fn get_all_packages() -> Result<(Vec<PackageModel>, usize, usize), BackendError> {
-    let alpm_handle = init_alpm_backend()?;
+pub fn get_all_packages(
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<(Vec<PackageModel>, usize, usize), BackendError> {
+    let alpm_handle = init_alpm_backend(root, config)?;
     Ok(crate::core::pacman::get_all_packages(&alpm_handle))
 }
 
-pub fn get_install_summaries(packages: &[&str]) -> Result<Vec<InstallSummary>, BackendError> {
-    let alpm_handle = init_alpm_backend()?;
-    let pkgs = packages.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let summaries = crate::core::get_install_summaries(&alpm_handle, &pkgs)
-        .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
-    Ok(summaries
-        .into_iter()
-        .map(|s| InstallSummary {
+pub fn get_install_summaries(
+    packages: &[&str],
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<InstallSummary>, BackendError> {
+    let alpm_handle = init_alpm_backend(root, config)?;
+    let mut summaries = Vec::with_capacity(packages.len());
+    for &target in packages {
+        let Some((_, pkg)) = find_sync_pkg(&alpm_handle, target) else {
+            return Err(BackendError::NotFound(format!(
+                "package '{target}' not found in any repository"
+            )));
+        };
+        summaries.push(InstallSummary {
             action: TransactionAction::Install,
-            name: s.name,
-            version: s.version,
-            download_size_mb: s.download_size_mb,
-            install_size_mb: s.install_size_mb,
-        })
-        .collect())
+            name: pkg.name().to_string(),
+            version: pkg.version().to_string(),
+            download_size_mb: pkg.download_size() as f64 / 1_048_576.0,
+            install_size_mb: pkg.isize() as f64 / 1_048_576.0,
+        });
+    }
+    Ok(summaries)
 }
 
-pub fn filter_non_repo(packages: &[&str]) -> Vec<String> {
-    let Ok(alpm_handle) = init_alpm_backend() else {
+pub fn filter_non_repo(packages: &[&str], root: Option<&str>, config: Option<&str>) -> Vec<String> {
+    let Ok(alpm_handle) = init_alpm_backend(root, config) else {
         return Vec::new();
     };
     packages
         .iter()
-        .filter(|&&pkg| !alpm_handle.syncdbs().iter().any(|db| db.pkg(pkg).is_ok()))
+        .filter(|&&pkg| find_sync_pkg(&alpm_handle, pkg).is_none())
         .map(|s| (*s).to_string())
         .collect()
 }
@@ -229,8 +286,10 @@ pub fn filter_non_repo(packages: &[&str]) -> Vec<String> {
 pub fn detect_conflicts(
     packages: &[&str],
     aur_conflicts_map: &HashMap<String, Vec<String>>,
+    root: Option<&str>,
+    config: Option<&str>,
 ) -> Result<Vec<ConflictInfo>, BackendError> {
-    let alpm_handle = init_alpm_backend()?;
+    let alpm_handle = init_alpm_backend(root, config)?;
     let pkgs = packages.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let conflicts =
         crate::core::conflicts::detect_conflicts(&alpm_handle, &pkgs, aur_conflicts_map);
@@ -244,8 +303,12 @@ pub fn detect_conflicts(
         .collect())
 }
 
-pub fn local_versions(packages: &[&str]) -> HashMap<String, String> {
-    let Ok(alpm_handle) = init_alpm_backend() else {
+pub fn local_versions(
+    packages: &[&str],
+    root: Option<&str>,
+    config: Option<&str>,
+) -> HashMap<String, String> {
+    let Ok(alpm_handle) = init_alpm_backend(root, config) else {
         return HashMap::new();
     };
     let local_db = alpm_handle.localdb();
@@ -260,8 +323,12 @@ pub fn local_versions(packages: &[&str]) -> HashMap<String, String> {
         .collect()
 }
 
-pub fn list_group_or_meta(name: &str) -> Result<Vec<PackageModel>, BackendError> {
-    let alpm_handle = init_alpm_backend()?;
+pub fn list_group_or_meta(
+    name: &str,
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<PackageModel>, BackendError> {
+    let alpm_handle = init_alpm_backend(root, config)?;
     let local_db = alpm_handle.localdb();
     let mut seen = HashSet::new();
     let mut group_pkgs = Vec::new();
@@ -316,8 +383,11 @@ pub fn list_group_or_meta(name: &str) -> Result<Vec<PackageModel>, BackendError>
     Ok(group_pkgs)
 }
 
-pub fn list_groups() -> Result<Vec<(String, Vec<String>)>, BackendError> {
-    let alpm_handle = init_alpm_backend()?;
+pub fn list_groups(
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<(String, Vec<String>)>, BackendError> {
+    let alpm_handle = init_alpm_backend(root, config)?;
     let mut map: std::collections::BTreeMap<String, Vec<String>> =
         std::collections::BTreeMap::new();
     for db in alpm_handle.syncdbs() {
@@ -339,8 +409,8 @@ pub fn list_groups() -> Result<Vec<(String, Vec<String>)>, BackendError> {
         .collect())
 }
 
-pub fn get_stats() -> Result<SystemStats, BackendError> {
-    let alpm_handle = init_alpm_backend()?;
+pub fn get_stats(root: Option<&str>, config: Option<&str>) -> Result<SystemStats, BackendError> {
+    let alpm_handle = init_alpm_backend(root, config)?;
     let mut explicit = 0usize;
     let mut dependencies = 0usize;
     for pkg in alpm_handle.localdb().pkgs() {
@@ -356,8 +426,8 @@ pub fn get_stats() -> Result<SystemStats, BackendError> {
     })
 }
 
-pub fn get_orphan_count() -> Result<usize, BackendError> {
-    let alpm_handle = init_alpm_backend()?;
+pub fn get_orphan_count(root: Option<&str>, config: Option<&str>) -> Result<usize, BackendError> {
+    let alpm_handle = init_alpm_backend(root, config)?;
     Ok(alpm_handle
         .localdb()
         .pkgs()
@@ -366,13 +436,20 @@ pub fn get_orphan_count() -> Result<usize, BackendError> {
         .count())
 }
 
-pub fn list_orphans() -> Result<Vec<PackageModel>, BackendError> {
-    let alpm_handle = init_alpm_backend()?;
+pub fn list_orphans(
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<PackageModel>, BackendError> {
+    let alpm_handle = init_alpm_backend(root, config)?;
     Ok(collect_orphans(&alpm_handle))
 }
 
-pub fn owns_file(path: &str) -> Result<Option<PackageModel>, BackendError> {
-    let alpm_handle = init_alpm_backend()?;
+pub fn owns_file(
+    path: &str,
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Option<PackageModel>, BackendError> {
+    let alpm_handle = init_alpm_backend(root, config)?;
     let target = Path::new(path)
         .canonicalize()
         .unwrap_or_else(|_| Path::new(path).to_path_buf());
@@ -398,8 +475,12 @@ pub fn owns_file(path: &str) -> Result<Option<PackageModel>, BackendError> {
     Ok(None)
 }
 
-pub fn list_files(package: &str) -> Result<Vec<String>, BackendError> {
-    let alpm_handle = init_alpm_backend()?;
+pub fn list_files(
+    package: &str,
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<String>, BackendError> {
+    let alpm_handle = init_alpm_backend(root, config)?;
     let pkg = alpm_handle
         .localdb()
         .pkg(package)
@@ -413,8 +494,12 @@ pub fn list_files(package: &str) -> Result<Vec<String>, BackendError> {
         .collect())
 }
 
-pub fn is_explicitly_installed(package: &str) -> Result<bool, BackendError> {
-    let alpm_handle = init_alpm_backend()?;
+pub fn is_explicitly_installed(
+    package: &str,
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<bool, BackendError> {
+    let alpm_handle = init_alpm_backend(root, config)?;
     let pkg = alpm_handle
         .localdb()
         .pkg(package)

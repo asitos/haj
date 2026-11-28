@@ -138,6 +138,19 @@ fn print_search_entry(
     }
 }
 
+fn filter_ignored_updates(
+    updates: Vec<(String, String, String)>,
+    ignore: &[String],
+) -> Vec<(String, String, String)> {
+    if ignore.is_empty() {
+        return updates;
+    }
+    updates
+        .into_iter()
+        .filter(|(name, _, _)| !ignore.iter().any(|ig| ig == name))
+        .collect()
+}
+
 fn tx_options_from_cli(cli: &Cli, noconfirm: bool) -> crate::backend::TxOptions {
     crate::backend::TxOptions {
         noconfirm,
@@ -250,13 +263,14 @@ async fn main() -> anyhow::Result<()> {
         std::process::exit(0);
     });
 
-    let backend = match crate::backend::detect_backend() {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("{} {}", "error:".red().bold(), e);
-            std::process::exit(1);
-        }
-    };
+    let backend =
+        match crate::backend::detect_backend_with_opts(cli.root.clone(), cli.config.clone()) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("{} {}", "error:".red().bold(), e);
+                std::process::exit(1);
+            }
+        };
 
     if matches!(active_command, Commands::Tui) {
         tui::run(backend.as_ref()).await?;
@@ -425,16 +439,22 @@ async fn main() -> anyhow::Result<()> {
             let native_updates = if cli.aur {
                 Vec::new()
             } else {
-                backend_ref.check_native_updates().await.unwrap_or_default()
+                filter_ignored_updates(
+                    backend_ref.check_native_updates().await.unwrap_or_default(),
+                    &cli.ignore,
+                )
             };
 
             let aur_updates = if cli.repo || !backend_ref.capabilities().supports_external {
                 Vec::new()
             } else {
-                backend_ref
-                    .check_external_updates()
-                    .await
-                    .unwrap_or_default()
+                filter_ignored_updates(
+                    backend_ref
+                        .check_external_updates()
+                        .await
+                        .unwrap_or_default(),
+                    &cli.ignore,
+                )
             };
 
             if native_updates.is_empty() && aur_updates.is_empty() {
@@ -564,7 +584,10 @@ async fn main() -> anyhow::Result<()> {
                     }
                 }
             }
-            Err(e) => eprintln!("{} {}", "✗".red(), e),
+            Err(e) => {
+                eprintln!("{} {}", "✗".red(), e);
+                std::process::exit(1);
+            }
         },
 
         Commands::Downgrade { package, version } => {
@@ -722,7 +745,10 @@ async fn main() -> anyhow::Result<()> {
                         }
                     }
                 }
-                Err(e) => eprintln!("{} {}", "✗".red(), e),
+                Err(e) => {
+                    eprintln!("{} {}", "✗".red(), e);
+                    std::process::exit(1);
+                }
             }
         }
 
@@ -799,9 +825,13 @@ async fn main() -> anyhow::Result<()> {
                 println!();
             }
             Ok(None) => {
-                println!("{} package '{}' not found.", "✗".red(), package.bold());
+                eprintln!("{} package '{}' not found.", "✗".red(), package.bold());
+                std::process::exit(1);
             }
-            Err(e) => eprintln!("{} {}", "✗".red(), e),
+            Err(e) => {
+                eprintln!("{} {}", "✗".red(), e);
+                std::process::exit(1);
+            }
         },
 
         Commands::Orphan => run_orphan_sweep(backend_ref, &cli).await,
@@ -816,9 +846,13 @@ async fn main() -> anyhow::Result<()> {
                 );
             }
             Ok(None) => {
-                println!("{} no package owns '{}'.", "✗".red(), file_path);
+                eprintln!("{} no package owns '{}'.", "✗".red(), file_path);
+                std::process::exit(1);
             }
-            Err(e) => eprintln!("{} {}", "✗".red(), e),
+            Err(e) => {
+                eprintln!("{} {}", "✗".red(), e);
+                std::process::exit(1);
+            }
         },
 
         Commands::Files { package } => match backend_ref.list_files(&package).await {
@@ -829,7 +863,10 @@ async fn main() -> anyhow::Result<()> {
                     }
                 }
             }
-            Err(e) => println!("{} {}", "✗".red(), e),
+            Err(e) => {
+                eprintln!("{} {}", "✗".red(), e);
+                std::process::exit(1);
+            }
         },
 
         Commands::Load { archive_path } => {
@@ -961,7 +998,10 @@ async fn main() -> anyhow::Result<()> {
                                 }
                             }
                         }
-                        Err(e) => eprintln!("{} {}", "✗".red(), e),
+                        Err(e) => {
+                            eprintln!("{} {}", "✗".red(), e);
+                            std::process::exit(1);
+                        }
                     }
                     return Ok(());
                 }
@@ -969,15 +1009,21 @@ async fn main() -> anyhow::Result<()> {
                     let native = if cli.aur {
                         Vec::new()
                     } else {
-                        backend_ref.check_native_updates().await.unwrap_or_default()
+                        filter_ignored_updates(
+                            backend_ref.check_native_updates().await.unwrap_or_default(),
+                            &cli.ignore,
+                        )
                     };
                     let aur = if cli.repo || !backend_ref.capabilities().supports_external {
                         Vec::new()
                     } else {
-                        backend_ref
-                            .check_external_updates()
-                            .await
-                            .unwrap_or_default()
+                        filter_ignored_updates(
+                            backend_ref
+                                .check_external_updates()
+                                .await
+                                .unwrap_or_default(),
+                            &cli.ignore,
+                        )
                     };
                     if native.is_empty() && aur.is_empty() {
                         println!("{} system is fully up to date!", "✓".green());
@@ -994,12 +1040,12 @@ async fn main() -> anyhow::Result<()> {
                 Some(f)
                     if !matches!(f, "explicit" | "deps" | "dep" | "auto" | "aur" | "foreign") =>
                 {
-                    println!(
+                    eprintln!(
                         "{} unknown filter '{}'; expected explicit, deps, aur, orphans, or updates.",
                         "✗".red(),
                         f
                     );
-                    return Ok(());
+                    std::process::exit(1);
                 }
                 _ => {}
             }
@@ -1031,7 +1077,10 @@ async fn main() -> anyhow::Result<()> {
                         pkgs.len().to_string().bold()
                     ));
                 }
-                Err(e) => eprintln!("{} {}", "✗".red(), e),
+                Err(e) => {
+                    eprintln!("{} {}", "✗".red(), e);
+                    std::process::exit(1);
+                }
             }
         }
 
@@ -1043,12 +1092,16 @@ async fn main() -> anyhow::Result<()> {
                 println!("{}: {}", "total".bold(), stats.total);
                 println!("{}: {}", "orphans".yellow(), orphans);
             }
-            Err(e) => eprintln!("{} {}", "✗".red(), e),
+            Err(e) => {
+                eprintln!("{} {}", "✗".red(), e);
+                std::process::exit(1);
+            }
         },
 
         Commands::Group { name } => match backend_ref.list_group_or_meta(&name).await {
             Ok(pkgs) if pkgs.is_empty() => {
-                println!("{} group '{}' not found.", "✗".red(), name.bold());
+                eprintln!("{} group '{}' not found.", "✗".red(), name.bold());
+                std::process::exit(1);
             }
             Ok(pkgs) => {
                 println!(
@@ -1121,7 +1174,10 @@ async fn main() -> anyhow::Result<()> {
                     }
                 }
             }
-            Err(e) => eprintln!("{} {}", "✗".red(), e),
+            Err(e) => {
+                eprintln!("{} {}", "✗".red(), e);
+                std::process::exit(1);
+            }
         },
 
         Commands::Diff => {
@@ -1262,5 +1318,18 @@ mod tests {
         assert!(!super::should_page_output(20, 24, true, true));
         assert!(super::should_page_output(30, 24, true, true));
         assert!(!super::should_page_output(30, 40, true, true));
+    }
+
+    #[test]
+    fn test_filter_ignored_updates() {
+        let updates = vec![
+            ("linux".into(), "6.0-1".into(), "6.1-1".into()),
+            ("yay-bin".into(), "12.0-1".into(), "12.1-1".into()),
+            ("ripgrep".into(), "14.0-1".into(), "14.1-1".into()),
+        ];
+        let ignore = vec!["linux".to_string(), "yay-bin".to_string()];
+        let filtered = super::filter_ignored_updates(updates, &ignore);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].0, "ripgrep");
     }
 }

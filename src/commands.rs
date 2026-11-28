@@ -4,11 +4,18 @@ use crate::core::ui::{InstallChoice, handle_conflicts_ui, prompt_install};
 use crate::ui;
 use crossterm::style::Stylize;
 fn is_local_archive(arg: &str) -> bool {
-    arg.ends_with(".pkg.tar.zst")
-        || arg.ends_with(".pkg.tar.xz")
-        || arg.ends_with(".pkg.tar.gz")
-        || arg.ends_with(".deb")
-        || std::path::Path::new(arg).is_file()
+    const ARCHIVE_EXTS: &[&str] = &[
+        ".pkg.tar.zst",
+        ".pkg.tar.xz",
+        ".pkg.tar.gz",
+        ".pkg.tar.bz2",
+        ".pkg.tar.lz4",
+        ".pkg.tar.lzo",
+        ".pkg.tar",
+        ".deb",
+        ".rpm",
+    ];
+    ARCHIVE_EXTS.iter().any(|ext| arg.ends_with(ext))
 }
 
 pub async fn process_installation(
@@ -29,11 +36,11 @@ pub async fn process_installation(
             if backend.capabilities().supports_external {
                 aur_pkgs.push(pkg.clone());
             } else {
-                println!(
-                    "{} external repositories not supported by this backend",
+                eprintln!(
+                    "{} error: external repositories not supported by this backend",
                     "✗".red()
                 );
-                return;
+                std::process::exit(1);
             }
             continue;
         }
@@ -51,8 +58,12 @@ pub async fn process_installation(
                 aur_pkgs.push(pkg.clone());
             }
             _ => {
-                println!("{} package '{}' not found", "✗".red(), pkg.clone().bold());
-                return;
+                eprintln!(
+                    "{} error: package '{}' not found",
+                    "✗".red(),
+                    pkg.clone().bold()
+                );
+                std::process::exit(1);
             }
         }
     }
@@ -104,8 +115,8 @@ pub async fn process_installation(
                 native_summaries = summaries;
             }
             Err(e) => {
-                println!("{} {}", "✗".red(), e);
-                native_pkgs.clear();
+                eprintln!("{} error: {}", "✗".red(), e);
+                std::process::exit(1);
             }
         }
     }
@@ -116,8 +127,8 @@ pub async fn process_installation(
         match backend.resolve_external(&aur_pkgs_str).await {
             Ok(resolution) => resolved_aur_pkgs = resolution.packages,
             Err(e) => {
-                println!("{} failed to resolve aur packages: {}", "✗".red(), e);
-                return;
+                eprintln!("{} error: failed to resolve aur packages: {}", "✗".red(), e);
+                std::process::exit(1);
             }
         }
     }
@@ -436,4 +447,19 @@ pub async fn view_pkgbuilds(pkgs: &[String]) -> bool {
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
     all_ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_local_archive;
+
+    #[test]
+    fn test_is_local_archive_extension_only() {
+        assert!(is_local_archive("./pkg-1.0-1-x86_64.pkg.tar.zst"));
+        assert!(is_local_archive("/tmp/old.pkg.tar.xz"));
+        assert!(is_local_archive("foo.deb"));
+        assert!(is_local_archive("bar.rpm"));
+        assert!(!is_local_archive("./Cargo.toml"));
+        assert!(!is_local_archive("bash"));
+    }
 }

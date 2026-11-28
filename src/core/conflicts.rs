@@ -55,15 +55,24 @@ pub fn detect_conflicts(
     let mut conflicts = Vec::new();
     let local_db = alpm_handle.localdb();
 
-    for target in native_pkgs {
+    for raw_target in native_pkgs {
+        let (repo_filter, lookup) = match raw_target.split_once('/') {
+            Some((repo, name)) => (Some(repo), name),
+            None => (None, raw_target.as_str()),
+        };
         for db in alpm_handle.syncdbs() {
-            if let Ok(pkg) = db.pkg(target.as_str()) {
+            if let Some(repo) = repo_filter
+                && db.name() != repo
+            {
+                continue;
+            }
+            if let Ok(pkg) = db.pkg(lookup) {
                 for conflict in pkg.conflicts() {
                     let constraint = format_dep_constraint(conflict);
                     for installed_name in find_matching_installed(local_db, conflict.name()) {
-                        if &installed_name != target {
+                        if installed_name != lookup {
                             conflicts.push(ConflictInfo {
-                                incoming_pkg: target.clone(),
+                                incoming_pkg: lookup.to_string(),
                                 installed_pkg: installed_name,
                                 constraint: constraint.clone(),
                             });

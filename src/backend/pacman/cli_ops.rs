@@ -8,16 +8,29 @@ use std::process::{Command, Output};
 
 type Stanza = HashMap<String, Vec<String>>;
 
-fn pacman_output(args: &[&str]) -> Result<Output, BackendError> {
-    Command::new("pacman")
-        .env("LC_ALL", "C")
-        .args(args)
-        .output()
+fn pacman_output(
+    args: &[&str],
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Output, BackendError> {
+    let mut cmd = Command::new("pacman");
+    cmd.env("LC_ALL", "C").args(args);
+    if let Some(c) = config {
+        cmd.args(["--config", c]);
+    }
+    if let Some(r) = root {
+        cmd.args(["--root", r]);
+    }
+    cmd.output()
         .map_err(|e| BackendError::ExecutionError(1, e.to_string()))
 }
 
-fn pacman_lines(args: &[&str]) -> Result<Vec<String>, BackendError> {
-    let out = pacman_output(args)?;
+fn pacman_lines(
+    args: &[&str],
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<String>, BackendError> {
+    let out = pacman_output(args, root, config)?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout)
             .lines()
@@ -33,6 +46,18 @@ fn pacman_lines(args: &[&str]) -> Result<Vec<String>, BackendError> {
         out.status.code().unwrap_or(1),
         stderr,
     ))
+}
+
+fn resolve_sync_target(target: &str, root: Option<&str>, config: Option<&str>) -> Option<String> {
+    let out = pacman_output(&["-Sddp", "--print-format", "%r/%n", target], root, config).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .find(|line| line.contains('/'))
+        .map(str::to_string)
 }
 
 fn escape_regex(s: &str) -> String {
@@ -167,8 +192,12 @@ fn model_from_stanza(stanza: &Stanza, repo: String, is_installed: bool) -> Packa
     }
 }
 
-fn fetch_first_stanzas(args: &[&str]) -> HashMap<String, Stanza> {
-    let Ok(out) = pacman_output(args) else {
+fn fetch_first_stanzas(
+    args: &[&str],
+    root: Option<&str>,
+    config: Option<&str>,
+) -> HashMap<String, Stanza> {
+    let Ok(out) = pacman_output(args, root, config) else {
         return HashMap::new();
     };
     let mut by_name = HashMap::new();
@@ -183,13 +212,16 @@ fn fetch_first_stanzas(args: &[&str]) -> HashMap<String, Stanza> {
 pub fn search_native_and_installed(
     query_lower: &str,
     include_sync: bool,
+    root: Option<&str>,
+    config: Option<&str>,
 ) -> Result<(Vec<PackageModel>, HashSet<String>), BackendError> {
-    let installed_pkgs: HashSet<String> = pacman_lines(&["-Qq"])?.into_iter().collect();
+    let installed_pkgs: HashSet<String> =
+        pacman_lines(&["-Qq"], root, config)?.into_iter().collect();
     let mut results = Vec::new();
 
     if include_sync {
         let pattern = escape_regex(query_lower);
-        let out = pacman_output(&["-Ss", &pattern])?;
+        let out = pacman_output(&["-Ss", &pattern], root, config)?;
         if out.status.success() {
             let stdout = String::from_utf8_lossy(&out.stdout);
             let mut lines = stdout.lines().peekable();
@@ -230,22 +262,47 @@ pub fn search_native_and_installed(
     Ok((results, installed_pkgs))
 }
 
-pub fn native_or_local_details(package: &str) -> Result<Option<PackageDetails>, BackendError> {
-    let sync_out = pacman_output(&["-Si", package])?;
-    let local_out = pacman_output(&["-Qi", package])?;
-    let local_stanza = if local_out.status.success() {
-        parse_stanzas(&String::from_utf8_lossy(&local_out.stdout))
+pub fn native_or_local_details(
+    package: &str,
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Option<PackageDetails>, BackendError> {
+    let mut sync_out = pacman_output(&["-Si", package], root, config)?;
+    if !sync_out.status.success()
+        && let Some(resolved) = resolve_sync_target(package, root, config)
+    {
+        sync_out = pacman_output(&["-Si", &resolved], root, config)?;
+    }
+    let sync_stanza = if sync_out.status.success() {
+        parse_stanzas(&String::from_utf8_lossy(&sync_out.stdout))
             .into_iter()
             .next()
     } else {
         None
     };
 
-    if sync_out.status.success()
-        && let Some(sync_stanza) = parse_stanzas(&String::from_utf8_lossy(&sync_out.stdout))
+    let local_lookup = sync_stanza
+        .as_ref()
+        .and_then(|s| field_str(s, "Name"))
+        .unwrap_or_else(|| {
+            package
+                .split('/')
+                .next_back()
+                .unwrap_or(package)
+                .to_string()
+        });
+    let local_out = if package.contains('/') && sync_stanza.is_none() {
+        None
+    } else {
+        Some(pacman_output(&["-Qi", &local_lookup], root, config)?)
+    };
+    let local_stanza = local_out.filter(|o| o.status.success()).and_then(|o| {
+        parse_stanzas(&String::from_utf8_lossy(&o.stdout))
             .into_iter()
             .next()
-    {
+    });
+
+    if let Some(sync_stanza) = sync_stanza {
         let repo = field_str(&sync_stanza, "Repository").unwrap_or_else(|| "sync".to_string());
         let install_reason = local_stanza.as_ref().and_then(parse_install_reason);
         let required_by = local_stanza
@@ -282,9 +339,11 @@ pub fn list_installed_filtered(
     explicit: bool,
     deps: bool,
     foreign: bool,
+    root: Option<&str>,
+    config: Option<&str>,
 ) -> Result<Vec<PackageModel>, BackendError> {
-    let foreign_set: HashSet<String> = pacman_lines(&["-Qmq"])?.into_iter().collect();
-    let out = pacman_output(&["-Qi"])?;
+    let foreign_set: HashSet<String> = pacman_lines(&["-Qmq"], root, config)?.into_iter().collect();
+    let out = pacman_output(&["-Qi"], root, config)?;
     if !out.status.success() {
         return Ok(Vec::new());
     }
@@ -314,8 +373,11 @@ pub fn list_installed_filtered(
     Ok(results)
 }
 
-pub fn get_all_packages() -> Result<(Vec<PackageModel>, usize, usize), BackendError> {
-    let local_out = pacman_output(&["-Q"])?;
+pub fn get_all_packages(
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<(Vec<PackageModel>, usize, usize), BackendError> {
+    let local_out = pacman_output(&["-Q"], root, config)?;
     let mut local_versions = HashMap::new();
     if local_out.status.success() {
         for line in String::from_utf8_lossy(&local_out.stdout).lines() {
@@ -327,7 +389,7 @@ pub fn get_all_packages() -> Result<(Vec<PackageModel>, usize, usize), BackendEr
     }
     let local_count = local_versions.len();
 
-    let sl_out = pacman_output(&["-Sl"])?;
+    let sl_out = pacman_output(&["-Sl"], root, config)?;
     let mut packages = Vec::new();
     let mut seen_names = HashSet::new();
     let mut updates_count = 0usize;
@@ -377,33 +439,54 @@ pub fn get_all_packages() -> Result<(Vec<PackageModel>, usize, usize), BackendEr
     Ok((packages, local_count, updates_count))
 }
 
-pub fn get_install_summaries(packages: &[&str]) -> Result<Vec<InstallSummary>, BackendError> {
+pub fn get_install_summaries(
+    packages: &[&str],
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<InstallSummary>, BackendError> {
     if packages.is_empty() {
         return Ok(Vec::new());
     }
 
     let mut args = vec!["-Si"];
     args.extend_from_slice(packages);
-    let out = pacman_output(&args)?;
-    let mut by_name = HashMap::new();
-    for stanza in parse_stanzas(&String::from_utf8_lossy(&out.stdout)) {
-        if let Some(name) = field_str(&stanza, "Name") {
-            by_name.entry(name).or_insert(stanza);
+    let mut by_name = fetch_first_stanzas(&args, root, config);
+
+    let mut resolved_targets = Vec::with_capacity(packages.len());
+    for &target in packages {
+        let lookup = target.split('/').next_back().unwrap_or(target).to_string();
+        if by_name.contains_key(&lookup) {
+            resolved_targets.push(lookup);
+            continue;
+        }
+        if let Some(resolved) = resolve_sync_target(target, root, config) {
+            let resolved_map = fetch_first_stanzas(&["-Si", &resolved], root, config);
+            let resolved_name = resolved
+                .split('/')
+                .next_back()
+                .unwrap_or(&resolved)
+                .to_string();
+            for (k, v) in resolved_map {
+                by_name.entry(k).or_insert(v);
+            }
+            resolved_targets.push(resolved_name);
+        } else {
+            return Err(BackendError::NotFound(format!(
+                "package '{target}' not found in any repository"
+            )));
         }
     }
 
-    let mut summaries = Vec::new();
-    for &target in packages {
-        let lookup = target.split('/').next_back().unwrap_or(target);
-        let Some(stanza) = by_name.get(lookup) else {
-            return Err(BackendError::ExecutionError(
-                1,
-                format!("package '{target}' not found in any repository."),
-            ));
+    let mut summaries = Vec::with_capacity(resolved_targets.len());
+    for lookup in resolved_targets {
+        let Some(stanza) = by_name.get(&lookup) else {
+            return Err(BackendError::NotFound(format!(
+                "package '{lookup}' not found in any repository"
+            )));
         };
         summaries.push(InstallSummary {
             action: TransactionAction::Install,
-            name: field_str(stanza, "Name").unwrap_or_else(|| lookup.to_string()),
+            name: field_str(stanza, "Name").unwrap_or(lookup),
             version: field_str(stanza, "Version").unwrap_or_default(),
             download_size_mb: parse_size_mb(field_str(stanza, "Download Size")),
             install_size_mb: parse_size_mb(field_str(stanza, "Installed Size")),
@@ -413,18 +496,18 @@ pub fn get_install_summaries(packages: &[&str]) -> Result<Vec<InstallSummary>, B
     Ok(summaries)
 }
 
-pub fn filter_non_repo(packages: &[&str]) -> Vec<String> {
+pub fn filter_non_repo(packages: &[&str], root: Option<&str>, config: Option<&str>) -> Vec<String> {
     if packages.is_empty() {
         return Vec::new();
     }
     let mut args = vec!["-Si"];
     args.extend_from_slice(packages);
-    let stanzas = fetch_first_stanzas(&args);
+    let stanzas = fetch_first_stanzas(&args, root, config);
     packages
         .iter()
         .filter(|&&p| {
             let lookup = p.split('/').next_back().unwrap_or(p);
-            !stanzas.contains_key(lookup)
+            !stanzas.contains_key(lookup) && resolve_sync_target(p, root, config).is_none()
         })
         .map(|s| (*s).to_string())
         .collect()
@@ -433,17 +516,19 @@ pub fn filter_non_repo(packages: &[&str]) -> Vec<String> {
 pub fn detect_conflicts(
     packages: &[&str],
     aur_conflicts_map: &HashMap<String, Vec<String>>,
+    root: Option<&str>,
+    config: Option<&str>,
 ) -> Result<Vec<ConflictInfo>, BackendError> {
     if packages.is_empty() && aur_conflicts_map.is_empty() {
         return Ok(Vec::new());
     }
-    let installed: HashSet<String> = pacman_lines(&["-Qq"])?.into_iter().collect();
+    let installed: HashSet<String> = pacman_lines(&["-Qq"], root, config)?.into_iter().collect();
     let mut args = vec!["-Si"];
     args.extend_from_slice(packages);
     let stanzas = if packages.is_empty() {
         HashMap::new()
     } else {
-        fetch_first_stanzas(&args)
+        fetch_first_stanzas(&args, root, config)
     };
 
     let mut conflicts = Vec::new();
@@ -490,8 +575,12 @@ pub fn detect_conflicts(
     Ok(conflicts)
 }
 
-pub fn local_versions(_packages: &[&str]) -> HashMap<String, String> {
-    let Ok(out) = pacman_output(&["-Q"]) else {
+pub fn local_versions(
+    _packages: &[&str],
+    root: Option<&str>,
+    config: Option<&str>,
+) -> HashMap<String, String> {
+    let Ok(out) = pacman_output(&["-Q"], root, config) else {
         return HashMap::new();
     };
     if !out.status.success() {
@@ -506,12 +595,16 @@ pub fn local_versions(_packages: &[&str]) -> HashMap<String, String> {
         .collect()
 }
 
-pub fn list_group_or_meta(name: &str) -> Result<Vec<PackageModel>, BackendError> {
-    let installed: HashSet<String> = pacman_lines(&["-Qq"])?.into_iter().collect();
-    let mut member_names = pacman_lines(&["-Sgq", name])?;
+pub fn list_group_or_meta(
+    name: &str,
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<PackageModel>, BackendError> {
+    let installed: HashSet<String> = pacman_lines(&["-Qq"], root, config)?.into_iter().collect();
+    let mut member_names = pacman_lines(&["-Sgq", name], root, config)?;
 
     if member_names.is_empty() {
-        let meta_out = pacman_output(&["-Si", name])?;
+        let meta_out = pacman_output(&["-Si", name], root, config)?;
         if meta_out.status.success()
             && let Some(meta) = parse_stanzas(&String::from_utf8_lossy(&meta_out.stdout))
                 .into_iter()
@@ -536,7 +629,7 @@ pub fn list_group_or_meta(name: &str) -> Result<Vec<PackageModel>, BackendError>
 
     let mut args = vec!["-Si"];
     args.extend(unique_names.iter().map(String::as_str));
-    let stanzas = fetch_first_stanzas(&args);
+    let stanzas = fetch_first_stanzas(&args, root, config);
 
     Ok(unique_names
         .into_iter()
@@ -574,14 +667,17 @@ pub(crate) fn parse_pacman_sg_lines<'a>(
         .collect()
 }
 
-pub fn list_groups() -> Result<Vec<(String, Vec<String>)>, BackendError> {
-    let lines = pacman_lines(&["-Sg"])?;
+pub fn list_groups(
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<(String, Vec<String>)>, BackendError> {
+    let lines = pacman_lines(&["-Sg"], root, config)?;
     Ok(parse_pacman_sg_lines(lines.iter().map(String::as_str)))
 }
 
-pub fn get_stats() -> Result<SystemStats, BackendError> {
-    let explicit = pacman_lines(&["-Qeq"])?.len();
-    let dependencies = pacman_lines(&["-Qdq"])?.len();
+pub fn get_stats(root: Option<&str>, config: Option<&str>) -> Result<SystemStats, BackendError> {
+    let explicit = pacman_lines(&["-Qeq"], root, config)?.len();
+    let dependencies = pacman_lines(&["-Qdq"], root, config)?.len();
     Ok(SystemStats {
         explicit,
         dependencies,
@@ -589,18 +685,21 @@ pub fn get_stats() -> Result<SystemStats, BackendError> {
     })
 }
 
-pub fn get_orphan_count() -> Result<usize, BackendError> {
-    Ok(pacman_lines(&["-Qdtq"])?.len())
+pub fn get_orphan_count(root: Option<&str>, config: Option<&str>) -> Result<usize, BackendError> {
+    Ok(pacman_lines(&["-Qdtq"], root, config)?.len())
 }
 
-pub fn list_orphans() -> Result<Vec<PackageModel>, BackendError> {
-    let names = pacman_lines(&["-Qdtq"])?;
+pub fn list_orphans(
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<PackageModel>, BackendError> {
+    let names = pacman_lines(&["-Qdtq"], root, config)?;
     if names.is_empty() {
         return Ok(Vec::new());
     }
     let mut args = vec!["-Qi"];
     args.extend(names.iter().map(String::as_str));
-    let out = pacman_output(&args)?;
+    let out = pacman_output(&args, root, config)?;
     if !out.status.success() {
         return Ok(Vec::new());
     }
@@ -614,15 +713,19 @@ pub fn list_orphans() -> Result<Vec<PackageModel>, BackendError> {
         .collect())
 }
 
-pub fn owns_file(path: &str) -> Result<Option<PackageModel>, BackendError> {
+pub fn owns_file(
+    path: &str,
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Option<PackageModel>, BackendError> {
     let target = Path::new(path)
         .canonicalize()
         .unwrap_or_else(|_| Path::new(path).to_path_buf());
     let target_str = target.to_string_lossy();
 
-    let mut owner_out = pacman_output(&["-Qoq", &target_str])?;
+    let mut owner_out = pacman_output(&["-Qoq", &target_str], root, config)?;
     if !owner_out.status.success() && target_str != path {
-        owner_out = pacman_output(&["-Qoq", path])?;
+        owner_out = pacman_output(&["-Qoq", path], root, config)?;
     }
     if !owner_out.status.success() {
         return Ok(None);
@@ -636,7 +739,7 @@ pub fn owns_file(path: &str) -> Result<Option<PackageModel>, BackendError> {
         return Ok(None);
     };
 
-    let info_out = pacman_output(&["-Qi", &owner])?;
+    let info_out = pacman_output(&["-Qi", &owner], root, config)?;
     if info_out.status.success()
         && let Some(stanza) = parse_stanzas(&String::from_utf8_lossy(&info_out.stdout))
             .into_iter()
@@ -648,8 +751,12 @@ pub fn owns_file(path: &str) -> Result<Option<PackageModel>, BackendError> {
     Ok(None)
 }
 
-pub fn list_files(package: &str) -> Result<Vec<String>, BackendError> {
-    let out = pacman_output(&["-Qlq", package])?;
+pub fn list_files(
+    package: &str,
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<String>, BackendError> {
+    let out = pacman_output(&["-Qlq", package], root, config)?;
     if !out.status.success() {
         return Err(BackendError::NotFound(package.to_string()));
     }
@@ -660,8 +767,12 @@ pub fn list_files(package: &str) -> Result<Vec<String>, BackendError> {
         .collect())
 }
 
-pub fn is_explicitly_installed(package: &str) -> Result<bool, BackendError> {
-    let out = pacman_output(&["-Qi", package])?;
+pub fn is_explicitly_installed(
+    package: &str,
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<bool, BackendError> {
+    let out = pacman_output(&["-Qi", package], root, config)?;
     if !out.status.success() {
         return Err(BackendError::NotFound(package.to_string()));
     }
@@ -673,8 +784,11 @@ pub fn is_explicitly_installed(package: &str) -> Result<bool, BackendError> {
     Ok(is_explicit)
 }
 
-pub fn foreign_versions() -> Result<Vec<(String, String)>, BackendError> {
-    Ok(pacman_lines(&["-Qm"])?
+pub fn foreign_versions(
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<(String, String)>, BackendError> {
+    Ok(pacman_lines(&["-Qm"], root, config)?
         .into_iter()
         .filter_map(|line| {
             let mut parts = line.split_whitespace();
