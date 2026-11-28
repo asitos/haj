@@ -98,6 +98,25 @@ fn has_paccache() -> bool {
         .is_ok_and(|s| s.success())
 }
 
+fn parse_update_lines(stdout: &str) -> Vec<(String, String, String)> {
+    stdout
+        .lines()
+        .filter(|line| !line.contains("[ignored]"))
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 4 && parts[2] == "->" {
+                Some((
+                    parts[0].to_string(),
+                    parts[1].to_string(),
+                    parts[3].to_string(),
+                ))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 fn pacman_plan(
     base_args: Vec<String>,
     opts: Option<&TxOptions>,
@@ -387,12 +406,46 @@ impl PackageManager for PacmanBackend {
 
     fn build_upgrade_with_opts(&self, opts: &TxOptions) -> Result<CommandPlan, BackendError> {
         let mut args = vec!["-Su".to_string(), "--noconfirm".to_string()];
+        if opts.needed {
+            args.push("--needed".to_string());
+        }
         if !opts.ignore.is_empty() {
             args.push("--ignore".to_string());
             args.push(opts.ignore.join(","));
         }
         let merged = self.merge_opts(Some(opts));
         Ok(pacman_plan(args, Some(&merged), false))
+    }
+
+    fn build_upgrade_plans_with_opts(
+        &self,
+        sync: bool,
+        opts: &TxOptions,
+    ) -> Result<Vec<CommandPlan>, BackendError> {
+        let mut args = vec![
+            if sync { "-Syu" } else { "-Su" }.to_string(),
+            "--noconfirm".to_string(),
+        ];
+        if opts.needed {
+            args.push("--needed".to_string());
+        }
+        if !opts.ignore.is_empty() {
+            args.push("--ignore".to_string());
+            args.push(opts.ignore.join(","));
+        }
+        let merged = self.merge_opts(Some(opts));
+        Ok(vec![pacman_plan(args, Some(&merged), false)])
+    }
+
+    fn build_install_upgraded_with_opts(
+        &self,
+        packages: &[&str],
+        opts: &TxOptions,
+    ) -> Result<Vec<CommandPlan>, BackendError> {
+        let mut args = vec!["-Syu".to_string(), "--noconfirm".to_string()];
+        args.extend(packages.iter().map(|s| s.to_string()));
+        let merged = self.merge_opts(Some(opts));
+        Ok(vec![pacman_plan(args, Some(&merged), true)])
     }
 
     fn build_install_local(&self, path: &Path) -> Result<CommandPlan, BackendError> {
@@ -781,22 +834,29 @@ impl PackageManager for PacmanBackend {
             .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let updates = stdout
-            .lines()
-            .filter_map(|line| {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() >= 4 {
-                    Some((
-                        parts[0].to_string(),
-                        parts[1].to_string(),
-                        parts[3].to_string(),
-                    ))
-                } else {
-                    None
+        Ok(parse_update_lines(&stdout))
+    }
+
+    async fn check_synced_native_updates(
+        &self,
+    ) -> Result<Vec<(String, String, String)>, BackendError> {
+        // Use `checkupdates` to query synced upgrades in a scratch db without mutating `/var/lib/pacman/sync`.
+        if self.root.is_none()
+            && self.config.is_none()
+            && let Ok(output) = tokio::process::Command::new("checkupdates")
+                .arg("--nocolor")
+                .output()
+                .await
+        {
+            match output.status.code() {
+                Some(0) => {
+                    return Ok(parse_update_lines(&String::from_utf8_lossy(&output.stdout)));
                 }
-            })
-            .collect();
-        Ok(updates)
+                Some(2) => return Ok(Vec::new()),
+                _ => {}
+            }
+        }
+        self.check_native_updates().await
     }
 
     async fn check_external_updates(&self) -> Result<Vec<(String, String, String)>, BackendError> {
@@ -846,5 +906,69 @@ mod tests {
         let pacman = PacmanBackend::new().unwrap();
         assert_eq!(pacman.lock_file_path(), Some("/var/lib/pacman/db.lck"));
         assert_eq!(crate::backend::apt::AptBackend.lock_file_path(), None);
+    }
+
+    #[test]
+    fn test_atomic_upgrade_plans_and_parse_updates() {
+        let pacman = PacmanBackend::new().unwrap();
+        let opts = TxOptions {
+            noconfirm: true,
+            needed: true,
+            ignore: vec!["linux".into()],
+            ..Default::default()
+        };
+
+        let sync_plans = pacman.build_upgrade_plans_with_opts(true, &opts).unwrap();
+        assert_eq!(sync_plans.len(), 1);
+        assert_eq!(
+            sync_plans[0].args,
+            vec![
+                "-Syu",
+                "--noconfirm",
+                "--needed",
+                "--ignore",
+                "linux",
+                "--color=never"
+            ]
+        );
+
+        let nosync_plans = pacman.build_upgrade_plans_with_opts(false, &opts).unwrap();
+        assert_eq!(nosync_plans.len(), 1);
+        assert_eq!(
+            nosync_plans[0].args,
+            vec![
+                "-Su",
+                "--noconfirm",
+                "--needed",
+                "--ignore",
+                "linux",
+                "--color=never"
+            ]
+        );
+
+        let pkg_plans = pacman
+            .build_install_upgraded_with_opts(&["bash"], &opts)
+            .unwrap();
+        assert_eq!(pkg_plans.len(), 1);
+        assert_eq!(
+            pkg_plans[0].args,
+            vec![
+                "-Syu",
+                "--noconfirm",
+                "bash",
+                "--color=never",
+                "--needed",
+                "--ignore",
+                "linux"
+            ]
+        );
+
+        let parsed = parse_update_lines(
+            "bash 5.2-1 -> 5.3-1\nlinux 6.1-1 -> 6.2-1 [ignored]\nmalformed line\n",
+        );
+        assert_eq!(
+            parsed,
+            vec![("bash".into(), "5.2-1".into(), "5.3-1".into())]
+        );
     }
 }

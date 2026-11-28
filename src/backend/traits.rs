@@ -217,6 +217,28 @@ pub trait PackageManager: Send + Sync {
     fn build_upgrade_with_opts(&self, _opts: &TxOptions) -> Result<CommandPlan, BackendError> {
         self.build_upgrade()
     }
+    fn build_upgrade_plans_with_opts(
+        &self,
+        sync: bool,
+        opts: &TxOptions,
+    ) -> Result<Vec<CommandPlan>, BackendError> {
+        let mut plans = Vec::new();
+        if sync {
+            plans.push(self.build_update_with_opts(opts)?);
+        }
+        plans.push(self.build_upgrade_with_opts(opts)?);
+        Ok(plans)
+    }
+    fn build_install_upgraded_with_opts(
+        &self,
+        packages: &[&str],
+        opts: &TxOptions,
+    ) -> Result<Vec<CommandPlan>, BackendError> {
+        Ok(vec![
+            self.build_update_with_opts(opts)?,
+            self.build_install_with_opts(packages, opts)?,
+        ])
+    }
     fn build_install_local(&self, path: &std::path::Path) -> Result<CommandPlan, BackendError>;
     fn build_install_local_with_opts(
         &self,
@@ -321,6 +343,11 @@ pub trait PackageManager: Send + Sync {
     }
     async fn check_native_updates(&self) -> Result<Vec<(String, String, String)>, BackendError> {
         Ok(Vec::new())
+    }
+    async fn check_synced_native_updates(
+        &self,
+    ) -> Result<Vec<(String, String, String)>, BackendError> {
+        self.check_native_updates().await
     }
     async fn check_external_updates(&self) -> Result<Vec<(String, String, String)>, BackendError> {
         Ok(Vec::new())

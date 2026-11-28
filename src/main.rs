@@ -413,8 +413,20 @@ async fn main() -> anyhow::Result<()> {
 
         Commands::Upgrade { no_sync, packages } => {
             let upgrade_opts = tx_options_from_cli(&cli, true);
-            if !no_sync
-                && !cli.aur
+            let sync_repo = !no_sync && !cli.aur;
+            let is_pacman = backend_ref.name() == "pacman";
+
+            if !packages.is_empty() {
+                if is_pacman && !cli.dry_run {
+                    crate::core::ui::display_arch_news().await;
+                }
+                commands::process_installation_with_opts(packages, backend_ref, &cli, sync_repo)
+                    .await;
+                return Ok(());
+            }
+
+            if sync_repo
+                && !is_pacman
                 && let Ok(plan) = backend_ref.build_update_with_opts(&upgrade_opts)
             {
                 crate::core::process::execute_or_exit(
@@ -427,23 +439,20 @@ async fn main() -> anyhow::Result<()> {
                 .await;
             }
 
-            if backend_ref.name() == "pacman" && !cli.dry_run {
-                crate::core::ui::display_arch_news().await;
-            }
-
-            if !packages.is_empty() {
-                commands::process_installation(packages, backend_ref, &cli).await;
-                return Ok(());
-            }
-
             let native_updates = if cli.aur {
                 Vec::new()
             } else {
-                filter_ignored_updates(
-                    backend_ref.check_native_updates().await.unwrap_or_default(),
-                    &cli.ignore,
-                )
+                let raw = if sync_repo {
+                    backend_ref.check_synced_native_updates().await
+                } else {
+                    backend_ref.check_native_updates().await
+                };
+                filter_ignored_updates(raw.unwrap_or_default(), &cli.ignore)
             };
+
+            if is_pacman && !cli.dry_run {
+                crate::core::ui::display_arch_news().await;
+            }
 
             let aur_updates = if cli.repo || !backend_ref.capabilities().supports_external {
                 Vec::new()
@@ -458,8 +467,12 @@ async fn main() -> anyhow::Result<()> {
             };
 
             if native_updates.is_empty() && aur_updates.is_empty() {
-                if cli.dry_run && !cli.aur {
-                    if let Ok(plan) = backend_ref.build_upgrade_with_opts(&upgrade_opts) {
+                if cli.dry_run
+                    && !cli.aur
+                    && let Ok(plans) = backend_ref
+                        .build_upgrade_plans_with_opts(sync_repo && is_pacman, &upgrade_opts)
+                {
+                    for plan in plans {
                         crate::core::process::execute_or_exit(
                             &plan,
                             "upgrading system...",
@@ -499,16 +512,19 @@ async fn main() -> anyhow::Result<()> {
             }
 
             if !native_updates.is_empty()
-                && let Ok(plan) = backend_ref.build_upgrade_with_opts(&upgrade_opts)
+                && let Ok(plans) =
+                    backend_ref.build_upgrade_plans_with_opts(sync_repo && is_pacman, &upgrade_opts)
             {
-                crate::core::process::execute_or_exit(
-                    &plan,
-                    "upgrading system packages...",
-                    "system upgraded successfully.",
-                    cli.dry_run,
-                    cli.verbose,
-                )
-                .await;
+                for plan in plans {
+                    crate::core::process::execute_or_exit(
+                        &plan,
+                        "upgrading system packages...",
+                        "system upgraded successfully.",
+                        cli.dry_run,
+                        cli.verbose,
+                    )
+                    .await;
+                }
             }
 
             let mut aur_failed = false;

@@ -23,6 +23,15 @@ pub async fn process_installation(
     backend: &dyn crate::backend::traits::PackageManager,
     cli: &Cli,
 ) {
+    process_installation_with_opts(packages, backend, cli, false).await;
+}
+
+pub async fn process_installation_with_opts(
+    packages: Vec<String>,
+    backend: &dyn crate::backend::traits::PackageManager,
+    cli: &Cli,
+    sync_system: bool,
+) {
     let mut local_archives: Vec<String> = Vec::new();
     let mut native_pkgs: Vec<String> = Vec::new();
     let mut aur_pkgs: Vec<String> = Vec::new();
@@ -242,16 +251,52 @@ pub async fn process_installation(
             config: cli.config.clone(),
             allow_conflict_removal,
         };
-        match backend.build_install_with_opts(&native_pkgs_str, &tx_opts) {
-            Ok(plan) => {
-                crate::core::process::execute_or_exit(
-                    &plan,
-                    "installing native packages...",
-                    "native packages installed successfully.",
-                    cli.dry_run,
-                    cli.verbose,
-                )
-                .await;
+        let plans_res = if sync_system {
+            backend.build_install_upgraded_with_opts(&native_pkgs_str, &tx_opts)
+        } else {
+            backend
+                .build_install_with_opts(&native_pkgs_str, &tx_opts)
+                .map(|p| vec![p])
+        };
+        match plans_res {
+            Ok(plans) => {
+                for plan in plans {
+                    crate::core::process::execute_or_exit(
+                        &plan,
+                        "installing native packages...",
+                        "native packages installed successfully.",
+                        cli.dry_run,
+                        cli.verbose,
+                    )
+                    .await;
+                }
+            }
+            Err(e) => {
+                eprintln!("{} {}", "✗".red(), e);
+                std::process::exit(1);
+            }
+        }
+    } else if sync_system && !resolved_aur_pkgs.is_empty() && backend.name() == "pacman" {
+        let up_opts = crate::backend::TxOptions {
+            noconfirm: true,
+            needed: cli.needed,
+            ignore: cli.ignore.clone(),
+            root: cli.root.clone(),
+            config: cli.config.clone(),
+            allow_conflict_removal,
+        };
+        match backend.build_upgrade_plans_with_opts(true, &up_opts) {
+            Ok(plans) => {
+                for plan in plans {
+                    crate::core::process::execute_or_exit(
+                        &plan,
+                        "upgrading system packages...",
+                        "system upgraded successfully.",
+                        cli.dry_run,
+                        cli.verbose,
+                    )
+                    .await;
+                }
             }
             Err(e) => {
                 eprintln!("{} {}", "✗".red(), e);

@@ -1040,11 +1040,13 @@ where
                                     .filter(|p| p.is_upgradable && p.is_external())
                                     .map(|p| p.name.clone())
                                     .collect();
-                                match (
-                                    backend_pkg_mgr.build_update(),
-                                    backend_pkg_mgr.build_upgrade(),
-                                ) {
-                                    (Ok(update_plan), Ok(upgrade_plan)) => {
+                                let up_opts = crate::backend::TxOptions {
+                                    noconfirm: true,
+                                    ..Default::default()
+                                };
+                                match backend_pkg_mgr.build_upgrade_plans_with_opts(true, &up_opts)
+                                {
+                                    Ok(plans) => {
                                         launch_tui_sequence(
                                             terminal,
                                             app,
@@ -1052,13 +1054,13 @@ where
                                             &priv_gate,
                                             TuiTxWork {
                                                 action_title: "upgrading system...".to_string(),
-                                                plans: vec![update_plan, upgrade_plan],
+                                                plans,
                                                 aur_targets: aur_updates,
                                             },
                                         )
                                         .await;
                                     }
-                                    (Err(e), _) | (_, Err(e)) => {
+                                    Err(e) => {
                                         app.is_installing = true;
                                         app.current_action = "upgrading system...".to_string();
                                         app.transaction_logs = vec![format!("error: {e}")];
