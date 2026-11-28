@@ -36,12 +36,34 @@ pub fn prompt_confirm(msg: &str) -> bool {
         result
     } else {
         let mut input = String::new();
-        let _ = std::io::stdin().read_line(&mut input);
-        let input = input.trim().to_lowercase();
-        input.is_empty() || input == "y"
+        let bytes = std::io::stdin().read_line(&mut input).unwrap_or(0);
+        parse_confirm_fallback(bytes, &input)
     }
 }
 
+fn parse_confirm_fallback(bytes_read: usize, line: &str) -> bool {
+    if bytes_read == 0 {
+        return false;
+    }
+    let input = line.trim().to_lowercase();
+    input.is_empty() || input == "y"
+}
+
+fn parse_install_choice_fallback(bytes_read: usize, line: &str) -> InstallChoice {
+    if bytes_read == 0 {
+        return InstallChoice::No;
+    }
+    let input = line.trim().to_lowercase();
+    if input == "v" {
+        InstallChoice::View
+    } else if input.is_empty() || input == "y" {
+        InstallChoice::Yes
+    } else {
+        InstallChoice::No
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallChoice {
     Yes,
     No,
@@ -92,15 +114,8 @@ pub fn prompt_install(msg: &str) -> InstallChoice {
         result
     } else {
         let mut input = String::new();
-        let _ = std::io::stdin().read_line(&mut input);
-        let input = input.trim().to_lowercase();
-        if input == "v" {
-            InstallChoice::View
-        } else if input.is_empty() || input == "y" {
-            InstallChoice::Yes
-        } else {
-            InstallChoice::No
-        }
+        let bytes = std::io::stdin().read_line(&mut input).unwrap_or(0);
+        parse_install_choice_fallback(bytes, &input)
     }
 }
 
@@ -199,4 +214,22 @@ where
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_eof_stdin_defaults_to_abort() {
+        assert!(!parse_confirm_fallback(0, ""));
+        assert!(parse_confirm_fallback(1, "\n"));
+        assert!(parse_confirm_fallback(2, "y\n"));
+        assert!(!parse_confirm_fallback(2, "n\n"));
+
+        assert_eq!(parse_install_choice_fallback(0, ""), InstallChoice::No);
+        assert_eq!(parse_install_choice_fallback(1, "\n"), InstallChoice::Yes);
+        assert_eq!(parse_install_choice_fallback(2, "v\n"), InstallChoice::View);
+        assert_eq!(parse_install_choice_fallback(2, "n\n"), InstallChoice::No);
+    }
 }

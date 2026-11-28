@@ -48,10 +48,14 @@ pub fn select_privilege_cmd(
     configured: Option<&str>,
     has_bin: impl Fn(&str) -> bool,
 ) -> String {
-    if let Some(cmd) = env_override.map(str::trim).filter(|s| !s.is_empty()) {
+    fn explicit(opt: Option<&str>) -> Option<&str> {
+        opt.map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+    }
+    if let Some(cmd) = explicit(env_override) {
         return cmd.to_string();
     }
-    if let Some(cmd) = configured.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(cmd) = explicit(configured) {
         return cmd.to_string();
     }
     PRIVILEGE_CANDIDATES
@@ -222,6 +226,14 @@ mod privilege_tests {
         assert_eq!(
             select_privilege_cmd(None, None, |bin| bin == "pkexec"),
             "pkexec"
+        );
+        assert_eq!(
+            select_privilege_cmd(None, Some("auto"), |bin| bin == "doas"),
+            "doas"
+        );
+        assert_eq!(
+            select_privilege_cmd(Some(" AUTO "), Some("sudo"), |bin| bin == "doas"),
+            "sudo"
         );
         assert_eq!(select_privilege_cmd(None, None, |_| false), "sudo");
     }

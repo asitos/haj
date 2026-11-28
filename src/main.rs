@@ -8,9 +8,7 @@ mod ui;
 
 use cli::{Cli, Commands};
 use crossterm::style::Stylize;
-use std::fs::OpenOptions;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 
 fn safe_println(line: &str) -> bool {
     let mut out = std::io::stdout().lock();
@@ -211,37 +209,12 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move {
         if let Ok(()) = tokio::signal::ctrl_c().await {
             println!(
-                "\n\n{} received SIGINT (Ctrl+C). cleaning up lock and exiting...",
+                "\n\n{} received SIGINT (Ctrl+C). exiting...",
                 "✗".red().bold()
             );
-
-            let _ = std::fs::remove_file("/tmp/haj.lock");
             std::process::exit(130);
         }
     });
-
-    let lock_file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o666)
-        .open("/tmp/haj.lock")
-        .map_err(|e| anyhow::anyhow!("failed to open lock file: {e}"))?;
-
-    match lock_file.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => {
-            println!(
-                "{} haj is already running. waiting for lock...",
-                "::".blue()
-            );
-            let _ = lock_file.lock();
-        }
-        Err(_) => {}
-    }
-
-    let _haj_lock = lock_file;
 
     let raw_args: Vec<String> = std::env::args_os()
         .map(|s| s.to_string_lossy().into_owned())
