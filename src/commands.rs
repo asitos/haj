@@ -18,6 +18,27 @@ fn is_local_archive(arg: &str) -> bool {
     ARCHIVE_EXTS.iter().any(|ext| arg.ends_with(ext))
 }
 
+type ResolvedAurPkg = (String, String, bool, Option<String>);
+
+fn filter_needed_aur(
+    resolved: Vec<ResolvedAurPkg>,
+    needed: bool,
+) -> (Vec<ResolvedAurPkg>, Vec<(String, String)>) {
+    if !needed {
+        return (resolved, Vec::new());
+    }
+    let mut build = Vec::new();
+    let mut skipped = Vec::new();
+    for item in resolved {
+        if item.3.is_some() && !item.2 {
+            skipped.push((item.0, item.1));
+        } else {
+            build.push(item);
+        }
+    }
+    (build, skipped)
+}
+
 pub async fn process_installation(
     packages: Vec<String>,
     backend: &dyn crate::backend::traits::PackageManager,
@@ -79,6 +100,8 @@ pub async fn process_installation_with_opts(
 
     let base_local_opts = crate::backend::TxOptions {
         noconfirm: true,
+        needed: cli.needed,
+        ignore: cli.ignore.clone(),
         root: cli.root.clone(),
         config: cli.config.clone(),
         ..Default::default()
@@ -134,7 +157,18 @@ pub async fn process_installation_with_opts(
     if !aur_pkgs.is_empty() {
         let aur_pkgs_str: Vec<&str> = aur_pkgs.iter().map(|s| s.as_str()).collect();
         match backend.resolve_external(&aur_pkgs_str).await {
-            Ok(resolution) => resolved_aur_pkgs = resolution.packages,
+            Ok(resolution) => {
+                let (to_build, skipped) = filter_needed_aur(resolution.packages, cli.needed);
+                for (pkg, ver) in skipped {
+                    println!(
+                        "{} {} ({}) is up to date -- skipping.",
+                        "::".yellow(),
+                        pkg,
+                        ver
+                    );
+                }
+                resolved_aur_pkgs = to_build;
+            }
             Err(e) => {
                 eprintln!("{} error: failed to resolve aur packages: {}", "✗".red(), e);
                 std::process::exit(1);
@@ -349,10 +383,11 @@ pub async fn process_installation_with_opts(
                     };
                     let local_opts = crate::backend::TxOptions {
                         noconfirm: true,
+                        needed: cli.needed,
+                        ignore: cli.ignore.clone(),
                         root: cli.root.clone(),
                         config: cli.config.clone(),
                         allow_conflict_removal,
-                        ..Default::default()
                     };
                     match backend.build_install_local_with_opts(&pkg_path, &local_opts) {
                         Ok(plan) => {
@@ -496,7 +531,7 @@ pub async fn view_pkgbuilds(pkgs: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_local_archive;
+    use super::{filter_needed_aur, is_local_archive};
 
     #[test]
     fn test_is_local_archive_extension_only() {
@@ -506,5 +541,29 @@ mod tests {
         assert!(is_local_archive("bar.rpm"));
         assert!(!is_local_archive("./Cargo.toml"));
         assert!(!is_local_archive("bash"));
+    }
+
+    #[test]
+    fn test_filter_needed_aur_skips_uptodate_installed() {
+        let pkgs = vec![
+            (
+                "yay-bin".into(),
+                "12.0-1".into(),
+                false,
+                Some("12.0-1".into()),
+            ),
+            ("paru".into(), "2.1-1".into(), true, Some("2.0-1".into())),
+            ("newpkg".into(), "1.0-1".into(), false, None),
+        ];
+
+        let (all, skipped_none) = filter_needed_aur(pkgs.clone(), false);
+        assert_eq!(all.len(), 3);
+        assert!(skipped_none.is_empty());
+
+        let (needed, skipped) = filter_needed_aur(pkgs, true);
+        assert_eq!(needed.len(), 2);
+        assert_eq!(needed[0].0, "paru");
+        assert_eq!(needed[1].0, "newpkg");
+        assert_eq!(skipped, vec![("yay-bin".into(), "12.0-1".into())]);
     }
 }

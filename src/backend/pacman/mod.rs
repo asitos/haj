@@ -463,16 +463,13 @@ impl PackageManager for PacmanBackend {
         path: &Path,
         opts: &TxOptions,
     ) -> Result<CommandPlan, BackendError> {
-        let mut args = vec![
+        let args = vec![
             "-U".to_string(),
             path.to_string_lossy().to_string(),
             "--noconfirm".to_string(),
         ];
-        if opts.allow_conflict_removal {
-            args.push("--ask=4".to_string());
-        }
         let merged = self.merge_opts(Some(opts));
-        Ok(pacman_plan(args, Some(&merged), false))
+        Ok(pacman_plan(args, Some(&merged), true))
     }
 
     fn build_downgrade(&self, package: &str, version: &str) -> Result<CommandPlan, BackendError> {
@@ -956,6 +953,25 @@ mod tests {
                 "-Syu",
                 "--noconfirm",
                 "bash",
+                "--color=never",
+                "--needed",
+                "--ignore",
+                "linux"
+            ]
+        );
+
+        let local_plan = pacman
+            .build_install_local_with_opts(
+                std::path::Path::new("/tmp/demo-1.0-1-x86_64.pkg.tar.zst"),
+                &opts,
+            )
+            .unwrap();
+        assert_eq!(
+            local_plan.args,
+            vec![
+                "-U",
+                "/tmp/demo-1.0-1-x86_64.pkg.tar.zst",
+                "--noconfirm",
                 "--color=never",
                 "--needed",
                 "--ignore",
