@@ -213,7 +213,7 @@ pub async fn process_installation(
                         .iter()
                         .map(|(pkg, _, _, _)| pkg.clone())
                         .collect();
-                    view_pkgbuilds(&aur_names);
+                    view_pkgbuilds(&aur_names).await;
 
                     prompt_msg = "proceed with installation? [Y/n]".to_string();
                 }
@@ -331,7 +331,7 @@ pub async fn process_installation(
     }
 }
 
-pub fn view_pkgbuilds(pkgs: &[String]) {
+pub async fn view_pkgbuilds(pkgs: &[String]) -> bool {
     let editor = std::env::var("VISUAL")
         .or_else(|_| std::env::var("EDITOR"))
         .unwrap_or_else(|_| {
@@ -358,31 +358,39 @@ pub fn view_pkgbuilds(pkgs: &[String]) {
             }
         });
 
-    for pkg in pkgs {
+    let mut all_ok = true;
+    for (idx, pkg) in pkgs.iter().enumerate() {
         let spinner = ui::spinner(&format!(
             "fetching PKGBUILD for {}...",
             pkg.clone().magenta()
         ));
-        let tmp_dir = format!("/tmp/haj_view_{pkg}");
+        let clone_name = crate::core::aur::resolve_package_base(pkg).await;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let tmp_dir =
+            std::env::temp_dir().join(format!("haj-view-{}-{nanos}-{idx}", std::process::id()));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
 
-        let clone_status = std::process::Command::new("git")
+        let clone_status = tokio::process::Command::new("git")
             .args([
                 "clone",
                 "--depth=1",
                 "--quiet",
-                &format!("https://aur.archlinux.org/{pkg}.git"),
-                &tmp_dir,
+                &format!("https://aur.archlinux.org/{clone_name}.git"),
             ])
-            .status();
+            .arg(&tmp_dir)
+            .kill_on_drop(true)
+            .status()
+            .await;
 
         spinner.finish_and_clear();
 
         if clone_status.is_ok_and(|s| s.success()) {
-            let pkgbuild_path = format!("{tmp_dir}/PKGBUILD");
+            let pkgbuild_path = tmp_dir.join("PKGBUILD");
 
-            if std::path::Path::new(&pkgbuild_path).exists() {
+            if pkgbuild_path.exists() {
                 let parts: Vec<String> = editor
                     .split_whitespace()
                     .map(std::string::ToString::to_string)
@@ -409,6 +417,7 @@ pub fn view_pkgbuilds(pkgs: &[String]) {
                     let _ = cmd.status();
                 }
             } else {
+                all_ok = false;
                 println!(
                     "{} PKGBUILD not found in repository for {}.",
                     "✗".red(),
@@ -416,6 +425,7 @@ pub fn view_pkgbuilds(pkgs: &[String]) {
                 );
             }
         } else {
+            all_ok = false;
             println!(
                 "{} failed to fetch repository for {}.",
                 "✗".red(),
@@ -425,4 +435,5 @@ pub fn view_pkgbuilds(pkgs: &[String]) {
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+    all_ok
 }

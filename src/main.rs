@@ -1155,8 +1155,8 @@ async fn main() -> anyhow::Result<()> {
                         "[dry run]".bold().yellow(),
                         package.magenta()
                     );
-                } else {
-                    commands::view_pkgbuilds(&[package]);
+                } else if !commands::view_pkgbuilds(&[package]).await {
+                    std::process::exit(1);
                 }
             } else {
                 println!("PKGBUILD inspection is not supported by this backend.");

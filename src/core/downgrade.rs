@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 /// Extracts (`package_name`, `version_string`) from standard Arch package filenames
 /// e.g. "bash-5.2.026-1-x86_64.pkg.tar.zst" -> ("bash", "5.2.026-1")
-fn parse_package_filename(filename: &str) -> Option<(&str, &str)> {
+pub(crate) fn parse_package_filename(filename: &str) -> Option<(&str, &str)> {
     let clean = filename
         .strip_suffix(".pkg.tar.zst")
         .or_else(|| filename.strip_suffix(".pkg.tar.xz"))

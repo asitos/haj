@@ -61,7 +61,7 @@ pub(crate) fn parse_srcinfo_depends(srcinfo: &str, arch: &str) -> Vec<String> {
     deps
 }
 
-pub(crate) fn select_built_archive(packagelist_stdout: &str) -> Option<PathBuf> {
+pub(crate) fn select_built_archive(packagelist_stdout: &str, pkg_name: &str) -> Option<PathBuf> {
     let candidates: Vec<PathBuf> = packagelist_stdout
         .lines()
         .map(str::trim)
@@ -70,16 +70,35 @@ pub(crate) fn select_built_archive(packagelist_stdout: &str) -> Option<PathBuf> 
         .filter(|p| p.is_file())
         .collect();
 
+    let is_debug = |p: &PathBuf| {
+        p.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .contains("-debug-")
+    };
+
     candidates
         .iter()
         .find(|p| {
-            !p.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .contains("-debug-")
+            let fname = p.file_name().unwrap_or_default().to_string_lossy();
+            crate::core::downgrade::parse_package_filename(&fname)
+                .is_some_and(|(name, _)| name == pkg_name)
         })
         .cloned()
+        .or_else(|| candidates.iter().find(|p| !is_debug(p)).cloned())
         .or_else(|| candidates.into_iter().next())
+}
+
+pub(crate) async fn resolve_package_base(pkg_name: &str) -> String {
+    match info(&[pkg_name]).await {
+        Ok(res) => res
+            .results
+            .into_iter()
+            .find(|p| p.name == pkg_name)
+            .and_then(|p| p.package_base)
+            .unwrap_or_else(|| pkg_name.to_string()),
+        Err(_) => pkg_name.to_string(),
+    }
 }
 
 async fn emit_progress(tx: Option<&AurProgressTx>, action: Option<String>, log: Option<String>) {
@@ -88,8 +107,12 @@ async fn emit_progress(tx: Option<&AurProgressTx>, action: Option<String>, log: 
     }
 }
 
-async fn run_priv_pacman(args: &[String]) -> anyhow::Result<bool> {
+async fn run_priv_pacman(args: &[String], in_tui: bool) -> anyhow::Result<()> {
     let is_root = crate::core::is_root();
+    if !in_tui && !is_root {
+        crate::core::ensure_sudo().await?;
+    }
+
     let (prog, final_args) = if is_root {
         ("pacman".to_string(), args.to_vec())
     } else {
@@ -97,14 +120,34 @@ async fn run_priv_pacman(args: &[String]) -> anyhow::Result<bool> {
         crate::core::build_privileged_invocation(&priv_cmd, "pacman", args, &[])
     };
 
-    let status = Command::new(prog)
+    let output = Command::new(prog)
         .args(&final_args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
+        .stdin(if in_tui {
+            Stdio::null()
+        } else {
+            Stdio::inherit()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?
+        .wait_with_output()
         .await?;
-    Ok(status.success())
+
+    if output.status.success() {
+        return Ok(());
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let detail = if !stderr.is_empty() { stderr } else { stdout };
+    if detail.is_empty() {
+        anyhow::bail!(
+            "pacman exited with code {}",
+            output.status.code().unwrap_or(1)
+        );
+    }
+    anyhow::bail!("pacman failed: {detail}");
 }
 
 pub async fn build(pkg_name: &str, is_verbose: bool) -> anyhow::Result<PathBuf> {
@@ -145,15 +188,7 @@ fn build_internal<'a>(
         let aur_cache_dir = crate::config::resolve_aur_cache_dir();
         tokio::fs::create_dir_all(&aur_cache_dir).await?;
 
-        let clone_name = match info(&[pkg_name]).await {
-            Ok(res) => res
-                .results
-                .into_iter()
-                .next()
-                .and_then(|p| p.package_base)
-                .unwrap_or_else(|| pkg_name.to_string()),
-            Err(_) => pkg_name.to_string(),
-        };
+        let clone_name = resolve_package_base(pkg_name).await;
         let pkg_dir = aur_cache_dir.join(&clone_name);
 
         let fetch_spinner = progress_tx
@@ -178,6 +213,7 @@ fn build_internal<'a>(
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
+                .kill_on_drop(true)
                 .status()
                 .await?
                 .success();
@@ -193,6 +229,7 @@ fn build_internal<'a>(
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
+                    .kill_on_drop(true)
                     .status()
                     .await?
                     .success()
@@ -215,6 +252,7 @@ fn build_internal<'a>(
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
+                .kill_on_drop(true)
                 .status()
                 .await?;
 
@@ -242,6 +280,7 @@ fn build_internal<'a>(
         let srcinfo_out = Command::new("makepkg")
             .arg("--printsrcinfo")
             .current_dir(&pkg_dir)
+            .kill_on_drop(true)
             .output()
             .await?;
 
@@ -260,6 +299,7 @@ fn build_internal<'a>(
             let pacman_t = Command::new("pacman")
                 .arg("-T")
                 .args(&all_deps)
+                .kill_on_drop(true)
                 .output()
                 .await?;
 
@@ -285,6 +325,7 @@ fn build_internal<'a>(
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
+                    .kill_on_drop(true)
                     .status()
                     .await
                     .is_ok_and(|s| s.success());
@@ -320,13 +361,13 @@ fn build_internal<'a>(
                 ];
                 pac_args.extend(repo_deps.iter().cloned());
 
-                let ok = run_priv_pacman(&pac_args).await?;
+                let res = run_priv_pacman(&pac_args, progress_tx.is_some()).await;
                 if let Some(sp) = install_spinner {
                     sp.finish_and_clear();
                 }
-                if !ok {
+                if let Err(e) = res {
                     anyhow::bail!(
-                        "failed to install missing build dependencies: {}",
+                        "failed to install missing build dependencies ({}): {e}",
                         repo_deps.join(" ")
                     );
                 }
@@ -335,6 +376,7 @@ fn build_internal<'a>(
             for aur_dep in aur_deps {
                 let still_missing = Command::new("pacman")
                     .args(["-T", &aur_dep])
+                    .kill_on_drop(true)
                     .status()
                     .await
                     .is_ok_and(|s| !s.success());
@@ -358,8 +400,8 @@ fn build_internal<'a>(
                     "--color=never".to_string(),
                     dep_archive.to_string_lossy().to_string(),
                 ];
-                if !run_priv_pacman(&u_args).await? {
-                    anyhow::bail!("failed to install built AUR dependency '{aur_dep}'");
+                if let Err(e) = run_priv_pacman(&u_args, progress_tx.is_some()).await {
+                    anyhow::bail!("failed to install built AUR dependency '{aur_dep}': {e}");
                 }
             }
         }
@@ -376,6 +418,7 @@ fn build_internal<'a>(
                 .stdin(Stdio::inherit())
                 .stdout(Stdio::inherit())
                 .stderr(Stdio::inherit())
+                .kill_on_drop(true)
                 .spawn()?;
 
             let status = child.wait().await?;
@@ -399,6 +442,7 @@ fn build_internal<'a>(
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
+                .kill_on_drop(true)
                 .spawn()?;
 
             let mut stdout = child
@@ -511,11 +555,13 @@ fn build_internal<'a>(
         let pkglist_out = Command::new("makepkg")
             .arg("--packagelist")
             .current_dir(&pkg_dir)
+            .kill_on_drop(true)
             .output()
             .await?;
 
         if pkglist_out.status.success()
-            && let Some(path) = select_built_archive(&String::from_utf8_lossy(&pkglist_out.stdout))
+            && let Some(path) =
+                select_built_archive(&String::from_utf8_lossy(&pkglist_out.stdout), pkg_name)
         {
             return Ok(path);
         }
@@ -597,12 +643,23 @@ pkgbase = demo
         std::fs::create_dir_all(&dir).unwrap();
 
         let debug_pkg = dir.join("demo-debug-1.0-1-x86_64.pkg.tar.zst");
+        let sibling_pkg = dir.join("demo-common-1.0-1-x86_64.pkg.tar.zst");
         let main_pkg = dir.join("demo-1.0-1-x86_64.pkg.tar.zst");
         std::fs::write(&debug_pkg, b"dbg").unwrap();
+        std::fs::write(&sibling_pkg, b"common").unwrap();
         std::fs::write(&main_pkg, b"main").unwrap();
 
-        let packagelist = format!("{}\n{}\n", debug_pkg.display(), main_pkg.display());
-        assert_eq!(select_built_archive(&packagelist), Some(main_pkg));
+        let packagelist = format!(
+            "{}\n{}\n{}\n",
+            debug_pkg.display(),
+            sibling_pkg.display(),
+            main_pkg.display()
+        );
+        assert_eq!(select_built_archive(&packagelist, "demo"), Some(main_pkg));
+        assert_eq!(
+            select_built_archive(&packagelist, "demo-common"),
+            Some(sibling_pkg)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
