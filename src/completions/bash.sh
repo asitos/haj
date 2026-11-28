@@ -99,7 +99,7 @@ _haj_completions() {
 
     # Complete global options if they start with -
     if [[ "$cur" == -* ]]; then
-        opts="-a --aur -r --repo -y --noconfirm -n --needed -i --ignore -c --config --root -v --verbose -d --dry-run -V --version -h --help"
+        opts="-a --aur -r --repo --from -y --noconfirm -n --needed -i --ignore -c --config --root -v --verbose -d --dry-run -V --version -h --help"
         COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
         return 0
     fi

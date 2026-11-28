@@ -1015,10 +1015,7 @@ pub async fn run(backend_pkg_mgr: &dyn crate::backend::traits::PackageManager) -
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
-    if let Err(err) = res {
-        println!("{err:?}");
-    }
-    std::process::exit(0);
+    res
 }
 
 fn format_elapsed_ago(ts: i64, now: i64) -> String {

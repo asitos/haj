@@ -18,7 +18,7 @@ pub enum CompletionShell {
 #[command(
     name = "haj",
     author = "asitos",
-    version = "0.3.3",
+    version,
     about = "the beautiful, cross-distro package manager and tui.",
     long_about = None,
     disable_version_flag = true,

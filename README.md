@@ -146,6 +146,10 @@ Server = https://asitos.github.io/blaharch-repo/$arch
 
 then just sync and install normally (or update `haj` if it is already installed):
 
+```bash
+sudo pacman -Syu haj
+```
+
 
 ### source release bundle
 
@@ -343,12 +347,11 @@ exec zsh
 
 [general]
 animations = true
-theme = "catppuccin"
 aur_only = false
 repo_only = false
 build_dir = "~/.cache/haj/aur"
 diff_prog = "vimdiff"
-privilege_cmd = "auto" # "auto" picks doas/run0/pkexec/sudo, or set e.g. "doas" / "sudo"
+# privilege_cmd = "doas" # leave unset (or omit) to auto-detect sudo/doas/run0/pkexec
 verbose = false
 ```
 *more config options are currently under work*

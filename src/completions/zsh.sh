@@ -56,6 +56,7 @@ _haj() {
     _arguments -C \
         '(-a --aur)'{-a,--aur}'[restrict operations to the aur]' \
         '(-r --repo)'{-r,--repo}'[restrict operations to arch repositories]' \
+        '--from[restrict operations to source]:source:(aur repo repos)' \
         '(-y --noconfirm)'{-y,--noconfirm}'[bypass all confirmation prompts]' \
         '(-n --needed)'{-n,--needed}'[do not reinstall up-to-date packages]' \
         '(-i --ignore)'{-i,--ignore}'[ignore a package upgrade]' \

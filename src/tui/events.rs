@@ -653,6 +653,29 @@ fn maybe_trigger_aur_search(app: &mut App, tx: &mpsc::Sender<TuiEvent>, force: b
         }
     });
 }
+fn draw_ui<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> Result<()>
+where
+    <B as Backend>::Error: Send + Sync + 'static,
+{
+    terminal.draw(|f| {
+        match app.screen {
+            CurrentScreen::Dashboard => dashboard::render(f, app),
+            CurrentScreen::Browser => browser::render(f, app),
+            CurrentScreen::News => news::render(f, app),
+            CurrentScreen::Stats => stats::render(f, app),
+            CurrentScreen::History => history::render(f, app),
+            CurrentScreen::Groups => groups::render(f, app),
+        }
+        transaction::render_popup(f, app);
+        transaction::render_confirm_popup(f, app);
+
+        if app.show_help {
+            help::render_popup(f);
+        }
+    })?;
+    Ok(())
+}
+
 pub async fn run_app<B: Backend>(
     terminal: &mut Terminal<B>,
     app: &mut App,
@@ -775,26 +798,12 @@ where
     });
 
     loop {
+        draw_ui(terminal, app)?;
         if app.needs_refresh {
             app.needs_refresh = false;
             app.do_refresh(backend_pkg_mgr).await;
+            draw_ui(terminal, app)?;
         }
-        terminal.draw(|f| {
-            match app.screen {
-                CurrentScreen::Dashboard => dashboard::render(f, app),
-                CurrentScreen::Browser => browser::render(f, app),
-                CurrentScreen::News => news::render(f, app),
-                CurrentScreen::Stats => stats::render(f, app),
-                CurrentScreen::History => history::render(f, app),
-                CurrentScreen::Groups => groups::render(f, app),
-            }
-            transaction::render_popup(f, app);
-            transaction::render_confirm_popup(f, app);
-
-            if app.show_help {
-                help::render_popup(f);
-            }
-        })?;
 
         if let Some(event) = rx.recv().await {
             match event {

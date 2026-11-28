@@ -61,6 +61,7 @@ complete -c haj -f
 
 complete -c haj -s a -l aur -d 'restrict operations to the aur'
 complete -c haj -s r -l repo -d 'restrict operations to arch repositories'
+complete -c haj -l from -x -a 'aur repo' -d 'restrict source'
 complete -c haj -s y -l noconfirm -d 'bypass all confirmation prompts'
 complete -c haj -s n -l needed -d 'do not reinstall up-to-date packages'
 complete -c haj -s i -l ignore -d 'ignore a package upgrade (comma-separated)'
