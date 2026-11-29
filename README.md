@@ -47,7 +47,7 @@ supports:
 - **native package browser:** browse repositories, inspect dependencies, installed files, package metadata and groups entirely inside the tui with asynchronous lazy loading.
 - **interactive search-install:** type a naked query (e.g., `haj discord`) to display a numbered table of matching packages (`--aur` / `--repo` on pacman distros). Select numbers (e.g., `1 3`) to queue them instantly.
 - **aur PKGBUILD auditing:** press `v` during the aur pre-transaction prompt to inspect the live `PKGBUILD` via a fast shallow clone, opens right inside your default text editor like neovim.
-- **arch news safety guard:** on arch systems before running `haj jump`, pings the official Arch rss feed and warns with a prominent red banner if a recent post requires manual intervention.
+- **arch news & atomic upgrade guard:** on arch systems, `haj upgrade` / `haj jump` checks updates safely without mutating sync databases (`checkupdates`), warns via the official Arch rss feed if recent posts require manual intervention, and upgrades atomically via `pacman -Syu`.
 - **system overview (`stats`):** a clean status dashboard tracking package counts, explicit vs. dependency splits, cache sizes, update counts, and system health at a glance.
 - **the cargo/bun aesthetic:** no more jagged progress bars or walls of text. `haj` parses native output streams in real-time, displaying a single, elegant progress spinner and clean transaction summaries.
 - **pure-rust portability:** builds out of the box with `rustls` (no OpenSSL dependency) and `--no-default-features` anywhere on linux without `libalpm`.
@@ -151,18 +151,17 @@ sudo pacman -Syu haj
 ```
 
 
-### source release bundle
+### prebuilt release archive
 
-every source release includes the exact `display3d` source required by haj under `third_party/display3d`. build and install both binaries:
+download the latest release archive (`haj-<version>-x86_64-linux.tar.gz`) containing `haj`, `haj.1`, and shell completions from GitHub Releases:
 
 ```bash
-tar -xzf haj-<version>-source.tar.gz
-cd haj-<version>-source
-cargo build --release --manifest-path third_party/display3d/Cargo.toml
-sudo install -Dm755 third_party/display3d/target/release/display3d /usr/bin/display3d
-cargo build --release
-sudo install -Dm755 target/release/haj /usr/bin/haj
+tar -xzf haj-<version>-x86_64-linux.tar.gz
+sudo install -Dm755 haj /usr/local/bin/haj
+sudo install -Dm644 haj.1 /usr/local/share/man/man1/haj.1
 ```
+
+optionally install `display3d` (`cargo install display3d`) for the 3D rotating shark animation in `haj tui`.
 
 ## docker
 
@@ -227,7 +226,7 @@ docker run --rm -it \
 - `-r`, `--repo` : restrict operations to arch repositories.
 - `--from <source>` : restrict operations to `aur` or `repo`.
 - `-y`, `--noconfirm` : bypass all confirmation prompts.
-- `-n`, `--needed` : do not reinstall up-to-date packages.
+- `-n`, `--needed` : do not reinstall up-to-date packages (skips up-to-date AUR builds too).
 - `-i`, `--ignore <pkg>` : ignore a package upgrade (comma-separated: pkg1,pkg2).
 - `-c`, `--config <path>` : specify an alternate package manager config file (`pacman.conf`, `dnf.conf`).
 - `--root <path>` : specify an alternate installation root.
@@ -290,9 +289,15 @@ haj -d drop firefox
 
 ## shell autocompletion
 
-`haj` supports shell autocompletion for **bash**, **zsh**, and **fish**, available in the releases tab assets after v0.2.8 onwards.
+`haj` supports shell autocompletion for **bash**, **zsh**, and **fish**, generated directly via `haj completions <shell>` or downloaded from release assets:
 
-```
+```bash
+# generate directly from haj
+haj completions bash > haj.bash
+haj completions zsh > _haj
+haj completions fish > haj.fish
+
+# or download tarball from latest release
 cd ~/.config/haj
 curl -sSL https://github.com/asitos/haj/releases/latest/download/completions.tar.gz | tar -xz
 ```
@@ -359,9 +364,9 @@ verbose = false
 ##  for nerds
 `haj` is built with a focus on memory safety, zero-cost abstractions, and concurrent execution.
 
-* **asynchronous pty parsing:** uses `tokio` to spawn non-blocking pseudo-terminals, capturing and formatting `pacman`'s c-level standard streams in real-time without deadlocking background workers.
+* **asynchronous stream parsing:** uses `tokio` non-blocking subprocess streams to parse and format `pacman`, `apt`, and `dnf` output cleanly in real-time without deadlocking background workers.
 
-* **ffi & memory safety:** utilizes `alpm.rs` to interface with arch linux's `libalpm`. database locks are explicitly managed and safely dropped from memory before handing state mutation over to external processes.
+* **ffi & lock safety:** utilizes `alpm.rs` (when `pacman` feature is enabled) for fast read queries against `libalpm`, drops read handles cleanly, and leaves `db.lck` management to `pacman`.
 
 * **dag traversal:** the `orphan` detection engine completely avoids bash scripting, instead traversing the system's directed acyclic graph (dag) directly in memory via c-bindings to calculate unneeded dependencies in microseconds.
 
