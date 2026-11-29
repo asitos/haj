@@ -2,7 +2,6 @@ use crate::backend::traits::{
     ConflictInfo, HistoryEntry, InstallSummary, LogEntry, PackageDetails, TransactionAction,
 };
 use crate::core::package::PackageModel;
-use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) fn strip_rpm_arch(name_arch: &str) -> String {
@@ -28,97 +27,6 @@ pub fn detect_dnf_flavor(has_dnf5_bin: bool, version_stdout: &str) -> (&'static 
     } else {
         ("dnf", false)
     }
-}
-
-#[derive(Deserialize)]
-struct Dnf5RepoqueryEntry {
-    name: String,
-    #[serde(default)]
-    evr: Option<String>,
-    #[serde(default)]
-    epoch: Option<String>,
-    #[serde(default)]
-    version: Option<String>,
-    #[serde(default)]
-    release: Option<String>,
-    #[serde(default, alias = "repo_name", alias = "from_repo")]
-    reponame: Option<String>,
-    #[serde(default, alias = "install_size", alias = "size")]
-    install_size: Option<u64>,
-    #[serde(default)]
-    summary: Option<String>,
-    #[serde(default)]
-    requires: Vec<String>,
-    #[serde(default)]
-    recommends: Vec<String>,
-}
-
-impl Dnf5RepoqueryEntry {
-    fn version_string(&self) -> String {
-        if let Some(ref evr) = self.evr {
-            return normalize_evr(evr);
-        }
-        let v = self.version.as_deref().unwrap_or("0");
-        let r = self.release.as_deref().unwrap_or("0");
-        match self.epoch.as_deref() {
-            Some(e) if !e.is_empty() && e != "0" && e != "(none)" => format!("{e}:{v}-{r}"),
-            _ => format!("{v}-{r}"),
-        }
-    }
-}
-
-pub fn parse_dnf5_repoquery_json(stdout: &str, installed: &HashSet<String>) -> Vec<PackageModel> {
-    let Ok(entries) = serde_json::from_str::<Vec<Dnf5RepoqueryEntry>>(stdout) else {
-        return Vec::new();
-    };
-    entries
-        .into_iter()
-        .map(|e| {
-            let version = e.version_string();
-            let repo = e
-                .reponame
-                .filter(|r| !r.is_empty())
-                .unwrap_or_else(|| "dnf".to_string());
-            let is_installed = installed.contains(&e.name) || repo == "@System";
-            PackageModel {
-                name: e.name,
-                version,
-                repo,
-                is_installed,
-                is_upgradable: false,
-                size_mb: e.install_size.unwrap_or(0) as f64 / 1_048_576.0,
-                desc: e.summary,
-            }
-        })
-        .collect()
-}
-
-pub fn parse_dnf5_details_json(stdout: &str) -> Option<PackageDetails> {
-    let entries = serde_json::from_str::<Vec<Dnf5RepoqueryEntry>>(stdout).ok()?;
-    let e = entries.into_iter().next()?;
-    let repo = e
-        .reponame
-        .clone()
-        .filter(|r| !r.is_empty())
-        .unwrap_or_else(|| "dnf".to_string());
-    let version = e.version_string();
-    let is_installed = repo == "@System";
-    Some(PackageDetails {
-        package: PackageModel {
-            name: e.name,
-            version,
-            repo,
-            is_installed,
-            is_upgradable: false,
-            size_mb: e.install_size.unwrap_or(0) as f64 / 1_048_576.0,
-            desc: e.summary,
-        },
-        install_reason: None,
-        depends: e.requires,
-        required_by: Vec::new(),
-        opt_depends: e.recommends,
-        votes: None,
-    })
 }
 
 pub fn parse_dnf4_repoquery(stdout: &str, installed: &HashSet<String>) -> Vec<PackageModel> {
@@ -242,8 +150,8 @@ pub fn parse_dnf_info_details(stdout: &str, package: &str) -> Option<PackageDeta
                 "Name" if name.is_empty() => name = val.to_string(),
                 "Version" if version.is_empty() => version = val.to_string(),
                 "Release" if release.is_empty() => release = val.to_string(),
-                "Repository" | "From repo" => {
-                    if !val.is_empty() {
+                "Repository" | "From repo" | "From repository" => {
+                    if repo.is_empty() && !val.is_empty() && val != "<unknown>" {
                         repo = val.to_string();
                     }
                 }
@@ -574,24 +482,43 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_dnf5_repoquery_json_and_details() {
-        let json = r#"[
-            {"name":"ripgrep","evr":"14.1.0-1.fc41","reponame":"fedora","install_size":4194304,"summary":"Line oriented search tool","requires":["libc.so.6"],"recommends":["git"]},
-            {"name":"htop","epoch":"0","version":"3.3.0","release":"2.fc41","reponame":"updates","install_size":524288,"summary":"Interactive process viewer"}
-        ]"#;
+    fn test_parse_dnf5_info_details_and_repoquery_qf() {
+        let info = "\
+Installed packages
+Name            : bash
+Epoch           : 0
+Version         : 5.2.32
+Release         : 1.fc41
+Architecture    : x86_64
+Installed size  : 8.1 MiB
+From repository : <unknown>
+Summary         : The GNU Bourne Again shell
+";
+        let det = parse_dnf_info_details(info, "bash").unwrap();
+        assert_eq!(det.package.name, "bash");
+        assert_eq!(det.package.version, "5.2.32-1.fc41");
+        assert_eq!(det.package.repo, "dnf");
+        assert!((det.package.size_mb - 8.1).abs() < 0.01);
+
+        let info_repo = "\
+Available packages
+Name            : ripgrep
+Version         : 14.1.0
+Release         : 1.fc41
+Size            : 4.0 MiB
+From repository : fedora
+Summary         : Line oriented search tool
+";
+        let det_repo = parse_dnf_info_details(info_repo, "ripgrep").unwrap();
+        assert_eq!(det_repo.package.repo, "fedora");
+
+        let qf_out = "ripgrep\t14.1.0-1.fc41\tfedora\t4194304\tLine oriented search tool\n";
         let installed = HashSet::from(["ripgrep".to_string()]);
-        let pkgs = parse_dnf5_repoquery_json(json, &installed);
-        assert_eq!(pkgs.len(), 2);
-        assert_eq!(pkgs[0].name, "ripgrep");
+        let pkgs = parse_dnf4_repoquery(qf_out, &installed);
+        assert_eq!(pkgs.len(), 1);
         assert!(pkgs[0].is_installed);
         assert_eq!(pkgs[0].repo, "fedora");
         assert!((pkgs[0].size_mb - 4.0).abs() < 0.01);
-        assert_eq!(pkgs[1].version, "3.3.0-2.fc41");
-        assert!(!pkgs[1].is_installed);
-
-        let det = parse_dnf5_details_json(json).unwrap();
-        assert_eq!(det.depends, vec!["libc.so.6"]);
-        assert_eq!(det.opt_depends, vec!["git"]);
     }
 
     #[test]

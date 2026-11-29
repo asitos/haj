@@ -113,25 +113,14 @@ impl DnfBackend {
         pattern: &str,
         installed: &HashSet<String>,
     ) -> Result<Vec<PackageModel>, BackendError> {
-        if self.is_dnf5 {
-            let output = self
-                .cmd()
-                .args(["repoquery", "--json", pattern])
-                .output()
-                .await
-                .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            return Ok(parser::parse_dnf5_repoquery_json(&stdout, installed));
-        }
-
+        let qf = if self.is_dnf5 {
+            "%{name}\t%{evr}\t%{reponame}\t%{installsize}\t%{summary}\n"
+        } else {
+            "%{name}\t%{epoch}:%{version}-%{release}\t%{reponame}\t%{size}\t%{summary}\n"
+        };
         let output = self
             .cmd()
-            .args([
-                "repoquery",
-                "--qf",
-                "%{name}\t%{epoch}:%{version}-%{release}\t%{reponame}\t%{size}\t%{summary}\n",
-                pattern,
-            ])
+            .args(["repoquery", "--qf", qf, pattern])
             .output()
             .await
             .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
@@ -169,16 +158,7 @@ impl PackageManager for DnfBackend {
 
     async fn details(&self, package: &str) -> Result<Option<PackageDetails>, BackendError> {
         let (dnf_res, rpm_q, rpm_req, rpm_rdep, user_set) = tokio::join!(
-            async {
-                if self.is_dnf5 {
-                    self.cmd()
-                        .args(["repoquery", "--json", package])
-                        .output()
-                        .await
-                } else {
-                    self.cmd().args(["info", package]).output().await
-                }
-            },
+            self.cmd().args(["info", package]).output(),
             Command::new("rpm")
                 .env("LC_ALL", "C.UTF-8")
                 .args([
@@ -203,11 +183,7 @@ impl PackageManager for DnfBackend {
             && out.status.success()
         {
             let stdout = String::from_utf8_lossy(&out.stdout);
-            if self.is_dnf5 {
-                parser::parse_dnf5_details_json(&stdout)
-            } else {
-                parser::parse_dnf_info_details(&stdout, package)
-            }
+            parser::parse_dnf_info_details(&stdout, package)
         } else {
             None
         };
