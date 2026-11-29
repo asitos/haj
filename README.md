@@ -70,10 +70,6 @@ yay -S haj
 paru -S haj
 ```
 
-```bash
-sudo pacman -Syu haj
-```
-
 ### nix
 
 install or run `haj` directly with nix flakes (builds with pure-cli fallback by default to avoid `libalpm` version skew):
