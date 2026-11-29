@@ -371,13 +371,13 @@ pub async fn process_installation_with_opts(
                     let success_msg = if is_update {
                         format!(
                             "{} updated successfully ({}).",
-                            pkg.magenta().bold(),
+                            pkg.as_str().magenta().bold(),
                             aur_ver.dim()
                         )
                     } else {
                         format!(
                             "{} installed successfully ({}).",
-                            pkg.magenta().bold(),
+                            pkg.as_str().magenta().bold(),
                             aur_ver.dim()
                         )
                     };
@@ -402,6 +402,8 @@ pub async fn process_installation_with_opts(
                             .is_err()
                             {
                                 had_aur_error = true;
+                            } else if !cli.dry_run {
+                                crate::core::aur::record_devel_installed(&pkg, &pkg_path).await;
                             }
                         }
                         Err(e) => {

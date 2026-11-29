@@ -1,8 +1,9 @@
 use crossterm::style::Stylize;
-use serde::Deserialize;
-use std::collections::HashSet;
-use std::path::PathBuf;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
@@ -480,10 +481,7 @@ fn build_internal<'a>(
                         let clean = current_line.trim();
                         if clean.starts_with("==> Making package:") {
                             if let Some(ref sp) = build_spinner {
-                                sp.set_message(format!(
-                                    "{} initializing build environment...",
-                                    "::".blue()
-                                ));
+                                sp.set_message("initializing build environment...".to_string());
                             }
                             emit_progress(
                                 progress_tx,
@@ -493,10 +491,7 @@ fn build_internal<'a>(
                             .await;
                         } else if clean.starts_with("==> Retrieving sources") {
                             if let Some(ref sp) = build_spinner {
-                                sp.set_message(format!(
-                                    "{} downloading source code...",
-                                    "::".blue()
-                                ));
+                                sp.set_message("downloading source code...".to_string());
                             }
                             emit_progress(
                                 progress_tx,
@@ -507,8 +502,7 @@ fn build_internal<'a>(
                         } else if clean.starts_with("==> Starting build()") {
                             if let Some(ref sp) = build_spinner {
                                 sp.set_message(format!(
-                                    "{} compiling {} (this may take a while)...",
-                                    "::".blue(),
+                                    "compiling {} (this may take a while)...",
                                     pkg_name.bold()
                                 ));
                             }
@@ -520,7 +514,7 @@ fn build_internal<'a>(
                             .await;
                         } else if clean.starts_with("==> Starting package()") {
                             if let Some(ref sp) = build_spinner {
-                                sp.set_message(format!("{} packaging binary...", "::".blue()));
+                                sp.set_message("packaging binary...".to_string());
                             }
                             emit_progress(
                                 progress_tx,
@@ -613,6 +607,361 @@ pub fn is_newer(remote: &str, local: &str) -> bool {
     crate::core::pacman::vercmp(remote, local) == std::cmp::Ordering::Greater
 }
 
+pub fn is_git_package(name: &str) -> bool {
+    name.ends_with("-git")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GitSource {
+    pub url: String,
+    pub git_ref: String,
+    pub dir_name: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct DevelEntry {
+    version: String,
+    commits: Vec<TrackedGitCommit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct TrackedGitCommit {
+    url: String,
+    git_ref: String,
+    sha: String,
+}
+
+pub(crate) fn parse_srcinfo_git_sources(srcinfo: &str, arch: &str) -> Vec<GitSource> {
+    let arch_source_key = format!("source_{arch}");
+    let mut sources = Vec::new();
+    let mut seen = HashSet::new();
+
+    for raw in srcinfo.lines() {
+        let Some((key, val)) = raw.trim().split_once(" = ") else {
+            continue;
+        };
+        let key = key.trim();
+        if key != "source" && key != arch_source_key {
+            continue;
+        }
+        let val = val.trim();
+        let (alias, uri) = match val.split_once("::") {
+            Some((left, right)) if !left.contains("://") => {
+                (Some(left.trim().to_string()), right.trim())
+            }
+            _ => (None, val),
+        };
+        let (base, frag) = uri.split_once('#').unwrap_or((uri, ""));
+        let repo_url = if let Some(rest) = base.strip_prefix("git+") {
+            rest
+        } else if base.starts_with("git://") {
+            base
+        } else {
+            continue;
+        };
+        let clean_url = repo_url.split('?').next().unwrap_or(repo_url).trim();
+        if clean_url.is_empty() {
+            continue;
+        }
+
+        let frag_clean = frag.split('?').next().unwrap_or(frag).trim();
+        if frag_clean.starts_with("commit=") || frag_clean.starts_with("tag=") {
+            continue;
+        }
+        let git_ref = if let Some(branch) = frag_clean.strip_prefix("branch=") {
+            let b = branch.trim();
+            if b.is_empty() {
+                "HEAD".to_string()
+            } else {
+                format!("refs/heads/{b}")
+            }
+        } else {
+            "HEAD".to_string()
+        };
+
+        let dir_name = alias.filter(|a| !a.is_empty()).or_else(|| {
+            clean_url
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .map(|s| s.strip_suffix(".git").unwrap_or(s).to_string())
+                .filter(|s| !s.is_empty())
+        });
+
+        let key_pair = (clean_url.to_string(), git_ref.clone());
+        if seen.insert(key_pair) {
+            sources.push(GitSource {
+                url: clean_url.to_string(),
+                git_ref,
+                dir_name,
+            });
+        }
+    }
+    sources
+}
+
+pub(crate) fn extract_git_hash_from_version(ver: &str) -> Option<String> {
+    let no_epoch = ver.split_once(':').map_or(ver, |(_, rest)| rest);
+    let base = no_epoch.rsplit_once('-').map_or(no_epoch, |(b, _)| b);
+    for seg in base.split(['.', '_', '+', '-']).rev() {
+        let (had_g, hex) = if let Some(rest) = seg.strip_prefix('g') {
+            (true, rest)
+        } else {
+            (false, seg)
+        };
+        if hex.len() >= 7
+            && hex.len() <= 40
+            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+            && (had_g || hex.bytes().any(|b| matches!(b, b'a'..=b'f' | b'A'..=b'F')))
+        {
+            return Some(hex.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn devel_state_path() -> PathBuf {
+    std::env::var("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .ok()
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| {
+            std::env::var("HOME")
+                .map(|h| PathBuf::from(h).join(".local/share"))
+                .ok()
+        })
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("haj")
+        .join("devel.json")
+}
+
+fn load_devel_state() -> HashMap<String, DevelEntry> {
+    let path = devel_state_path();
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<HashMap<String, DevelEntry>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_devel_state(state: &HashMap<String, DevelEntry>) {
+    let path = devel_state_path();
+    if let Some(parent) = path.parent()
+        && std::fs::create_dir_all(parent).is_err()
+    {
+        return;
+    }
+    if let Ok(json) = serde_json::to_string_pretty(state) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+async fn fetch_srcinfo_for_base(pkg_base: &str) -> Option<String> {
+    if let Ok(client) = aur_client() {
+        let url = format!("https://aur.archlinux.org/cgit/aur.git/plain/.SRCINFO?h={pkg_base}");
+        if let Ok(Ok(resp)) =
+            tokio::time::timeout(Duration::from_secs(10), client.get(url).send()).await
+            && resp.status().is_success()
+            && let Ok(text) = resp.text().await
+            && text.contains("pkgbase =")
+        {
+            return Some(text);
+        }
+    }
+    let cached = crate::config::resolve_aur_cache_dir()
+        .join(pkg_base)
+        .join(".SRCINFO");
+    tokio::fs::read_to_string(cached).await.ok()
+}
+
+async fn ls_remote_commit(url: &str, git_ref: &str) -> Option<String> {
+    let cmd_fut = Command::new("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["ls-remote", url, git_ref])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(10), cmd_fut)
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    stdout
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().next())
+        .filter(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
+}
+
+async fn resolve_local_or_remote_commit(pkg_dir: Option<&Path>, src: &GitSource) -> Option<String> {
+    if let Some(dir) = pkg_dir
+        && let Some(ref sub) = src.dir_name
+    {
+        let repo_dir = dir.join(sub);
+        if repo_dir.exists()
+            && let Ok(out) = Command::new("git")
+                .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", &src.git_ref])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .output()
+                .await
+            && out.status.success()
+        {
+            let sha = String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .to_ascii_lowercase();
+            if sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Some(sha);
+            }
+        }
+    }
+    ls_remote_commit(&src.url, &src.git_ref).await
+}
+
+async fn collect_git_commits(
+    sources: &[GitSource],
+    pkg_dir: Option<&Path>,
+) -> Vec<TrackedGitCommit> {
+    let mut commits = Vec::new();
+    for src in sources {
+        if let Some(sha) = resolve_local_or_remote_commit(pkg_dir, src).await {
+            commits.push(TrackedGitCommit {
+                url: src.url.clone(),
+                git_ref: src.git_ref.clone(),
+                sha,
+            });
+        }
+    }
+    commits
+}
+
+fn detect_git_update_label(
+    local_ver: &str,
+    recorded: Option<&DevelEntry>,
+    live_commits: &[TrackedGitCommit],
+) -> Option<String> {
+    let primary = live_commits.first()?;
+    let short = &primary.sha[..primary.sha.len().min(7)];
+
+    if let Some(entry) = recorded
+        && entry.version == local_ver
+        && !entry.commits.is_empty()
+    {
+        let changed = live_commits.iter().any(|live| {
+            entry
+                .commits
+                .iter()
+                .find(|saved| saved.url == live.url && saved.git_ref == live.git_ref)
+                .is_none_or(|saved| saved.sha != live.sha)
+        });
+        return changed.then(|| format!("latest ({short})"));
+    }
+
+    if let Some(local_hex) = extract_git_hash_from_version(local_ver) {
+        if primary.sha.starts_with(&local_hex) {
+            return None;
+        }
+        return Some(format!("latest ({short})"));
+    }
+
+    Some(format!("latest ({short})"))
+}
+
+/// Check installed `-git` packages `(pkg_name, pkg_base, local_ver)` for upstream git commits.
+pub async fn check_git_updates(candidates: &[(String, String, String)]) -> HashMap<String, String> {
+    if candidates.is_empty() {
+        return HashMap::new();
+    }
+
+    let state = std::sync::Arc::new(load_devel_state());
+    let mut bases: Vec<String> = candidates
+        .iter()
+        .map(|(_, base, _)| base.clone())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    bases.sort();
+
+    let mut base_tasks = tokio::task::JoinSet::new();
+    for base in bases {
+        base_tasks.spawn(async move {
+            let commits = match fetch_srcinfo_for_base(&base).await {
+                Some(srcinfo) => {
+                    let sources = parse_srcinfo_git_sources(&srcinfo, std::env::consts::ARCH);
+                    collect_git_commits(&sources, None).await
+                }
+                None => Vec::new(),
+            };
+            (base, commits)
+        });
+    }
+
+    let mut commits_by_base: HashMap<String, Vec<TrackedGitCommit>> = HashMap::new();
+    while let Some(res) = base_tasks.join_next().await {
+        if let Ok((base, commits)) = res {
+            commits_by_base.insert(base, commits);
+        }
+    }
+
+    let mut updates = HashMap::new();
+    for (name, base, local_ver) in candidates {
+        if let Some(live_commits) = commits_by_base.get(base)
+            && let Some(label) = detect_git_update_label(local_ver, state.get(name), live_commits)
+        {
+            updates.insert(name.clone(), label);
+        }
+    }
+    updates
+}
+
+/// Record upstream git commits for an installed `-git` package after `pacman -U` succeeds.
+pub async fn record_devel_installed(pkg_name: &str, archive_path: &Path) {
+    if !is_git_package(pkg_name) {
+        return;
+    }
+    let Some(fname) = archive_path.file_name().and_then(|s| s.to_str()) else {
+        return;
+    };
+    let Some((_, built_ver)) = crate::core::downgrade::parse_package_filename(fname) else {
+        return;
+    };
+
+    let pkg_base = resolve_package_base(pkg_name).await;
+    let pkg_dir = crate::config::resolve_aur_cache_dir().join(&pkg_base);
+    let srcinfo = match tokio::fs::read_to_string(pkg_dir.join(".SRCINFO")).await {
+        Ok(s) => s,
+        Err(_) => match fetch_srcinfo_for_base(&pkg_base).await {
+            Some(s) => s,
+            None => return,
+        },
+    };
+    let sources = parse_srcinfo_git_sources(&srcinfo, std::env::consts::ARCH);
+    if sources.is_empty() {
+        return;
+    }
+    let commits = collect_git_commits(&sources, Some(&pkg_dir)).await;
+    if commits.is_empty() {
+        return;
+    }
+
+    let mut state = load_devel_state();
+    state.insert(
+        pkg_name.to_string(),
+        DevelEntry {
+            version: built_ver.to_string(),
+            commits,
+        },
+    );
+    save_devel_state(&state);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -661,5 +1010,84 @@ pkgbase = demo
             Some(sibling_pkg)
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_parse_srcinfo_git_sources_and_hash_extraction() {
+        let srcinfo = "\
+pkgbase = uutils-coreutils-git
+\tsource = uutils-coreutils::git+https://github.com/uutils/coreutils.git
+\tsource_x86_64 = git+https://example.org/extra.git#branch=next?signed
+\tsource = pinned::git+https://example.org/pinned.git#tag=v1.0
+\tsource = https://example.org/release.tar.gz
+";
+        let sources = parse_srcinfo_git_sources(srcinfo, "x86_64");
+        assert_eq!(
+            sources,
+            vec![
+                GitSource {
+                    url: "https://github.com/uutils/coreutils.git".into(),
+                    git_ref: "HEAD".into(),
+                    dir_name: Some("uutils-coreutils".into()),
+                },
+                GitSource {
+                    url: "https://example.org/extra.git".into(),
+                    git_ref: "refs/heads/next".into(),
+                    dir_name: Some("extra".into()),
+                },
+            ]
+        );
+
+        assert_eq!(
+            extract_git_hash_from_version("0.12.0.r1207.ge53e993-1"),
+            Some("e53e993".into())
+        );
+        assert_eq!(
+            extract_git_hash_from_version("257.42648f9-1"),
+            Some("42648f9".into())
+        );
+        assert_eq!(extract_git_hash_from_version("20261129.r12-1"), None);
+    }
+
+    #[test]
+    fn test_detect_git_update_label_cases() {
+        let live = vec![TrackedGitCommit {
+            url: "https://github.com/uutils/coreutils.git".into(),
+            git_ref: "HEAD".into(),
+            sha: "abcdef1234567890abcdef1234567890abcdef12".into(),
+        }];
+
+        // Same hash in local version without saved state -> up to date.
+        assert_eq!(
+            detect_git_update_label("0.12.0.r1207.gabcdef1-1", None, &live),
+            None
+        );
+        // Different hash in local version without saved state -> update available.
+        assert_eq!(
+            detect_git_update_label("0.12.0.r1200.ge53e993-1", None, &live),
+            Some("latest (abcdef1)".into())
+        );
+        // Recorded commit matches live commit -> up to date even without hash in pkgver.
+        let saved_same = DevelEntry {
+            version: "20261129.r12-1".into(),
+            commits: live.clone(),
+        };
+        assert_eq!(
+            detect_git_update_label("20261129.r12-1", Some(&saved_same), &live),
+            None
+        );
+        // Recorded commit changed -> update available.
+        let saved_old = DevelEntry {
+            version: "20261129.r12-1".into(),
+            commits: vec![TrackedGitCommit {
+                url: "https://github.com/uutils/coreutils.git".into(),
+                git_ref: "HEAD".into(),
+                sha: "1111111234567890abcdef1234567890abcdef12".into(),
+            }],
+        };
+        assert_eq!(
+            detect_git_update_label("20261129.r12-1", Some(&saved_old), &live),
+            Some("latest (abcdef1)".into())
+        );
     }
 }

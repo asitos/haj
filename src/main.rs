@@ -547,7 +547,7 @@ async fn main() -> anyhow::Result<()> {
                                     &format!("updating {}...", name.clone().magenta().bold()),
                                     &format!(
                                         "{} updated ({}).",
-                                        name.magenta().bold(),
+                                        name.as_str().magenta().bold(),
                                         new_ver.dim()
                                     ),
                                     false,
@@ -557,6 +557,9 @@ async fn main() -> anyhow::Result<()> {
                                 .is_err()
                                 {
                                     aur_failed = true;
+                                } else {
+                                    crate::core::aur::record_devel_installed(&name, &pkg_path)
+                                        .await;
                                 }
                             }
                             Err(e) => {

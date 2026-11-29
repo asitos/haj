@@ -587,6 +587,7 @@ fn spawn_transaction_sequence(
                                 let _ = tx_channel.send(TuiEvent::CloseTransaction).await;
                                 return;
                             }
+                            crate::core::aur::record_devel_installed(&pkg, &pkg_path).await;
                         }
                         Err(e) => {
                             let _ = tx_channel

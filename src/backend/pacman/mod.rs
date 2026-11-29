@@ -315,15 +315,35 @@ impl PackageManager for PacmanBackend {
             .collect();
 
         let mut resolved = Vec::new();
+        let mut git_candidates = Vec::new();
         for &pkg in packages {
             if let Some(r) = by_name.remove(pkg) {
                 let local_ver = local_versions.get(pkg).cloned();
                 let is_update = local_ver
                     .as_ref()
                     .is_some_and(|lv| crate::core::aur::is_newer(&r.version, lv));
+                if !is_update
+                    && crate::core::aur::is_git_package(&r.name)
+                    && let Some(ref lv) = local_ver
+                {
+                    let base = r.package_base.unwrap_or_else(|| r.name.clone());
+                    git_candidates.push((r.name.clone(), base, lv.clone()));
+                }
                 resolved.push((r.name, r.version, is_update, local_ver));
             } else {
                 return Err(BackendError::NotFound(pkg.to_string()));
+            }
+        }
+
+        if !git_candidates.is_empty() {
+            let git_updates = crate::core::aur::check_git_updates(&git_candidates).await;
+            for item in &mut resolved {
+                if !item.2
+                    && let Some(new_label) = git_updates.get(&item.0)
+                {
+                    item.1 = new_label.clone();
+                    item.2 = true;
+                }
             }
         }
         Ok(ExternalResolution { packages: resolved })
@@ -861,16 +881,27 @@ impl PackageManager for PacmanBackend {
         let foreign_pkgs = ops::foreign_versions(root, config)?;
 
         let mut updates = Vec::new();
+        let mut git_candidates = Vec::new();
         for chunk in foreign_pkgs.chunks(50) {
             let names: Vec<&str> = chunk.iter().map(|(n, _)| n.as_str()).collect();
             if let Ok(res) = crate::core::aur::info(&names).await {
                 for pkg in res.results {
-                    if let Some((_, local_ver)) = chunk.iter().find(|(n, _)| n == &pkg.name)
-                        && crate::core::aur::is_newer(&pkg.version, local_ver)
-                    {
-                        updates.push((pkg.name, local_ver.clone(), pkg.version));
+                    if let Some((_, local_ver)) = chunk.iter().find(|(n, _)| n == &pkg.name) {
+                        if crate::core::aur::is_newer(&pkg.version, local_ver) {
+                            updates.push((pkg.name, local_ver.clone(), pkg.version));
+                        } else if crate::core::aur::is_git_package(&pkg.name) {
+                            let base = pkg.package_base.unwrap_or_else(|| pkg.name.clone());
+                            git_candidates.push((pkg.name, base, local_ver.clone()));
+                        }
                     }
                 }
+            }
+        }
+
+        let git_updates = crate::core::aur::check_git_updates(&git_candidates).await;
+        for (name, _, local_ver) in git_candidates {
+            if let Some(new_ver) = git_updates.get(&name) {
+                updates.push((name, local_ver, new_ver.clone()));
             }
         }
         Ok(updates)
