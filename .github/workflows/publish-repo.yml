@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v0.3.4)'
+        required: true
+        type: string
 
 jobs:
   build-and-deploy:
@@ -29,7 +35,7 @@ jobs:
           mkdir -p build-workspace
           cd build-workspace
           
-          TAG_VERSION="${{ github.ref_name }}"
+          TAG_VERSION="${{ inputs.tag || github.ref_name }}"
           CLEAN_VERSION="${TAG_VERSION#v}"
           
           # Dynamically create the PKGBUILD
@@ -43,6 +49,7 @@ jobs:
           license=('GPL-3.0-or-later')
           depends=('curl' 'pacman') 
           makedepends=('cargo')
+          options=(!lto)
           source=("https://github.com/asitos/haj/archive/refs/tags/v\${pkgver}.tar.gz")
           sha256sums=('SKIP')
 
@@ -83,5 +90,5 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           
           git add .
-          git commit -m "Update haj to ${{ github.ref_name }}"
+          git commit -m "Update haj to ${{ inputs.tag || github.ref_name }}"
           git push
