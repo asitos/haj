@@ -363,6 +363,10 @@ fn highlight_search<'a>(text: &str, query: &str, base_style: Style) -> Vec<Span<
 fn is_command(line: &str) -> bool {
     let l = line.trim();
     l.starts_with("pacman ")
+        || l.starts_with("apt ")
+        || l.starts_with("apt-get ")
+        || l.starts_with("dnf ")
+        || l.starts_with("dnf5 ")
         || l.starts_with("systemctl ")
         || l.starts_with("mkinitcpio ")
         || l.starts_with("grub-install ")

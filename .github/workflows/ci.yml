@@ -2,9 +2,9 @@ name: ci
 
 on:
   push:
-    branches: [ "master", "main" ]
+    branches: [ "master", "main", "dev" ]
   pull_request:
-    branches: [ "master", "main" ]
+    branches: [ "master", "main", "dev" ]
 
 env:
   CARGO_TERM_COLOR: always
@@ -75,9 +75,41 @@ jobs:
       run: |
         nix build --no-write-lock-file .#default -o result-default
         ./result-default/bin/haj --version
+        test -f ./result-default/share/man/man1/haj.1.gz -o -f ./result-default/share/man/man1/haj.1
         test -f ./result-default/share/bash-completion/completions/haj.bash
         test -f ./result-default/share/fish/vendor_completions.d/haj.fish
         test -f ./result-default/share/zsh/site-functions/_haj
 
         nix build --no-write-lock-file .#haj-alpm -o result-alpm
         ./result-alpm/bin/haj --version
+
+  ubuntu-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: smoke test apt backend
+        run: |
+          cargo build --locked --no-default-features
+          ./target/debug/haj --version
+          ./target/debug/haj -h
+          ./target/debug/haj -d install curl
+          ./target/debug/haj -d upgrade
+
+  fedora-smoke:
+    runs-on: ubuntu-latest
+    container: fedora:41
+    steps:
+      - name: install build prerequisites
+        run: |
+          dnf -y install --setopt=install_weak_deps=False git curl ca-certificates gcc
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+      - uses: actions/checkout@v4
+      - name: smoke test dnf backend
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo build --locked --no-default-features
+          ./target/debug/haj --version
+          ./target/debug/haj -h
+          ./target/debug/haj -d install bash
+          ./target/debug/haj -d upgrade

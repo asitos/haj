@@ -4,17 +4,54 @@ use crate::core::ui::{InstallChoice, handle_conflicts_ui, prompt_install};
 use crate::ui;
 use crossterm::style::Stylize;
 fn is_local_archive(arg: &str) -> bool {
-    arg.ends_with(".pkg.tar.zst")
-        || arg.ends_with(".pkg.tar.xz")
-        || arg.ends_with(".pkg.tar.gz")
-        || arg.ends_with(".deb")
-        || std::path::Path::new(arg).is_file()
+    const ARCHIVE_EXTS: &[&str] = &[
+        ".pkg.tar.zst",
+        ".pkg.tar.xz",
+        ".pkg.tar.gz",
+        ".pkg.tar.bz2",
+        ".pkg.tar.lz4",
+        ".pkg.tar.lzo",
+        ".pkg.tar",
+        ".deb",
+        ".rpm",
+    ];
+    ARCHIVE_EXTS.iter().any(|ext| arg.ends_with(ext))
+}
+
+type ResolvedAurPkg = (String, String, bool, Option<String>);
+
+fn filter_needed_aur(
+    resolved: Vec<ResolvedAurPkg>,
+    needed: bool,
+) -> (Vec<ResolvedAurPkg>, Vec<(String, String)>) {
+    if !needed {
+        return (resolved, Vec::new());
+    }
+    let mut build = Vec::new();
+    let mut skipped = Vec::new();
+    for item in resolved {
+        if item.3.is_some() && !item.2 {
+            skipped.push((item.0, item.1));
+        } else {
+            build.push(item);
+        }
+    }
+    (build, skipped)
 }
 
 pub async fn process_installation(
     packages: Vec<String>,
     backend: &dyn crate::backend::traits::PackageManager,
     cli: &Cli,
+) {
+    process_installation_with_opts(packages, backend, cli, false).await;
+}
+
+pub async fn process_installation_with_opts(
+    packages: Vec<String>,
+    backend: &dyn crate::backend::traits::PackageManager,
+    cli: &Cli,
+    sync_system: bool,
 ) {
     let mut local_archives: Vec<String> = Vec::new();
     let mut native_pkgs: Vec<String> = Vec::new();
@@ -29,18 +66,21 @@ pub async fn process_installation(
             if backend.capabilities().supports_external {
                 aur_pkgs.push(pkg.clone());
             } else {
-                println!(
-                    "{} external repositories not supported by this backend",
+                eprintln!(
+                    "{} error: external repositories not supported by this backend",
                     "✗".red()
                 );
-                return;
+                std::process::exit(1);
             }
             continue;
         }
 
         match backend.info(pkg).await {
             Ok(Some(info))
-                if info.repo != "aur" && info.repo != "local/aur" && info.repo != "local" =>
+                if matches!(
+                    info.source(),
+                    crate::core::package::PackageSource::Official(_)
+                ) =>
             {
                 native_pkgs.push(pkg.clone());
             }
@@ -48,16 +88,30 @@ pub async fn process_installation(
                 aur_pkgs.push(pkg.clone());
             }
             _ => {
-                println!("{} package '{}' not found", "✗".red(), pkg.clone().bold());
-                return;
+                eprintln!(
+                    "{} error: package '{}' not found",
+                    "✗".red(),
+                    pkg.clone().bold()
+                );
+                std::process::exit(1);
             }
         }
     }
 
+    let base_local_opts = crate::backend::TxOptions {
+        noconfirm: true,
+        needed: cli.needed,
+        ignore: cli.ignore.clone(),
+        root: cli.root.clone(),
+        config: cli.config.clone(),
+        ..Default::default()
+    };
     for archive in local_archives {
-        match backend.build_install_local(std::path::Path::new(&archive)) {
+        match backend
+            .build_install_local_with_opts(std::path::Path::new(&archive), &base_local_opts)
+        {
             Ok(plan) => {
-                let _ = crate::core::process::execute_plan(
+                crate::core::process::execute_or_exit(
                     &plan,
                     &format!("installing local archive {archive}..."),
                     &format!("installed {archive}."),
@@ -66,7 +120,10 @@ pub async fn process_installation(
                 )
                 .await;
             }
-            Err(e) => eprintln!("{} {}", "✗".red(), e),
+            Err(e) => {
+                eprintln!("{} {}", "✗".red(), e);
+                std::process::exit(1);
+            }
         }
     }
 
@@ -90,8 +147,8 @@ pub async fn process_installation(
                 native_summaries = summaries;
             }
             Err(e) => {
-                println!("{} {}", "✗".red(), e);
-                native_pkgs.clear();
+                eprintln!("{} error: {}", "✗".red(), e);
+                std::process::exit(1);
             }
         }
     }
@@ -100,17 +157,31 @@ pub async fn process_installation(
     if !aur_pkgs.is_empty() {
         let aur_pkgs_str: Vec<&str> = aur_pkgs.iter().map(|s| s.as_str()).collect();
         match backend.resolve_external(&aur_pkgs_str).await {
-            Ok(resolution) => resolved_aur_pkgs = resolution.packages,
+            Ok(resolution) => {
+                let (to_build, skipped) = filter_needed_aur(resolution.packages, cli.needed);
+                for (pkg, ver) in skipped {
+                    println!(
+                        "{} {} ({}) is up to date -- skipping.",
+                        "::".yellow(),
+                        pkg,
+                        ver
+                    );
+                }
+                resolved_aur_pkgs = to_build;
+            }
             Err(e) => {
-                println!("{} failed to resolve aur packages: {}", "✗".red(), e);
-                return;
+                eprintln!("{} error: failed to resolve aur packages: {}", "✗".red(), e);
+                std::process::exit(1);
             }
         }
     }
 
-    let native_pkgs_str: Vec<&str> = native_pkgs.iter().map(|s| s.as_str()).collect();
+    let mut all_targets: Vec<&str> = native_pkgs.iter().map(String::as_str).collect();
+    for (pkg, _, _, _) in &resolved_aur_pkgs {
+        all_targets.push(pkg.as_str());
+    }
     let conflicts = backend
-        .detect_conflicts(&native_pkgs_str)
+        .detect_conflicts(&all_targets)
         .await
         .unwrap_or_default();
 
@@ -196,7 +267,7 @@ pub async fn process_installation(
                         .iter()
                         .map(|(pkg, _, _, _)| pkg.clone())
                         .collect();
-                    view_pkgbuilds(&aur_names);
+                    view_pkgbuilds(&aur_names).await;
 
                     prompt_msg = "proceed with installation? [Y/n]".to_string();
                 }
@@ -206,31 +277,70 @@ pub async fn process_installation(
 
     if !native_pkgs.is_empty() {
         let native_pkgs_str: Vec<&str> = native_pkgs.iter().map(|s| s.as_str()).collect();
-        if let Ok(mut plan) = backend.build_install(&native_pkgs_str) {
-            if backend.name() == "pacman" {
-                if allow_conflict_removal {
-                    plan.args.push("--ask=4".to_string());
-                }
-                if cli.needed {
-                    plan.args.push("--needed".to_string());
-                }
-                if !cli.ignore.is_empty() {
-                    plan.args.push("--ignore".to_string());
-                    plan.args.push(cli.ignore.join(","));
+        let tx_opts = crate::backend::TxOptions {
+            noconfirm: true,
+            needed: cli.needed,
+            ignore: cli.ignore.clone(),
+            root: cli.root.clone(),
+            config: cli.config.clone(),
+            allow_conflict_removal,
+        };
+        let plans_res = if sync_system {
+            backend.build_install_upgraded_with_opts(&native_pkgs_str, &tx_opts)
+        } else {
+            backend
+                .build_install_with_opts(&native_pkgs_str, &tx_opts)
+                .map(|p| vec![p])
+        };
+        match plans_res {
+            Ok(plans) => {
+                for plan in plans {
+                    crate::core::process::execute_or_exit(
+                        &plan,
+                        "installing native packages...",
+                        "native packages installed successfully.",
+                        cli.dry_run,
+                        cli.verbose,
+                    )
+                    .await;
                 }
             }
-            let _ = crate::core::process::execute_plan(
-                &plan,
-                "installing native packages...",
-                "native packages installed successfully.",
-                cli.dry_run,
-                cli.verbose,
-            )
-            .await;
+            Err(e) => {
+                eprintln!("{} {}", "✗".red(), e);
+                std::process::exit(1);
+            }
+        }
+    } else if sync_system && !resolved_aur_pkgs.is_empty() && backend.name() == "pacman" {
+        let up_opts = crate::backend::TxOptions {
+            noconfirm: true,
+            needed: cli.needed,
+            ignore: cli.ignore.clone(),
+            root: cli.root.clone(),
+            config: cli.config.clone(),
+            allow_conflict_removal,
+        };
+        match backend.build_upgrade_plans_with_opts(true, &up_opts) {
+            Ok(plans) => {
+                for plan in plans {
+                    crate::core::process::execute_or_exit(
+                        &plan,
+                        "upgrading system packages...",
+                        "system upgraded successfully.",
+                        cli.dry_run,
+                        cli.verbose,
+                    )
+                    .await;
+                }
+            }
+            Err(e) => {
+                eprintln!("{} {}", "✗".red(), e);
+                std::process::exit(1);
+            }
         }
     }
 
     if !resolved_aur_pkgs.is_empty() {
+        let mut had_aur_error = false;
         for (pkg, aur_ver, is_update, _) in resolved_aur_pkgs {
             if cli.dry_run {
                 println!(
@@ -271,27 +381,48 @@ pub async fn process_installation(
                             aur_ver.dim()
                         )
                     };
-                    if let Ok(mut plan) = backend.build_install_local(&pkg_path) {
-                        if backend.name() == "pacman" && allow_conflict_removal {
-                            plan.args.push("--ask=4".to_string());
+                    let local_opts = crate::backend::TxOptions {
+                        noconfirm: true,
+                        needed: cli.needed,
+                        ignore: cli.ignore.clone(),
+                        root: cli.root.clone(),
+                        config: cli.config.clone(),
+                        allow_conflict_removal,
+                    };
+                    match backend.build_install_local_with_opts(&pkg_path, &local_opts) {
+                        Ok(plan) => {
+                            if crate::core::process::execute_plan(
+                                &plan,
+                                &spinner_msg,
+                                &success_msg,
+                                cli.dry_run,
+                                cli.verbose,
+                            )
+                            .await
+                            .is_err()
+                            {
+                                had_aur_error = true;
+                            }
                         }
-                        let _ = crate::core::process::execute_plan(
-                            &plan,
-                            &spinner_msg,
-                            &success_msg,
-                            cli.dry_run,
-                            cli.verbose,
-                        )
-                        .await;
+                        Err(e) => {
+                            eprintln!("{} {}", "error:".red().bold(), e);
+                            had_aur_error = true;
+                        }
                     }
                 }
-                Err(e) => eprintln!("{} {}", "error:".red().bold(), e),
+                Err(e) => {
+                    eprintln!("{} {}", "error:".red().bold(), e);
+                    had_aur_error = true;
+                }
             }
+        }
+        if had_aur_error {
+            std::process::exit(1);
         }
     }
 }
 
-pub fn view_pkgbuilds(pkgs: &[String]) {
+pub async fn view_pkgbuilds(pkgs: &[String]) -> bool {
     let editor = std::env::var("VISUAL")
         .or_else(|_| std::env::var("EDITOR"))
         .unwrap_or_else(|_| {
@@ -318,31 +449,39 @@ pub fn view_pkgbuilds(pkgs: &[String]) {
             }
         });
 
-    for pkg in pkgs {
+    let mut all_ok = true;
+    for (idx, pkg) in pkgs.iter().enumerate() {
         let spinner = ui::spinner(&format!(
             "fetching PKGBUILD for {}...",
             pkg.clone().magenta()
         ));
-        let tmp_dir = format!("/tmp/haj_view_{pkg}");
+        let clone_name = crate::core::aur::resolve_package_base(pkg).await;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let tmp_dir =
+            std::env::temp_dir().join(format!("haj-view-{}-{nanos}-{idx}", std::process::id()));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
 
-        let clone_status = std::process::Command::new("git")
+        let clone_status = tokio::process::Command::new("git")
             .args([
                 "clone",
                 "--depth=1",
                 "--quiet",
-                &format!("https://aur.archlinux.org/{pkg}.git"),
-                &tmp_dir,
+                &format!("https://aur.archlinux.org/{clone_name}.git"),
             ])
-            .status();
+            .arg(&tmp_dir)
+            .kill_on_drop(true)
+            .status()
+            .await;
 
         spinner.finish_and_clear();
 
         if clone_status.is_ok_and(|s| s.success()) {
-            let pkgbuild_path = format!("{tmp_dir}/PKGBUILD");
+            let pkgbuild_path = tmp_dir.join("PKGBUILD");
 
-            if std::path::Path::new(&pkgbuild_path).exists() {
+            if pkgbuild_path.exists() {
                 let parts: Vec<String> = editor
                     .split_whitespace()
                     .map(std::string::ToString::to_string)
@@ -369,6 +508,7 @@ pub fn view_pkgbuilds(pkgs: &[String]) {
                     let _ = cmd.status();
                 }
             } else {
+                all_ok = false;
                 println!(
                     "{} PKGBUILD not found in repository for {}.",
                     "✗".red(),
@@ -376,6 +516,7 @@ pub fn view_pkgbuilds(pkgs: &[String]) {
                 );
             }
         } else {
+            all_ok = false;
             println!(
                 "{} failed to fetch repository for {}.",
                 "✗".red(),
@@ -384,5 +525,45 @@ pub fn view_pkgbuilds(pkgs: &[String]) {
         }
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+    all_ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{filter_needed_aur, is_local_archive};
+
+    #[test]
+    fn test_is_local_archive_extension_only() {
+        assert!(is_local_archive("./pkg-1.0-1-x86_64.pkg.tar.zst"));
+        assert!(is_local_archive("/tmp/old.pkg.tar.xz"));
+        assert!(is_local_archive("foo.deb"));
+        assert!(is_local_archive("bar.rpm"));
+        assert!(!is_local_archive("./Cargo.toml"));
+        assert!(!is_local_archive("bash"));
+    }
+
+    #[test]
+    fn test_filter_needed_aur_skips_uptodate_installed() {
+        let pkgs = vec![
+            (
+                "yay-bin".into(),
+                "12.0-1".into(),
+                false,
+                Some("12.0-1".into()),
+            ),
+            ("paru".into(), "2.1-1".into(), true, Some("2.0-1".into())),
+            ("newpkg".into(), "1.0-1".into(), false, None),
+        ];
+
+        let (all, skipped_none) = filter_needed_aur(pkgs.clone(), false);
+        assert_eq!(all.len(), 3);
+        assert!(skipped_none.is_empty());
+
+        let (needed, skipped) = filter_needed_aur(pkgs, true);
+        assert_eq!(needed.len(), 2);
+        assert_eq!(needed[0].0, "paru");
+        assert_eq!(needed[1].0, "newpkg");
+        assert_eq!(skipped, vec![("yay-bin".into(), "12.0-1".into())]);
     }
 }

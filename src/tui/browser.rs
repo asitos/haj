@@ -126,12 +126,15 @@ fn render_list(f: &mut Frame, app: &mut App, area: Rect) {
                 Span::styled("○ ", Style::default().fg(COLOR_MUTED))
             };
 
-            let repo_color = match pkg.repo.as_str() {
-                "core" => COLOR_CORE,
-                "extra" => COLOR_EXTRA,
-                "multilib" => COLOR_MULTI,
-                "local/aur" | "aur" => COLOR_AUR,
-                _ => COLOR_TEXT,
+            let repo_color = if pkg.is_external() {
+                COLOR_AUR
+            } else {
+                match pkg.repo.as_str() {
+                    "core" => COLOR_CORE,
+                    "extra" => COLOR_EXTRA,
+                    "multilib" => COLOR_MULTI,
+                    _ => COLOR_TEXT,
+                }
             };
 
             ListItem::new(Line::from(vec![
@@ -269,21 +272,40 @@ fn render_overview_tab(
     cache: &BrowserCache,
     area: Rect,
 ) {
-    let mut details = vec![
-        Line::from(vec![
-            Span::styled(
-                pkg.name.clone(),
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!(" v{}", pkg.version),
-                Style::default().fg(Color::White),
-            ),
-        ]),
-        Line::from(""),
+    let mut header_spans = vec![
+        Span::styled(
+            pkg.name.clone(),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(" v{}", pkg.version),
+            Style::default().fg(Color::White),
+        ),
+        Span::styled(
+            format!(" [{}]", pkg.repo),
+            Style::default().fg(if pkg.is_external() {
+                COLOR_AUR
+            } else {
+                COLOR_MULTI
+            }),
+        ),
     ];
+    if pkg.is_upgradable {
+        header_spans.push(Span::styled(
+            " [upgradable]",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else if pkg.is_installed {
+        header_spans.push(Span::styled(
+            " [installed]",
+            Style::default().fg(Color::Green),
+        ));
+    }
+    let mut details = vec![Line::from(header_spans), Line::from("")];
 
     for line in cache.info.lines() {
         if let Some((key, val)) = line.split_once(':') {
@@ -474,7 +496,7 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
         app.get_selected_count(),
         app.updates_count
     );
-    let keys = " j/k/g/G:nav • x:del • ctrl-u/d:scroll • space:toggle • a:all/none • i:install • r:remove ";
+    let keys = " /:search • tab:filter • space:queue • i:install • r:remove • R:refresh • ?:help ";
     let layout = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(70), Constraint::Percentage(30)])

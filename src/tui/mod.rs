@@ -9,8 +9,6 @@ use std::{collections::HashSet, io, time::Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 use tokio::sync::mpsc;
 
-use ansi_to_tui::IntoText;
-
 pub const NEWS_PAGE_SIZE: usize = 25;
 
 pub mod browser;
@@ -161,6 +159,7 @@ pub enum TuiEvent {
     NewsTotalCount(usize),
     BrowserInfoLoaded(String, String, Vec<String>),
     BrowserFilesLoaded(String, Vec<String>),
+    AurResultsLoaded(String, Vec<crate::core::package::PackageModel>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -211,12 +210,16 @@ pub struct App {
 
     pub show_help: bool,
     pub active_widget: DashboardWidget,
+    pub backend_name: &'static str,
+    pub supports_external: bool,
 
     pub filters: Vec<PackageFilter>,
     pub filter_idx: usize,
     pub sort_mode: SortMode,
     pub pending_g: bool,
     pub package_list: Vec<crate::core::package::PackageModel>,
+    pub remote_aur_packages: Vec<crate::core::package::PackageModel>,
+    pub aur_last_query: String,
     pub filtered_packages: Vec<crate::core::package::PackageModel>,
     pub search_query: String,
     pub list_state: ListState,
@@ -282,15 +285,19 @@ pub struct App {
 }
 
 impl App {
-    pub fn new() -> Self {
-        let dynamic_filters = vec![
+    pub fn new(backend_name: &'static str, supports_external: bool) -> Self {
+        let mut dynamic_filters = vec![
             PackageFilter::All,
             PackageFilter::Installed,
             PackageFilter::NotInstalled,
             PackageFilter::Updates,
-            PackageFilter::Aur,
-            PackageFilter::Repositories,
         ];
+        if supports_external {
+            dynamic_filters.push(PackageFilter::Aur);
+        }
+        dynamic_filters.push(PackageFilter::Repositories);
+
+        let is_arch_news = backend_name == "pacman";
 
         let home = std::env::var("HOME")
             .map(std::path::PathBuf::from)
@@ -319,6 +326,8 @@ impl App {
 
             show_help: false,
             active_widget: DashboardWidget::Blahaj,
+            backend_name,
+            supports_external,
 
             filters: dynamic_filters,
             filter_idx: 0,
@@ -326,6 +335,8 @@ impl App {
             pending_g: false,
             orphan_count: 0,
             package_list: Vec::new(),
+            remote_aur_packages: Vec::new(),
+            aur_last_query: String::new(),
             filtered_packages: Vec::new(),
             search_query: String::new(),
             list_state: ListState::default(),
@@ -347,9 +358,17 @@ impl App {
             news_scroll: saved_scroll,
             news_search_query: String::new(),
             news_focus: NewsFocus::List,
-            is_fetching_news: true,
-            news_last_updated: "checking...".to_string(),
-            news_error: String::new(),
+            is_fetching_news: is_arch_news,
+            news_last_updated: if is_arch_news {
+                "checking...".to_string()
+            } else {
+                "distro feed n/a".to_string()
+            },
+            news_error: if is_arch_news {
+                String::new()
+            } else {
+                format!("arch news feed disabled on {backend_name} backend")
+            },
             news_page: 1,
             news_total_count: 50,
 
@@ -544,17 +563,65 @@ impl App {
         self.needs_refresh = true;
     }
 
-    pub async fn do_refresh(&mut self, backend: &dyn crate::backend::traits::PackageManager) {
-        self.orphan_count = backend.get_orphan_count().await.unwrap_or(0);
+    pub fn is_package_external(&self, name: &str) -> bool {
+        self.package_list
+            .iter()
+            .chain(self.remote_aur_packages.iter())
+            .find(|p| p.name == name)
+            .is_some_and(crate::core::package::PackageModel::is_external)
+    }
 
-        if let Ok((packages, installed, updates)) = backend.get_all_packages().await {
+    pub async fn do_refresh(&mut self, backend: &dyn crate::backend::traits::PackageManager) {
+        let log_fut = async {
+            if self.backend_name == "pacman" {
+                backend.get_log(5000).await.ok()
+            } else {
+                None
+            }
+        };
+        let ext_updates_fut = async {
+            if self.supports_external {
+                backend.check_external_updates().await.unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        };
+
+        let (
+            orphan_res,
+            all_res,
+            log_res,
+            groups_res,
+            stats_res,
+            ext_updates,
+            uname_res,
+            uptime_res,
+            df_res,
+        ) = tokio::join!(
+            backend.get_orphan_count(),
+            backend.get_all_packages(),
+            log_fut,
+            backend.list_groups(),
+            backend.get_stats(),
+            ext_updates_fut,
+            tokio::process::Command::new("uname").arg("-r").output(),
+            tokio::process::Command::new("uptime").arg("-p").output(),
+            tokio::process::Command::new("df")
+                .args(["-h", "/"])
+                .output(),
+        );
+
+        self.orphan_count = orphan_res.unwrap_or(0);
+
+        if let Ok((packages, installed, updates)) = all_res {
             self.package_list = packages;
             self.installed_count = installed;
-            self.updates_count = updates;
+            self.updates_count =
+                merge_external_updates(&mut self.package_list, updates, &ext_updates);
         }
 
         self.transactions.clear();
-        if let Ok(lines) = backend.get_log(5000).await {
+        if let Some(lines) = log_res {
             let mut current_tx: Option<Transaction> = None;
 
             for entry in lines {
@@ -668,25 +735,49 @@ impl App {
             }
             self.transactions.reverse();
         }
+        if self.transactions.is_empty()
+            && let Ok(history) = backend.get_history(500).await
+        {
+            self.transactions = transactions_from_history(history);
+        }
         self.update_history_filter();
 
-        let groups_map: std::collections::BTreeMap<String, Vec<(String, bool)>> =
-            std::collections::BTreeMap::new();
-        // Groups fetching omitted for now.
+        let installed_set: HashSet<&str> = self
+            .package_list
+            .iter()
+            .filter(|p| p.is_installed)
+            .map(|p| p.name.as_str())
+            .collect();
 
-        self.groups = groups_map
+        self.groups = groups_res
+            .unwrap_or_default()
             .into_iter()
-            .map(|(name, pkgs)| GroupInfo {
-                name,
-                packages: pkgs,
-                description: "package group".to_string(),
-                is_favorite: false,
+            .map(|(name, pkg_names)| {
+                let packages: Vec<(String, bool)> = pkg_names
+                    .into_iter()
+                    .map(|p| {
+                        let inst = installed_set.contains(p.as_str());
+                        (p, inst)
+                    })
+                    .collect();
+                let inst_count = packages.iter().filter(|(_, inst)| *inst).count();
+                let total = packages.len();
+                GroupInfo {
+                    name,
+                    packages,
+                    description: format!(
+                        "Package group containing {total} packages ({inst_count} installed)"
+                    ),
+                    is_favorite: false,
+                }
             })
             .collect();
 
         self.group_items = self.groups.iter().map(|g| g.name.clone()).collect();
 
-        self.cache_size = "unknown".to_string();
+        self.cache_size = backend
+            .cache_size()
+            .unwrap_or_else(|| "unknown".to_string());
 
         if !self.transactions.is_empty() {
             self.history_state.select(Some(0));
@@ -695,61 +786,52 @@ impl App {
             self.group_state.select(Some(0));
         }
 
-        if let Ok(stats) = backend.get_stats().await {
+        if let Ok(stats) = stats_res {
             self.explicit_count = stats.explicit;
         }
-        if let Ok(output) = std::process::Command::new("uname").arg("-r").output() {
+        if let Ok(output) = uname_res {
             self.kernel = String::from_utf8_lossy(&output.stdout).trim().to_string();
         }
-        if let Ok(output) = std::process::Command::new("uptime").arg("-p").output() {
+        if let Ok(output) = uptime_res {
             self.uptime = String::from_utf8_lossy(&output.stdout)
                 .trim()
                 .replace("up ", "");
         }
-        if let Ok(output) = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("df -h / | awk 'NR==2 {print $4}'")
-            .output()
-        {
-            self.free_space = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if let Ok(output) = df_res {
+            let avail = parse_df_available(&String::from_utf8_lossy(&output.stdout));
+            if !avail.is_empty() {
+                self.free_space = avail;
+            }
         }
-        if false {
-            let ts = 0;
+        self.last_sync = if let Some(ts) = backend.last_sync_timestamp() {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs() as i64;
-            let diff = now - ts;
-            if diff < 3600 {
-                self.last_sync = format!("{} min ago", diff / 60);
-            } else if diff < 86400 {
-                self.last_sync = format!("{} hrs ago", diff / 3600);
-            } else {
-                self.last_sync = format!("{} days ago", diff / 86400);
-            }
-        }
+            format_elapsed_ago(ts, now)
+        } else {
+            "unknown".to_string()
+        };
         self.last_refreshed = chrono::Local::now().format("%H:%M:%S").to_string();
 
         self.update_search();
-
-        for group in &mut self.groups {
-            for pkg in &mut group.packages {
-                pkg.1 = self
-                    .package_list
-                    .iter()
-                    .any(|p| p.name == pkg.0 && p.is_installed);
-            }
-        }
         self.update_group_filter();
     }
 
     pub fn update_search(&mut self) {
         let query = self.search_query.to_lowercase();
         let current_filter = &self.filters[self.filter_idx];
+        let known_names: HashSet<&str> =
+            self.package_list.iter().map(|p| p.name.as_str()).collect();
 
         self.filtered_packages = self
             .package_list
             .iter()
+            .chain(
+                self.remote_aur_packages
+                    .iter()
+                    .filter(|p| !known_names.contains(p.name.as_str())),
+            )
             .filter(|p| {
                 let matches_query = query.is_empty() || p.name.to_lowercase().contains(&query);
 
@@ -758,8 +840,8 @@ impl App {
                     PackageFilter::Installed => p.is_installed,
                     PackageFilter::NotInstalled => !p.is_installed,
                     PackageFilter::Updates => p.is_upgradable,
-                    PackageFilter::Aur => p.repo == "local/aur",
-                    PackageFilter::Repositories => p.repo != "local/aur",
+                    PackageFilter::Aur => p.is_external(),
+                    PackageFilter::Repositories => !p.is_external(),
                     PackageFilter::Repo(name) => &p.repo == name,
 
                     PackageFilter::Group(gname) => {
@@ -877,26 +959,178 @@ pub mod events;
 pub mod news_fetch;
 use events::run_app;
 use news_fetch::{fetch_arch_news, fetch_article_body};
-pub async fn run(backend_pkg_mgr: &dyn crate::backend::traits::PackageManager) -> Result<()> {
-    println!("🦈 haj requires root privileges for package management.");
-    let status = std::process::Command::new("sudo").arg("-v").status()?;
-    if !status.success() {
-        return Err(anyhow::anyhow!(
-            "sudo authentication failed or was cancelled."
-        ));
+pub(crate) fn transactions_from_history(
+    entries: Vec<crate::backend::traits::HistoryEntry>,
+) -> Vec<Transaction> {
+    let mut txs: Vec<Transaction> = Vec::new();
+    for entry in entries {
+        let ts: String = entry.timestamp.chars().take(16).collect();
+        let action = match entry.action.as_str() {
+            "installed" | "install" => TxAction::Install,
+            "upgraded" | "upgrade" => TxAction::Upgrade,
+            "removed" | "remove" => TxAction::Remove,
+            _ => TxAction::Unknown,
+        };
+        let raw = format!(
+            "[{}] {} {} {}",
+            entry.timestamp, entry.action, entry.package, entry.version
+        );
+        let change = PkgChange {
+            name: entry.package,
+            old_version: None,
+            new_version: entry.version,
+            action: action.clone(),
+        };
+        if let Some(last) = txs.last_mut()
+            && last.timestamp == ts
+        {
+            last.packages.push(change);
+            last.raw_log.push(raw);
+            continue;
+        }
+        txs.push(Transaction {
+            timestamp: ts,
+            is_success: true,
+            primary_action: action,
+            packages: vec![change],
+            hooks: Vec::new(),
+            warnings: Vec::new(),
+            raw_log: vec![raw],
+        });
     }
+    txs
+}
+
+pub async fn run(backend_pkg_mgr: &dyn crate::backend::traits::PackageManager) -> Result<()> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
-    let mut app = App::new();
+    let mut app = App::new(
+        backend_pkg_mgr.name(),
+        backend_pkg_mgr.capabilities().supports_external,
+    );
     let res = run_app(&mut terminal, &mut app, backend_pkg_mgr).await;
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
-    if let Err(err) = res {
-        println!("{err:?}");
+    res
+}
+
+fn format_elapsed_ago(ts: i64, now: i64) -> String {
+    let diff = (now - ts).max(0);
+    if diff < 60 {
+        "just now".to_string()
+    } else if diff < 3600 {
+        format!("{} min ago", diff / 60)
+    } else if diff < 86400 {
+        format!("{} hrs ago", diff / 3600)
+    } else {
+        format!("{} days ago", diff / 86400)
     }
-    std::process::exit(0);
+}
+
+fn parse_df_available(df_stdout: &str) -> String {
+    df_stdout
+        .lines()
+        .nth(1)
+        .and_then(|line| line.split_whitespace().nth(3))
+        .unwrap_or("")
+        .to_string()
+}
+
+fn merge_external_updates(
+    packages: &mut [crate::core::package::PackageModel],
+    base_updates: usize,
+    ext_updates: &[(String, String, String)],
+) -> usize {
+    let mut count = base_updates;
+    for (name, _, _) in ext_updates {
+        if let Some(pkg) = packages
+            .iter_mut()
+            .find(|p| p.name == *name && p.is_external())
+            && !pkg.is_upgradable
+        {
+            pkg.is_upgradable = true;
+            count += 1;
+        }
+    }
+    count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::traits::HistoryEntry;
+
+    #[test]
+    fn test_transactions_from_history_grouping() {
+        let entries = vec![
+            HistoryEntry {
+                timestamp: "2026-10-01 12:00:01".into(),
+                action: "installed".into(),
+                package: "ripgrep".into(),
+                version: "14.1.0".into(),
+            },
+            HistoryEntry {
+                timestamp: "2026-10-01 12:00:05".into(),
+                action: "installed".into(),
+                package: "fd".into(),
+                version: "10.0.0".into(),
+            },
+            HistoryEntry {
+                timestamp: "2026-09-29 09:30:00".into(),
+                action: "upgraded".into(),
+                package: "curl".into(),
+                version: "8.5.0".into(),
+            },
+        ];
+        let txs = transactions_from_history(entries);
+        assert_eq!(txs.len(), 2);
+        assert_eq!(txs[0].packages.len(), 2);
+        assert_eq!(txs[0].primary_action, TxAction::Install);
+        assert_eq!(txs[1].primary_action, TxAction::Upgrade);
+    }
+
+    #[test]
+    fn test_app_new_filters_by_backend_capabilities() {
+        let pac_app = App::new("pacman", true);
+        assert_eq!(pac_app.backend_name, "pacman");
+        assert!(pac_app.filters.contains(&PackageFilter::Aur));
+        assert!(pac_app.is_fetching_news);
+
+        let dnf_app = App::new("dnf", false);
+        assert_eq!(dnf_app.backend_name, "dnf");
+        assert!(!dnf_app.filters.contains(&PackageFilter::Aur));
+        assert!(!dnf_app.is_fetching_news);
+    }
+
+    #[test]
+    fn test_format_elapsed_ago() {
+        assert_eq!(format_elapsed_ago(1000, 1005), "just now");
+        assert_eq!(format_elapsed_ago(1050, 1000), "just now");
+        assert_eq!(format_elapsed_ago(1000, 1600), "10 min ago");
+        assert_eq!(format_elapsed_ago(1000, 8200), "2 hrs ago");
+        assert_eq!(format_elapsed_ago(0, 3 * 86400), "3 days ago");
+    }
+
+    #[test]
+    fn test_parse_df_available_and_merge_external_updates() {
+        let df_sample = "Filesystem      Size  Used Avail Use% Mounted on\n/dev/nvme0n1p2  450G  120G  310G  28% /\n";
+        assert_eq!(parse_df_available(df_sample), "310G");
+
+        let mut pkgs = vec![crate::core::package::PackageModel {
+            name: "yay-bin".into(),
+            version: "12.0-1".into(),
+            repo: "local/aur".into(),
+            is_installed: true,
+            is_upgradable: false,
+            size_mb: 5.0,
+            desc: None,
+        }];
+        let ext = vec![("yay-bin".into(), "12.0-1".into(), "12.1-1".into())];
+        assert_eq!(merge_external_updates(&mut pkgs, 2, &ext), 3);
+        assert!(pkgs[0].is_upgradable);
+    }
 }

@@ -15,7 +15,7 @@ Usage: ./install.sh [OPTIONS]
 Build and install haj from source, or uninstall an existing installation.
 
 Options:
-  --uninstall, -u     Remove installed haj binary and completions
+  --uninstall, -u     Remove installed haj binary, man page, and completions
   --prefix <dir>      Install prefix (default: /usr/local)
   --no-alpm           Build without libalpm (--no-default-features)
   --with-display3d    Also install optional display3d 3D shark renderer
@@ -89,6 +89,7 @@ completion_paths() {
     echo "$PREFIX/share/bash-completion/completions/haj"
     echo "$PREFIX/share/fish/vendor_completions.d/haj.fish"
     echo "$PREFIX/share/zsh/site-functions/_haj"
+    echo "$PREFIX/share/man/man1/haj.1"
 }
 
 is_haj_repo() {
@@ -176,6 +177,10 @@ fi
 if [[ -f "src/completions/zsh.sh" ]]; then
     run_priv "$PREFIX/share/zsh/site-functions" \
         install -Dm644 src/completions/zsh.sh "$PREFIX/share/zsh/site-functions/_haj"
+fi
+if [[ -f "man/haj.1" ]]; then
+    run_priv "$PREFIX/share/man/man1" \
+        install -Dm644 man/haj.1 "$PREFIX/share/man/man1/haj.1"
 fi
 
 if [[ "$WITH_DISPLAY3D" == true ]] && ! command -v display3d >/dev/null 2>&1; then

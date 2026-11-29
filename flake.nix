@@ -28,14 +28,11 @@
 
           buildNoDefaultFeatures = !withPacman;
 
-          nativeBuildInputs = with pkgs; [
-            pkg-config
-            installShellFiles
-          ];
-
-          buildInputs =
+          nativeBuildInputs =
             with pkgs;
-            [ openssl ] ++ lib.optionals withPacman [ pacman ];
+            [ installShellFiles ] ++ lib.optionals withPacman [ pkg-config ];
+
+          buildInputs = lib.optionals withPacman [ pkgs.pacman ];
 
           # Integration tests invoke host /usr/bin/pacman; run offline unit tests in sandbox.
           cargoTestFlags = [
@@ -44,6 +41,7 @@
           ];
 
           postInstall = ''
+            installManPage man/haj.1
             installShellCompletion --cmd haj \
               --bash src/completions/bash.sh \
               --fish src/completions/fish.sh \

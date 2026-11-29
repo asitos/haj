@@ -154,16 +154,20 @@ pub fn render(f: &mut Frame, app: &mut App) {
 
     // 4. Actions
     let actions = [
-        ("search", "f / /"),
+        ("search", "f"),
+        ("upgrade", "u"),
         ("news", "n"),
-        ("toggle shark", "b"),
+        ("stats", "t"),
+        ("history", "h"),
+        ("groups", "g"),
+        ("shark", "b"),
         ("help", "?"),
         ("quit", "q"),
     ];
     let mut action_spans = Vec::new();
     for (idx, (label, key)) in actions.iter().enumerate() {
         if idx > 0 {
-            action_spans.push(Span::raw("    "));
+            action_spans.push(Span::raw("  "));
         }
         action_spans.push(Span::styled(*label, Style::default().fg(Color::White)));
         action_spans.push(Span::styled(" [", Style::default().fg(Color::DarkGray)));

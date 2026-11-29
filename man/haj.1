@@ -1,0 +1,198 @@
+.TH HAJ 1 "2026-11-28" "haj 0.3.4" "User Commands"
+.SH NAME
+haj \- cross-distro package manager wrapper and interactive TUI
+.SH SYNOPSIS
+.B haj
+[\fIOPTIONS\fR] [\fICOMMAND\fR [\fIARGS\fR...]]
+.br
+.B haj
+\fIquery\fR...
+.SH DESCRIPTION
+.B haj
+wraps native Linux package managers behind one consistent CLI and interactive TUI dashboard.
+It automatically detects \fBpacman\fR (with optional \fBlibalpm\fR and AUR support),
+\fBapt\fR/\fBdpkg\fR, or \fBdnf5\fR/\fBdnf4\fR.
+.PP
+Invoking \fBhaj\fR with no arguments prints the banner and compact usage summary.
+Passing \fB\-h\fR prints a terminal\-friendly short summary; \fB\-\-help\fR shows all commands
+and automatically pages output via \fBless\fR when taller than the terminal.
+.SH COMMANDS
+.TP
+\fBtui\fR (\fBt\fR)
+Launch the interactive terminal dashboard (stats, browser, news, history, groups, orphans, cache).
+.TP
+\fBupdate\fR (\fBup\fR, \fBsync\fR, \fBrefresh\fR)
+Synchronize remote package repository metadata.
+.TP
+\fBupgrade\fR (\fBjump\fR) [\fB\-\-no\-sync\fR] [\fIpkg\fR...]
+Upgrade all installed packages (plus external/AUR updates on Arch) or specific packages.
+.TP
+\fBinstall\fR, \fBadd\fR (\fBi\fR, \fBa\fR) \fIpkg\fR...
+Install packages from repositories or AUR, or load local archive files.
+.TP
+\fBremove\fR (\fBrm\fR, \fBtoss\fR, \fBuninstall\fR, \fBdelete\fR, \fBdrop\fR) \fIpkg\fR...
+Remove installed packages along with unneeded dependencies.
+.TP
+\fBsearch\fR (\fBs\fR, \fBfind\fR) \fIquery\fR...
+Search native repositories and external sources (AUR on Arch).
+.TP
+\fBshow\fR (\fBinfo\fR, \fBabout\fR, \fBdescribe\fR) \fIpkg\fR
+Display package metadata, dependencies, optional dependencies, reverse dependencies, and install reason.
+.TP
+\fBgroup\fR (\fBg\fR) \fIname\fR
+List members of a package group/meta\-package and interactively install missing ones.
+.TP
+\fBlist\fR (\fBls\fR) [\fB\-e\fR|\fB\-p\fR|\fB\-f\fR] [\fBexplicit\fR|\fBdeps\fR|\fBaur\fR|\fBforeign\fR|\fBorphans\fR|\fBupdates\fR]
+List installed packages or pending updates.
+.TP
+\fBstats\fR (\fBst\fR)
+Print explicit, dependency, total, and orphan package counts.
+.TP
+\fBload\fR (\fBl\fR) \fIarchive_path\fR
+Install a local package archive (\fI.pkg.tar.zst\fR, \fI.deb\fR, \fI.rpm\fR).
+.TP
+\fBfetch\fR (\fBf\fR, \fBdownload\fR, \fBget\fR) \fIpkg\fR...
+Download package archives without installing them.
+.TP
+\fBdowngrade\fR (\fBsink\fR, \fBrollback\fR) \fIpkg\fR [\fIversion\fR]
+Downgrade an installed package to a cached or specified older version.
+.TP
+\fBowns\fR (\fBow\fR, \fBowner\fR, \fBwhich\fR) \fIpath\fR
+Identify which installed package owns a filesystem path.
+.TP
+\fBfiles\fR (\fBlf\fR) \fIpkg\fR
+List files installed by a package.
+.TP
+\fBlocate\fR (\fBloc\fR, \fBwhere\fR, \fBfind\-file\fR) \fIquery\fR
+Search remote repository file indexes for a filename or path.
+.TP
+\fBhistory\fR (\fBh\fR) [\fB\-l\fR \fIn\fR]
+Show recent package installations, upgrades, downgrades, and removals.
+.TP
+\fBorphan\fR (\fBo\fR, \fBorphans\fR, \fBautoremove\fR, \fBprune\fR)
+List unused orphaned dependencies and interactively remove them.
+.TP
+\fBclean\fR (\fBc\fR) [\fBcache\fR|\fBorphans\fR] [\fB\-k\fR \fIn\fR]
+Clean cached packages (keeping \fIn\fR versions when supported) or sweep orphans.
+.TP
+\fBmark\fR (\fBm\fR) \fIpkg\fR [\fB\-\-as\-explicit\fR|\fB\-\-as\-deps\fR|\fBexplicit\fR|\fBdep\fR]
+Set or toggle whether a package is marked explicitly installed or as a dependency.
+.TP
+\fBdiff\fR (\fBpn\fR, \fBpacnew\fR, \fBmerge\fR)
+Launch configuration merge tool (\fBpacdiff\fR on pacman backends).
+.TP
+\fBpkgbuild\fR (\fBpb\fR) \fIpkg\fR
+Fetch and open an AUR package's \fIPKGBUILD\fR in your configured editor.
+.TP
+\fBcompletions\fR \fIshell\fR
+Print shell completion script (\fBbash\fR, \fBzsh\fR, \fBfish\fR, etc.).
+.TP
+\fBhelp\fR [\fIcommand\fR]
+Print general help or help for a specific subcommand.
+.SH NATURAL LANGUAGE SYNTAX
+.B haj
+rewrites common conversational phrases before parsing flags:
+.TP
+.B haj who owns /usr/bin/ls
+Equivalent to \fBhaj owns /usr/bin/ls\fR.
+.TP
+.B haj list files in ripgrep
+.TQ
+.B haj list files of ripgrep
+Equivalent to \fBhaj files ripgrep\fR.
+.TP
+.B haj add yay\-bin from aur
+Equivalent to \fBhaj install \-\-aur yay\-bin\fR.
+.TP
+.B haj search kitty in repo
+Equivalent to \fBhaj search \-\-repo kitty\fR.
+.TP
+.B haj sink bash to 5.2.026\-1
+Equivalent to \fBhaj downgrade bash 5.2.026\-1\fR.
+.TP
+.B haj mark vim as dep
+Equivalent to \fBhaj mark vim dep\fR.
+.TP
+.B haj \fIquery...\fR
+Any unrecognized words trigger an interactive search\-and\-install prompt.
+.SH OPTIONS
+.TP
+\fB\-a\fR, \fB\-\-aur\fR
+Restrict operations to AUR or external package sources.
+.TP
+\fB\-r\fR, \fB\-\-repo\fR
+Restrict operations to official native repositories.
+.TP
+\fB\-\-from\fR \fISOURCE\fR
+Restrict source (\fBaur\fR, \fBrepo\fR, or \fBrepos\fR).
+.TP
+\fB\-y\fR, \fB\-\-noconfirm\fR
+Bypass interactive confirmation prompts.
+.TP
+\fB\-n\fR, \fB\-\-needed\fR
+Avoid reinstalling already up\-to\-date packages.
+.TP
+\fB\-i\fR, \fB\-\-ignore\fR \fIPKG1,PKG2\fR
+Exclude comma\-separated packages from installation or upgrade.
+.TP
+\fB\-c\fR, \fB\-\-config\fR \fIPATH\fR
+Pass an alternate package manager configuration file.
+.TP
+\fB\-\-root\fR \fIPATH\fR
+Operate against an alternate root filesystem path.
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Enable verbose subprocess output.
+.TP
+\fB\-d\fR, \fB\-\-dry\-run\fR
+Preview commands and target changes without modifying the system.
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version information and exit.
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print compact summary (\fB\-h\fR) or full command list (\fB\-\-help\fR).
+.SH PRIVILEGE ESCALATION
+Privileged operations resolve escalation in order:
+.IP 1. 3
+\fBHAJ_PRIVILEGE_CMD\fR environment variable.
+.IP 2. 3
+\fBgeneral.privilege_cmd\fR in \fIconfig.toml\fR.
+.IP 3. 3
+Automatic \fBPATH\fR lookup (\fBsudo\fR, \fBdoas\fR, \fBrun0\fR, \fBpkexec\fR).
+.SH CONFIGURATION
+Read from \fI$XDG_CONFIG_HOME/haj/config.toml\fR (default \fI~/.config/haj/config.toml\fR):
+.PP
+.EX
+[general]
+aur_only = false
+repo_only = false
+verbose = false
+diff_prog = "vimdiff"
+build_dir = "~/.cache/haj/aur"
+animations = true
+# privilege_cmd = "doas"
+.EE
+.SH EXAMPLES
+.TP
+Interactive search and install:
+\fBhaj neovim\fR
+.TP
+Install explicitly from AUR without prompts:
+\fBhaj add yay\-bin from aur \-y\fR
+.TP
+Dry\-run system upgrade:
+\fBhaj jump \-d\fR
+.TP
+Find package owning a binary:
+\fBhaj who owns /usr/bin/rg\fR
+.TP
+Clean package cache keeping 2 recent versions:
+\fBhaj clean cache \-k 2\fR
+.SH SEE ALSO
+.BR pacman (8),
+.BR apt-get (8),
+.BR dnf (8),
+.BR makepkg (8)
+.SH AUTHORS
+asitos <4shut0shparashar@gmail.com>

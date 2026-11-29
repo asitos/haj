@@ -18,7 +18,7 @@ pub async fn execute_plan(
         );
         let arrow = "→".cyan();
         let cmd = format!("{} {}", plan.executable, plan.args.join(" "));
-        let prefix = if plan.requires_root { "sudo " } else { "" };
+        let prefix = crate::core::format_dry_run_prefix(plan.requires_root);
         println!("{arrow} would execute: {prefix}{cmd}");
         return Ok(());
     }
@@ -30,18 +30,31 @@ pub async fn execute_plan(
             println!("{} {}", "✗".red(), e);
             return Err(BackendError::ExecutionError(
                 1,
-                "sudo authentication failed".to_string(),
+                format!("privilege authentication failed: {e}"),
             ));
         }
     }
 
     let mut child_cmd = if plan.requires_root && !is_root {
-        let mut c = tokio::process::Command::new("sudo");
-        for (k, v) in &plan.env {
-            c.arg(format!("{k}={v}"));
+        let priv_cmd = crate::core::resolve_privilege_cmd();
+        if crate::core::priv_bin_name(&priv_cmd) == "sudo" {
+            let mut c = tokio::process::Command::new(&priv_cmd);
+            for (k, v) in &plan.env {
+                c.arg(format!("{k}={v}"));
+            }
+            c.arg(&plan.executable);
+            c
+        } else {
+            let mut c = tokio::process::Command::new(&priv_cmd);
+            if !plan.env.is_empty() {
+                c.arg("env");
+                for (k, v) in &plan.env {
+                    c.arg(format!("{k}={v}"));
+                }
+            }
+            c.arg(&plan.executable);
+            c
         }
-        c.arg(&plan.executable);
-        c
     } else {
         let mut cmd = tokio::process::Command::new(&plan.executable);
         for (k, v) in &plan.env {
@@ -50,9 +63,7 @@ pub async fn execute_plan(
         cmd
     };
 
-    let is_interactive = matches!(plan.executable.as_str(), "downgrade" | "pacdiff");
-
-    if is_verbose || is_interactive {
+    if is_verbose || plan.interactive {
         if is_verbose {
             println!(
                 "{} [verbose] executing: {} {}",
@@ -80,7 +91,7 @@ pub async fn execute_plan(
             .wait()
             .await
             .unwrap_or_else(|_| std::process::ExitStatus::default());
-        if status.success() {
+        if plan.is_success_code(status.code()) {
             println!("{} {}", "✓".green(), success_msg);
             return Ok(());
         } else {
@@ -90,10 +101,6 @@ pub async fn execute_plan(
                 "operation failed".to_string(),
             ));
         }
-    }
-
-    if plan.executable == "pacman" {
-        child_cmd.arg("--color=never");
     }
 
     let spinner = ui::spinner(spinner_msg);
@@ -146,9 +153,7 @@ pub async fn execute_plan(
                     continue;
                 }
 
-                // Extremely simple spinner update based on current line.
-                // Pacman's complex hook parsing remains in run_pacman if we don't fully migrate it,
-                // but a generic executor should just show the latest output.
+                // Keep spinner updated with the latest trimmed output line.
                 if clean.len() > 3 {
                     let last_status: String = clean.chars().take(60).collect();
                     spinner.set_message(format!("{}...", last_status));
@@ -167,7 +172,7 @@ pub async fn execute_plan(
         .unwrap_or_else(|_| std::process::ExitStatus::default());
     let err_output = err_handle.await.unwrap_or_default();
 
-    if status.success() {
+    if plan.is_success_code(status.code()) {
         println!("{} {}", "✓".green(), success_msg);
         Ok(())
     } else {
@@ -176,5 +181,21 @@ pub async fn execute_plan(
             status.code().unwrap_or(1),
             err_output,
         ))
+    }
+}
+
+pub async fn execute_or_exit(
+    plan: &CommandPlan,
+    spinner_msg: &str,
+    success_msg: &str,
+    is_dry_run: bool,
+    is_verbose: bool,
+) {
+    match execute_plan(plan, spinner_msg, success_msg, is_dry_run, is_verbose).await {
+        Ok(()) => {}
+        Err(BackendError::ExecutionError(code, _)) => {
+            std::process::exit(if code == 0 { 1 } else { code });
+        }
+        Err(_) => std::process::exit(1),
     }
 }

@@ -117,7 +117,11 @@ pub fn render(f: &mut Frame, app: &mut App) {
             },
         ),
         format_stat("last sync", &app.last_sync, COLOR_VALUE),
-        format_stat("pacman db", "healthy ✓", COLOR_HEALTHY),
+        format_stat(
+            &format!("{} db", app.backend_name),
+            "healthy ✓",
+            COLOR_HEALTHY,
+        ),
     ];
     f.render_widget(
         Paragraph::new(updates_lines).block(create_card(" updates ")),
