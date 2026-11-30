@@ -151,6 +151,65 @@ async fn run_priv_pacman(args: &[String], in_tui: bool) -> anyhow::Result<()> {
     anyhow::bail!("pacman failed: {detail}");
 }
 
+fn classify_makepkg_phase(
+    clean: &str,
+    pkg_name: &str,
+    saw_build: &mut bool,
+) -> Option<(String, String)> {
+    if clean.starts_with("==> Making package:") {
+        Some((
+            "initializing build environment...".to_string(),
+            format!("initializing build for {pkg_name}..."),
+        ))
+    } else if clean.starts_with("==> Retrieving sources") {
+        Some((
+            "downloading source code...".to_string(),
+            format!("downloading sources for {pkg_name}..."),
+        ))
+    } else if clean.starts_with("==> Starting prepare()") {
+        Some((
+            "preparing sources...".to_string(),
+            format!("preparing sources for {pkg_name}..."),
+        ))
+    } else if clean.starts_with("==> Starting pkgver()") {
+        Some((
+            "updating package version...".to_string(),
+            format!("updating version for {pkg_name}..."),
+        ))
+    } else if clean.starts_with("==> Starting build()") {
+        *saw_build = true;
+        Some((
+            format!("compiling {} (this may take a while)...", pkg_name.bold()),
+            format!("compiling {pkg_name}..."),
+        ))
+    } else if clean.starts_with("==> Starting check()") {
+        Some((
+            "running package checks...".to_string(),
+            format!("checking {pkg_name}..."),
+        ))
+    } else if clean.starts_with("==> Starting package") {
+        if *saw_build {
+            Some((
+                "packaging binary...".to_string(),
+                format!("packaging {pkg_name}..."),
+            ))
+        } else {
+            Some((
+                format!("building & packaging {}...", pkg_name.bold()),
+                format!("building & packaging {pkg_name}..."),
+            ))
+        }
+    } else if clean.starts_with("==> Tidying install") || clean.starts_with("==> Creating package")
+    {
+        Some((
+            "packaging binary...".to_string(),
+            format!("packaging {pkg_name}..."),
+        ))
+    } else {
+        None
+    }
+}
+
 pub async fn build(pkg_name: &str, is_verbose: bool) -> anyhow::Result<PathBuf> {
     let mut visited = HashSet::new();
     build_internal(pkg_name, is_verbose, None, &mut visited).await
@@ -469,6 +528,7 @@ fn build_internal<'a>(
 
             let mut buf = [0u8; 128];
             let mut current_line = String::new();
+            let mut saw_build = false;
 
             while let Ok(n) = stdout.read(&mut buf).await {
                 if n == 0 {
@@ -479,49 +539,13 @@ fn build_internal<'a>(
                 for c in chunk.chars() {
                     if c == '\n' || c == '\r' {
                         let clean = current_line.trim();
-                        if clean.starts_with("==> Making package:") {
+                        if let Some((spinner_msg, tui_msg)) =
+                            classify_makepkg_phase(clean, pkg_name, &mut saw_build)
+                        {
                             if let Some(ref sp) = build_spinner {
-                                sp.set_message("initializing build environment...".to_string());
+                                sp.set_message(spinner_msg);
                             }
-                            emit_progress(
-                                progress_tx,
-                                Some(format!("initializing build for {pkg_name}...")),
-                                None,
-                            )
-                            .await;
-                        } else if clean.starts_with("==> Retrieving sources") {
-                            if let Some(ref sp) = build_spinner {
-                                sp.set_message("downloading source code...".to_string());
-                            }
-                            emit_progress(
-                                progress_tx,
-                                Some(format!("downloading sources for {pkg_name}...")),
-                                None,
-                            )
-                            .await;
-                        } else if clean.starts_with("==> Starting build()") {
-                            if let Some(ref sp) = build_spinner {
-                                sp.set_message(format!(
-                                    "compiling {} (this may take a while)...",
-                                    pkg_name.bold()
-                                ));
-                            }
-                            emit_progress(
-                                progress_tx,
-                                Some(format!("compiling {pkg_name}...")),
-                                None,
-                            )
-                            .await;
-                        } else if clean.starts_with("==> Starting package()") {
-                            if let Some(ref sp) = build_spinner {
-                                sp.set_message("packaging binary...".to_string());
-                            }
-                            emit_progress(
-                                progress_tx,
-                                Some(format!("packaging {pkg_name}...")),
-                                None,
-                            )
-                            .await;
+                            emit_progress(progress_tx, Some(tui_msg), None).await;
                         }
                         current_line.clear();
                     } else {
@@ -1088,6 +1112,55 @@ pkgbase = uutils-coreutils-git
         assert_eq!(
             detect_git_update_label("20261129.r12-1", Some(&saved_old), &live),
             Some("latest (abcdef1)".into())
+        );
+    }
+
+    #[test]
+    fn test_classify_makepkg_phase_with_and_without_build_fn() {
+        let mut saw_build = false;
+        assert_eq!(
+            classify_makepkg_phase(
+                "==> Starting pkgver()...",
+                "uutils-coreutils-git",
+                &mut saw_build
+            )
+            .map(|(_, t)| t),
+            Some("updating version for uutils-coreutils-git...".into())
+        );
+        assert_eq!(
+            classify_makepkg_phase(
+                "==> Starting package()...",
+                "uutils-coreutils-git",
+                &mut saw_build
+            )
+            .map(|(_, t)| t),
+            Some("building & packaging uutils-coreutils-git...".into())
+        );
+        assert_eq!(
+            classify_makepkg_phase(
+                "==> Tidying install...",
+                "uutils-coreutils-git",
+                &mut saw_build
+            )
+            .map(|(s, _)| s),
+            Some("packaging binary...".into())
+        );
+
+        let mut split_saw_build = false;
+        assert_eq!(
+            classify_makepkg_phase("==> Starting build()...", "demo", &mut split_saw_build)
+                .map(|(_, t)| t),
+            Some("compiling demo...".into())
+        );
+        assert!(split_saw_build);
+        assert_eq!(
+            classify_makepkg_phase(
+                "==> Starting package_demo()...",
+                "demo",
+                &mut split_saw_build
+            )
+            .map(|(s, _)| s),
+            Some("packaging binary...".into())
         );
     }
 }
