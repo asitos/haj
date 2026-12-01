@@ -37,6 +37,7 @@ impl Default for GeneralConfig {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ColorConfig {
+    pub theme: String,
     pub accent: String,
     pub secondary: String,
     pub heading: String,
@@ -54,6 +55,7 @@ pub struct ColorConfig {
 impl Default for ColorConfig {
     fn default() -> Self {
         Self {
+            theme: "default".into(),
             accent: "cyan".into(),
             secondary: "magenta".into(),
             heading: "light_magenta".into(),
@@ -201,6 +203,7 @@ pub fn parse_haj_config(contents: &str) -> Result<HajConfig, String> {
             "colors" => {
                 let val = expect_string(parsed, key)?;
                 match key {
+                    "theme" => cfg.colors.theme = val,
                     "accent" => cfg.colors.accent = val,
                     "secondary" => cfg.colors.secondary = val,
                     "heading" => cfg.colors.heading = val,
@@ -256,7 +259,16 @@ pub fn format_haj_config(cfg: &HajConfig) -> String {
         ));
     }
     let c = &cfg.colors;
+    let is_custom = c.theme.trim().eq_ignore_ascii_case("custom");
     out.push_str("\n[colors]\n");
+    out.push_str("# themes: default, custom, catppuccin-latte, catppuccin-frappe,\n");
+    out.push_str("#         catppuccin-macchiato, catppuccin-mocha, tokyo-night, tokyo-storm,\n");
+    out.push_str("#         dracula, nord, gruvbox-dark, gruvbox-material, onedark,\n");
+    out.push_str("#         everforest-dark, kanagawa-wave, kanagawa-dragon,\n");
+    out.push_str("#         solarized-dark, monokai, ayu, flexoki-dark\n");
+    out.push_str(&format!("theme = \"{}\"\n", escape_toml_string(&c.theme)));
+    out.push_str("\n# only used when theme = \"custom\"\n");
+    let prefix = if is_custom { "" } else { "# " };
     for (k, v) in [
         ("accent", &c.accent),
         ("secondary", &c.secondary),
@@ -271,7 +283,7 @@ pub fn format_haj_config(cfg: &HajConfig) -> String {
         ("repo_multilib", &c.repo_multilib),
         ("repo_aur", &c.repo_aur),
     ] {
-        out.push_str(&format!("{k} = \"{}\"\n", escape_toml_string(v)));
+        out.push_str(&format!("{prefix}{k} = \"{}\"\n", escape_toml_string(v)));
     }
     out
 }
@@ -477,12 +489,14 @@ privilege_cmd = "doas"
     fn test_parse_colors_section_roundtrip() {
         let input = r##"
 [colors]
+theme = "custom"
 accent = "#8bd5ca" # inline comment
 secondary = "light_magenta"
 muted = "240"
 error = '#ed8796'
 "##;
         let cfg = parse_haj_config(input).unwrap();
+        assert_eq!(cfg.colors.theme, "custom");
         assert_eq!(cfg.colors.accent, "#8bd5ca");
         assert_eq!(cfg.colors.secondary, "light_magenta");
         assert_eq!(cfg.colors.muted, "240");
@@ -492,5 +506,10 @@ error = '#ed8796'
         let rendered = format_haj_config(&cfg);
         let reparsed = parse_haj_config(&rendered).unwrap();
         assert_eq!(cfg, reparsed);
+
+        let default_rendered = format_haj_config(&HajConfig::default());
+        assert!(default_rendered.contains("theme = \"default\""));
+        assert!(default_rendered.contains("# only used when theme = \"custom\""));
+        assert!(default_rendered.contains("# accent = \"cyan\""));
     }
 }
