@@ -19,6 +19,7 @@ pub mod help;
 pub mod history;
 pub mod news;
 pub mod stats;
+pub mod theme;
 pub mod transaction;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -354,6 +355,7 @@ pub struct App {
     pub needs_refresh: bool,
     pub is_refreshing: bool,
     pub pending_external_updates: Option<Vec<(String, String, String)>>,
+    pub theme: theme::Theme,
 }
 
 impl App {
@@ -482,6 +484,7 @@ impl App {
             needs_refresh: true,
             is_refreshing: false,
             pending_external_updates: None,
+            theme: theme::Theme::from_config(&crate::config::load_config().colors),
         };
 
         app.refresh_state();

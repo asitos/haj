@@ -2,7 +2,7 @@ use super::{App, DashboardWidget};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -18,7 +18,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
             Line::from(Span::styled(
                 line,
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(app.theme.accent)
                     .add_modifier(Modifier::BOLD),
             ))
         })
@@ -28,7 +28,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
     header_lines.push(Line::from(Span::styled(
         "bla(haj) :3",
         Style::default()
-            .fg(Color::DarkGray)
+            .fg(app.theme.muted)
             .add_modifier(Modifier::ITALIC),
     )));
     header_lines.push(Line::from(""));
@@ -109,9 +109,9 @@ pub fn render(f: &mut Frame, app: &mut App) {
         "󰚰 0 updates".to_string()
     };
     let updates_color = if updates > 0 {
-        Color::LightGreen
+        app.theme.success
     } else {
-        Color::DarkGray
+        app.theme.muted
     };
 
     let news_str = if has_critical {
@@ -120,32 +120,32 @@ pub fn render(f: &mut Frame, app: &mut App) {
         format!("󰎞 {} unread news", unread_news)
     };
     let news_color = if has_critical {
-        Color::LightRed
+        app.theme.error
     } else if unread_news > 0 {
-        Color::LightYellow
+        app.theme.warning
     } else {
-        Color::DarkGray
+        app.theme.muted
     };
 
     let orphan_color = if app.orphan_count > 0 {
-        Color::LightRed
+        app.theme.error
     } else {
-        Color::DarkGray
+        app.theme.muted
     };
 
     let stats_text = Line::from(vec![
         Span::styled(
             format!("󰏗 {} pkgs", installed_count),
-            Style::default().fg(Color::LightCyan),
+            Style::default().fg(app.theme.accent),
         ),
-        Span::styled("   ·   ", Style::default().fg(Color::DarkGray)),
+        Span::styled("   ·   ", Style::default().fg(app.theme.muted)),
         Span::styled(updates_str, Style::default().fg(updates_color)),
-        Span::styled("   ·   ", Style::default().fg(Color::DarkGray)),
+        Span::styled("   ·   ", Style::default().fg(app.theme.muted)),
         Span::styled(
             format!("󰆴 {} orphans", app.orphan_count),
             Style::default().fg(orphan_color),
         ),
-        Span::styled("   ·   ", Style::default().fg(Color::DarkGray)),
+        Span::styled("   ·   ", Style::default().fg(app.theme.muted)),
         Span::styled(news_str, Style::default().fg(news_color)),
     ]);
 
@@ -169,13 +169,13 @@ pub fn render(f: &mut Frame, app: &mut App) {
         if idx > 0 {
             action_spans.push(Span::raw("  "));
         }
-        action_spans.push(Span::styled(*label, Style::default().fg(Color::White)));
-        action_spans.push(Span::styled(" [", Style::default().fg(Color::DarkGray)));
+        action_spans.push(Span::styled(*label, Style::default().fg(app.theme.text)));
+        action_spans.push(Span::styled(" [", Style::default().fg(app.theme.muted)));
         action_spans.push(Span::styled(
             *key,
-            Style::default().fg(Color::Yellow).bold(),
+            Style::default().fg(app.theme.warning).bold(),
         ));
-        action_spans.push(Span::styled("]", Style::default().fg(Color::DarkGray)));
+        action_spans.push(Span::styled("]", Style::default().fg(app.theme.muted)));
     }
     let actions_p = Paragraph::new(Line::from(action_spans)).alignment(Alignment::Center);
     f.render_widget(actions_p, chunks[6]);
