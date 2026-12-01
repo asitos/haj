@@ -1,8 +1,9 @@
 use super::{
     App, AsyncBufReadExt, AsyncReadExt, BrowserCache, BrowserTab, CurrentScreen, DashboardWidget,
     GroupSortMode, InputMode, NEWS_PAGE_SIZE, NewsFocus, PackageFilter, SelectionMode, SortMode,
-    Text, TuiEvent, browser, dashboard, fetch_arch_news, fetch_article_body, groups, help, history,
-    news, stats, transaction,
+    Text, TuiEvent, browser, dashboard, fetch_arch_news, fetch_article_body,
+    fetch_refresh_snapshot, groups, help, history, load_cached_catalog, news, save_cached_catalog,
+    stats, transaction,
 };
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyModifiers};
@@ -654,6 +655,15 @@ fn maybe_trigger_aur_search(app: &mut App, tx: &mpsc::Sender<TuiEvent>, force: b
         }
     });
 }
+fn apply_ext_and_cache(app: &mut App, ext: Vec<(String, String, String)>) {
+    let prev = app.updates_count;
+    app.apply_external_updates(ext);
+    if app.updates_count != prev {
+        let cat = app.cached_catalog_snapshot();
+        tokio::task::spawn_blocking(move || save_cached_catalog(&cat));
+    }
+}
+
 fn draw_ui<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> Result<()>
 where
     <B as Backend>::Error: Send + Sync + 'static,
@@ -680,7 +690,7 @@ where
 pub async fn run_app<B: Backend>(
     terminal: &mut Terminal<B>,
     app: &mut App,
-    backend_pkg_mgr: &dyn crate::backend::traits::PackageManager,
+    backend_pkg_mgr: Arc<dyn crate::backend::traits::PackageManager>,
 ) -> Result<()>
 where
     <B as Backend>::Error: Send + Sync + 'static,
@@ -761,8 +771,12 @@ where
                 let mut buf = vec![0; 8192];
                 let mut frame_buffer = Vec::new();
                 let mut first_frame = true;
+                let mut skipped_preamble = false;
 
                 loop {
+                    if tx_art.is_closed() {
+                        break;
+                    }
                     let read_fut = stdout.read(&mut buf);
                     let read_res = if first_frame {
                         tokio::time::timeout(Duration::from_secs(2), read_fut)
@@ -782,8 +796,17 @@ where
                             {
                                 let frame = frame_buffer[..pos].to_vec();
                                 frame_buffer.drain(..=pos + 2);
+                                if !skipped_preamble {
+                                    skipped_preamble = true;
+                                    if String::from_utf8_lossy(&frame)
+                                        .trim_start()
+                                        .starts_with("Parsed model")
+                                    {
+                                        continue;
+                                    }
+                                }
                                 let text = ansi_bytes_to_text(&frame);
-                                let _ = tx_art.send(TuiEvent::DashboardArtFrame(text)).await;
+                                let _ = tx_art.try_send(TuiEvent::DashboardArtFrame(text));
                             }
                         }
                         Err(_) => break,
@@ -798,16 +821,92 @@ where
         let _ = tx_art.send(TuiEvent::DashboardArtFrame(text)).await;
     });
 
-    loop {
-        draw_ui(terminal, app)?;
-        if app.needs_refresh {
-            app.needs_refresh = false;
-            app.do_refresh(backend_pkg_mgr).await;
-            draw_ui(terminal, app)?;
+    let tx_cache = tx.clone();
+    let cache_backend_name = app.backend_name;
+    tokio::spawn(async move {
+        if let Ok(Some(cat)) =
+            tokio::task::spawn_blocking(move || load_cached_catalog(cache_backend_name)).await
+        {
+            let _ = tx_cache
+                .send(TuiEvent::CatalogCacheLoaded(Box::new(cat)))
+                .await;
         }
+    });
+
+    loop {
+        if app.needs_refresh && !app.is_refreshing {
+            app.needs_refresh = false;
+            app.is_refreshing = true;
+            app.pending_external_updates = None;
+            let tx_refresh = tx.clone();
+            let refresh_backend = Arc::clone(&backend_pkg_mgr);
+            let b_name = app.backend_name;
+            tokio::spawn(async move {
+                let snap = fetch_refresh_snapshot(Arc::clone(&refresh_backend), b_name).await;
+                let cat = snap.to_cached_catalog(b_name);
+                tokio::task::spawn_blocking(move || save_cached_catalog(&cat));
+                let _ = tx_refresh
+                    .send(TuiEvent::StateRefreshed(Box::new(snap)))
+                    .await;
+            });
+
+            if app.supports_external {
+                let tx_ext = tx.clone();
+                let ext_backend = Arc::clone(&backend_pkg_mgr);
+                tokio::spawn(async move {
+                    let ext = ext_backend
+                        .check_external_updates()
+                        .await
+                        .unwrap_or_default();
+                    let _ = tx_ext.send(TuiEvent::ExternalUpdatesReady(ext)).await;
+                });
+            }
+        }
+        draw_ui(terminal, app)?;
 
         if let Some(event) = rx.recv().await {
             match event {
+                TuiEvent::CatalogCacheLoaded(cat) => app.apply_cached_catalog(*cat),
+                TuiEvent::StateRefreshed(snap) => {
+                    app.is_refreshing = false;
+                    app.apply_refresh(*snap);
+                    if let Some(ext) = app.pending_external_updates.take() {
+                        apply_ext_and_cache(app, ext);
+                    }
+                }
+                TuiEvent::ExternalUpdatesReady(ext) => {
+                    if app.is_refreshing {
+                        app.pending_external_updates = Some(ext);
+                    } else {
+                        apply_ext_and_cache(app, ext);
+                    }
+                }
+                TuiEvent::OrphanListReady(orphans) => {
+                    if orphans.is_empty() {
+                        app.is_installing = true;
+                        app.transaction_logs.clear();
+                        app.progress = 100;
+                        app.current_action = "system clean".to_string();
+                        app.transaction_logs
+                            .push("no orphaned packages to remove.".to_string());
+
+                        let tx_clone = tx.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            let _ = tx_clone.send(TuiEvent::CloseTransaction).await;
+                        });
+                    } else {
+                        launch_tui_plan(
+                            terminal,
+                            app,
+                            &tx,
+                            &priv_gate,
+                            format!("sweeping {} orphans...", orphans.len()),
+                            backend_pkg_mgr.build_clean_orphans(),
+                        )
+                        .await;
+                    }
+                }
                 TuiEvent::_Tick => {
                     if app.screen == CurrentScreen::Dashboard
                         && app.active_widget != DashboardWidget::Blahaj
@@ -818,8 +917,7 @@ where
                             .iter()
                             .filter(|n| !app.read_news.contains(&n.link))
                             .count();
-                        let updates = app.package_list.iter().filter(|p| p.is_upgradable).count();
-                        if unread_news == 0 && updates == 0 {
+                        if unread_news == 0 && app.updates_count == 0 {
                             app.active_widget = DashboardWidget::Blahaj;
                         }
                     }
@@ -1073,32 +1171,20 @@ where
                             }
 
                             KeyCode::Char('o') => {
-                                let orphans =
-                                    backend_pkg_mgr.list_orphans().await.unwrap_or_default();
-                                if orphans.is_empty() {
-                                    app.is_installing = true;
-                                    app.transaction_logs.clear();
-                                    app.progress = 100;
-                                    app.current_action = "system clean".to_string();
-                                    app.transaction_logs
-                                        .push("no orphaned packages to remove.".to_string());
+                                app.is_installing = true;
+                                app.transaction_logs.clear();
+                                app.progress = 0;
+                                app.current_action = "scanning for orphans...".to_string();
+                                app.abort_tx = None;
 
-                                    let tx_clone = tx.clone();
-                                    tokio::spawn(async move {
-                                        tokio::time::sleep(Duration::from_secs(2)).await;
-                                        let _ = tx_clone.send(TuiEvent::CloseTransaction).await;
-                                    });
-                                } else {
-                                    launch_tui_plan(
-                                        terminal,
-                                        app,
-                                        &tx,
-                                        &priv_gate,
-                                        format!("sweeping {} orphans...", orphans.len()),
-                                        backend_pkg_mgr.build_clean_orphans(),
-                                    )
-                                    .await;
-                                }
+                                let tx_orphans = tx.clone();
+                                let orphan_backend = Arc::clone(&backend_pkg_mgr);
+                                tokio::spawn(async move {
+                                    let orphans =
+                                        orphan_backend.list_orphans().await.unwrap_or_default();
+                                    let _ =
+                                        tx_orphans.send(TuiEvent::OrphanListReady(orphans)).await;
+                                });
                             }
                             KeyCode::Char('c') => {
                                 launch_tui_plan(

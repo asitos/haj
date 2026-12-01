@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 /// Semantic origin classification for a package, independent of distro repo names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PackageSource {
@@ -28,7 +30,7 @@ impl PackageSource {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PackageModel {
     pub name: String,
     pub version: String,

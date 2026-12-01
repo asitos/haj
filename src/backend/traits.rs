@@ -147,6 +147,16 @@ pub struct SystemStats {
     pub total: usize,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct TuiLocalSnapshot {
+    pub packages: Vec<PackageModel>,
+    pub installed_count: usize,
+    pub updates_count: usize,
+    pub explicit_count: usize,
+    pub orphan_count: usize,
+    pub groups: Vec<(String, Vec<String>)>,
+}
+
 #[async_trait]
 pub trait PackageManager: Send + Sync {
     fn name(&self) -> &'static str;
@@ -178,6 +188,23 @@ pub trait PackageManager: Send + Sync {
         self.list_installed().await
     }
     async fn get_all_packages(&self) -> Result<(Vec<PackageModel>, usize, usize), BackendError>;
+    async fn get_tui_local_snapshot(&self) -> Result<TuiLocalSnapshot, BackendError> {
+        let (all_res, groups_res, stats_res, orphan_res) = tokio::join!(
+            self.get_all_packages(),
+            self.list_groups(),
+            self.get_stats(),
+            self.get_orphan_count(),
+        );
+        let (packages, installed_count, updates_count) = all_res.unwrap_or_default();
+        Ok(TuiLocalSnapshot {
+            packages,
+            installed_count,
+            updates_count,
+            explicit_count: stats_res.map_or(0, |s| s.explicit),
+            orphan_count: orphan_res.unwrap_or(0),
+            groups: groups_res.unwrap_or_default(),
+        })
+    }
 
     async fn get_install_summaries(
         &self,

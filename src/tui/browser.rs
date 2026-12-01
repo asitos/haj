@@ -97,8 +97,32 @@ fn render_header(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_list(f: &mut Frame, app: &mut App, area: Rect) {
-    let items: Vec<ListItem> = app
-        .filtered_packages
+    let total = app.filtered_packages.len();
+    let visible_rows = area.height.saturating_sub(2) as usize;
+    let selected = app.list_state.selected();
+    let mut offset = app.list_state.offset();
+
+    if let Some(sel) = selected {
+        if sel < offset {
+            offset = sel;
+        } else if visible_rows > 0 && sel >= offset + visible_rows {
+            offset = sel + 1 - visible_rows;
+        }
+    } else {
+        offset = 0;
+    }
+    let max_offset = total.saturating_sub(visible_rows.max(1));
+    offset = offset.min(max_offset);
+    *app.list_state.offset_mut() = offset;
+
+    let start = offset.min(total);
+    let end = if visible_rows == 0 {
+        start
+    } else {
+        (start + visible_rows).min(total)
+    };
+
+    let items: Vec<ListItem> = app.filtered_packages[start..end]
         .iter()
         .map(|pkg| {
             let is_queued = app.is_package_selected(&pkg.name);
@@ -145,12 +169,15 @@ fn render_list(f: &mut Frame, app: &mut App, area: Rect) {
         })
         .collect();
 
+    let mut visible_state = ratatui::widgets::ListState::default()
+        .with_selected(selected.map(|s| s.saturating_sub(start)));
+
     let list = List::new(items)
         .block(
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(COLOR_MUTED))
-                .title(format!(" packages ({}) ", app.filtered_packages.len())),
+                .title(format!(" packages ({}) ", total)),
         )
         .highlight_style(
             Style::default()
@@ -160,7 +187,7 @@ fn render_list(f: &mut Frame, app: &mut App, area: Rect) {
         )
         .highlight_symbol(">> ");
 
-    f.render_stateful_widget(list, area, &mut app.list_state);
+    f.render_stateful_widget(list, area, &mut visible_state);
 }
 
 fn render_details(f: &mut Frame, app: &mut App, area: Rect) {

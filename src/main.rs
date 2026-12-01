@@ -273,7 +273,7 @@ async fn main() -> anyhow::Result<()> {
         };
 
     if matches!(active_command, Commands::Tui) {
-        tui::run(backend.as_ref()).await?;
+        tui::run(std::sync::Arc::from(backend)).await?;
         return Ok(());
     }
 

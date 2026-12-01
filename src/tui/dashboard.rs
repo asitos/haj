@@ -91,8 +91,8 @@ pub fn render(f: &mut Frame, app: &mut App) {
     }
 
     // 3. Stats
-    let installed_count = app.package_list.iter().filter(|p| p.is_installed).count();
-    let updates = app.package_list.iter().filter(|p| p.is_upgradable).count();
+    let installed_count = app.installed_count;
+    let updates = app.updates_count;
     let unread_news = app
         .news_items
         .iter()

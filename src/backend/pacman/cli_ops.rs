@@ -689,6 +689,25 @@ pub fn get_orphan_count(root: Option<&str>, config: Option<&str>) -> Result<usiz
     Ok(pacman_lines(&["-Qdtq"], root, config)?.len())
 }
 
+pub fn get_tui_local_snapshot(
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<crate::backend::traits::TuiLocalSnapshot, BackendError> {
+    let (packages, installed_count, updates_count) =
+        get_all_packages(root, config).unwrap_or_default();
+    let groups = list_groups(root, config).unwrap_or_default();
+    let explicit_count = get_stats(root, config).map_or(0, |s| s.explicit);
+    let orphan_count = get_orphan_count(root, config).unwrap_or(0);
+    Ok(crate::backend::traits::TuiLocalSnapshot {
+        packages,
+        installed_count,
+        updates_count,
+        explicit_count,
+        orphan_count,
+        groups,
+    })
+}
+
 pub fn list_orphans(
     root: Option<&str>,
     config: Option<&str>,

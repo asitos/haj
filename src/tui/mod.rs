@@ -5,7 +5,7 @@ use crossterm::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend, text::Text, widgets::ListState};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, io, time::Instant};
+use std::{collections::HashSet, io, sync::Arc, time::Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 use tokio::sync::mpsc;
 
@@ -160,6 +160,76 @@ pub enum TuiEvent {
     BrowserInfoLoaded(String, String, Vec<String>),
     BrowserFilesLoaded(String, Vec<String>),
     AurResultsLoaded(String, Vec<crate::core::package::PackageModel>),
+    StateRefreshed(Box<RefreshSnapshot>),
+    CatalogCacheLoaded(Box<CachedCatalog>),
+    ExternalUpdatesReady(Vec<(String, String, String)>),
+    OrphanListReady(Vec<crate::core::package::PackageModel>),
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct CachedCatalog {
+    pub backend: String,
+    pub packages: Vec<crate::core::package::PackageModel>,
+    pub installed_count: usize,
+    pub updates_count: usize,
+    pub explicit_count: usize,
+    pub orphan_count: usize,
+}
+
+fn catalog_cache_path() -> std::path::PathBuf {
+    let home = std::env::var("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    home.join(".cache/haj/catalog.json")
+}
+
+pub(crate) fn load_cached_catalog(expected_backend: &str) -> Option<CachedCatalog> {
+    let data = std::fs::read(catalog_cache_path()).ok()?;
+    let cat: CachedCatalog = serde_json::from_slice(&data).ok()?;
+    (cat.backend == expected_backend).then_some(cat)
+}
+
+pub(crate) fn save_cached_catalog(cat: &CachedCatalog) {
+    let path = catalog_cache_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if let Ok(bytes) = serde_json::to_vec(cat)
+        && std::fs::write(&tmp, bytes).is_ok()
+    {
+        let _ = std::fs::rename(tmp, path);
+    }
+}
+
+pub struct RefreshSnapshot {
+    pub orphan_count: usize,
+    pub package_list: Vec<crate::core::package::PackageModel>,
+    pub installed_count: usize,
+    pub updates_count: usize,
+    pub transactions: Vec<Transaction>,
+    pub groups: Vec<GroupInfo>,
+    pub group_items: Vec<String>,
+    pub cache_size: String,
+    pub explicit_count: usize,
+    pub kernel: String,
+    pub uptime: String,
+    pub free_space: String,
+    pub last_sync: String,
+    pub last_refreshed: String,
+}
+
+impl RefreshSnapshot {
+    pub(crate) fn to_cached_catalog(&self, backend_name: &str) -> CachedCatalog {
+        CachedCatalog {
+            backend: backend_name.to_string(),
+            packages: self.package_list.clone(),
+            installed_count: self.installed_count,
+            updates_count: self.updates_count,
+            explicit_count: self.explicit_count,
+            orphan_count: self.orphan_count,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -282,6 +352,8 @@ pub struct App {
     pub deselected_packages: HashSet<String>,
     pub selection_mode: SelectionMode,
     pub needs_refresh: bool,
+    pub is_refreshing: bool,
+    pub pending_external_updates: Option<Vec<(String, String, String)>>,
 }
 
 impl App {
@@ -408,6 +480,8 @@ impl App {
             deselected_packages: HashSet::new(),
             selection_mode: SelectionMode::Explicit,
             needs_refresh: true,
+            is_refreshing: false,
+            pending_external_updates: None,
         };
 
         app.refresh_state();
@@ -571,213 +645,45 @@ impl App {
             .is_some_and(crate::core::package::PackageModel::is_external)
     }
 
-    pub async fn do_refresh(&mut self, backend: &dyn crate::backend::traits::PackageManager) {
-        let log_fut = async {
-            if self.backend_name == "pacman" {
-                backend.get_log(5000).await.ok()
-            } else {
-                None
-            }
-        };
-        let ext_updates_fut = async {
-            if self.supports_external {
-                backend.check_external_updates().await.unwrap_or_default()
-            } else {
-                Vec::new()
-            }
-        };
+    pub fn apply_external_updates(&mut self, ext: Vec<(String, String, String)>) {
+        self.updates_count =
+            merge_external_updates(&mut self.package_list, self.updates_count, &ext);
+        self.update_search();
+    }
 
-        let (
-            orphan_res,
-            all_res,
-            log_res,
-            groups_res,
-            stats_res,
-            ext_updates,
-            uname_res,
-            uptime_res,
-            df_res,
-        ) = tokio::join!(
-            backend.get_orphan_count(),
-            backend.get_all_packages(),
-            log_fut,
-            backend.list_groups(),
-            backend.get_stats(),
-            ext_updates_fut,
-            tokio::process::Command::new("uname").arg("-r").output(),
-            tokio::process::Command::new("uptime").arg("-p").output(),
-            tokio::process::Command::new("df")
-                .args(["-h", "/"])
-                .output(),
-        );
-
-        self.orphan_count = orphan_res.unwrap_or(0);
-
-        if let Ok((packages, installed, updates)) = all_res {
-            self.package_list = packages;
-            self.installed_count = installed;
-            self.updates_count =
-                merge_external_updates(&mut self.package_list, updates, &ext_updates);
+    pub fn apply_cached_catalog(&mut self, cat: CachedCatalog) {
+        if self.last_refreshed != "never" {
+            return;
         }
+        self.package_list = cat.packages;
+        self.installed_count = cat.installed_count;
+        self.updates_count = cat.updates_count;
+        self.explicit_count = cat.explicit_count;
+        self.orphan_count = cat.orphan_count;
+        self.update_search();
+    }
 
-        self.transactions.clear();
-        if let Some(lines) = log_res {
-            let mut current_tx: Option<Transaction> = None;
-
-            for entry in lines {
-                let line = entry.message.as_str();
-                let ts = if !entry.timestamp.is_empty() {
-                    entry.timestamp.chars().take(16).collect()
-                } else if line.starts_with('[') && line.len() > 18 {
-                    line[1..17].to_string()
-                } else {
-                    "unknown".to_string()
-                };
-
-                if line.contains("transaction started") {
-                    current_tx = Some(Transaction {
-                        timestamp: ts,
-                        is_success: false,
-                        primary_action: TxAction::Unknown,
-                        packages: Vec::new(),
-                        hooks: Vec::new(),
-                        warnings: Vec::new(),
-                        raw_log: vec![line.to_string()],
-                    });
-                } else if line.contains("transaction completed")
-                    || line.contains("transaction failed")
-                {
-                    if let Some(mut tx) = current_tx.take() {
-                        tx.raw_log.push(line.to_string());
-                        tx.is_success = line.contains("transaction completed");
-
-                        let installs = tx
-                            .packages
-                            .iter()
-                            .filter(|p| p.action == TxAction::Install)
-                            .count();
-                        let upgrades = tx
-                            .packages
-                            .iter()
-                            .filter(|p| p.action == TxAction::Upgrade)
-                            .count();
-                        let removals = tx
-                            .packages
-                            .iter()
-                            .filter(|p| p.action == TxAction::Remove)
-                            .count();
-
-                        tx.primary_action = if upgrades > installs && upgrades > removals {
-                            TxAction::Upgrade
-                        } else if removals > installs && removals > upgrades {
-                            TxAction::Remove
-                        } else if installs > 0 {
-                            TxAction::Install
-                        } else {
-                            TxAction::Unknown
-                        };
-
-                        self.transactions.push(tx);
-                    }
-                } else if let Some(ref mut tx) = current_tx {
-                    tx.raw_log.push(line.to_string());
-
-                    let alpm_body = line.split("[ALPM] ").nth(1).unwrap_or(line);
-                    if let Some(rest) = alpm_body.strip_prefix("installed ") {
-                        let parts: Vec<&str> = rest.split_whitespace().collect();
-                        if parts.len() >= 2 {
-                            tx.packages.push(PkgChange {
-                                name: parts[0].to_string(),
-                                old_version: None,
-                                new_version: parts[1].replace(['(', ')'], ""),
-                                action: TxAction::Install,
-                            });
-                        }
-                    } else if let Some(rest) = alpm_body.strip_prefix("upgraded ") {
-                        let parts: Vec<&str> = rest.split_whitespace().collect();
-                        if parts.len() >= 4 {
-                            tx.packages.push(PkgChange {
-                                name: parts[0].to_string(),
-                                old_version: Some(parts[1].replace('(', "")),
-                                new_version: parts[3].replace(')', ""),
-                                action: TxAction::Upgrade,
-                            });
-                        }
-                    } else if let Some(rest) = alpm_body.strip_prefix("removed ") {
-                        let parts: Vec<&str> = rest.split_whitespace().collect();
-                        if parts.len() >= 2 {
-                            tx.packages.push(PkgChange {
-                                name: parts[0].to_string(),
-                                old_version: None,
-                                new_version: parts[1].replace(['(', ')'], ""),
-                                action: TxAction::Remove,
-                            });
-                        }
-                    } else if line.contains("warning:") {
-                        tx.warnings.push(
-                            line.split("warning:")
-                                .last()
-                                .unwrap_or("")
-                                .trim()
-                                .to_string(),
-                        );
-                    } else if line.contains("Running") && line.contains("hook") {
-                        tx.hooks.push(
-                            line.split("Running")
-                                .last()
-                                .unwrap_or("")
-                                .replace("hook...", "")
-                                .trim()
-                                .to_string(),
-                        );
-                    }
-                }
-            }
-            self.transactions.reverse();
+    pub fn cached_catalog_snapshot(&self) -> CachedCatalog {
+        CachedCatalog {
+            backend: self.backend_name.to_string(),
+            packages: self.package_list.clone(),
+            installed_count: self.installed_count,
+            updates_count: self.updates_count,
+            explicit_count: self.explicit_count,
+            orphan_count: self.orphan_count,
         }
-        if self.transactions.is_empty()
-            && let Ok(history) = backend.get_history(500).await
-        {
-            self.transactions = transactions_from_history(history);
-        }
+    }
+
+    pub fn apply_refresh(&mut self, snap: RefreshSnapshot) {
+        self.orphan_count = snap.orphan_count;
+        self.package_list = snap.package_list;
+        self.installed_count = snap.installed_count;
+        self.updates_count = snap.updates_count;
+        self.transactions = snap.transactions;
         self.update_history_filter();
-
-        let installed_set: HashSet<&str> = self
-            .package_list
-            .iter()
-            .filter(|p| p.is_installed)
-            .map(|p| p.name.as_str())
-            .collect();
-
-        self.groups = groups_res
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(name, pkg_names)| {
-                let packages: Vec<(String, bool)> = pkg_names
-                    .into_iter()
-                    .map(|p| {
-                        let inst = installed_set.contains(p.as_str());
-                        (p, inst)
-                    })
-                    .collect();
-                let inst_count = packages.iter().filter(|(_, inst)| *inst).count();
-                let total = packages.len();
-                GroupInfo {
-                    name,
-                    packages,
-                    description: format!(
-                        "Package group containing {total} packages ({inst_count} installed)"
-                    ),
-                    is_favorite: false,
-                }
-            })
-            .collect();
-
-        self.group_items = self.groups.iter().map(|g| g.name.clone()).collect();
-
-        self.cache_size = backend
-            .cache_size()
-            .unwrap_or_else(|| "unknown".to_string());
+        self.groups = snap.groups;
+        self.group_items = snap.group_items;
+        self.cache_size = snap.cache_size;
 
         if !self.transactions.is_empty() {
             self.history_state.select(Some(0));
@@ -786,33 +692,18 @@ impl App {
             self.group_state.select(Some(0));
         }
 
-        if let Ok(stats) = stats_res {
-            self.explicit_count = stats.explicit;
+        self.explicit_count = snap.explicit_count;
+        if !snap.kernel.is_empty() {
+            self.kernel = snap.kernel;
         }
-        if let Ok(output) = uname_res {
-            self.kernel = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !snap.uptime.is_empty() {
+            self.uptime = snap.uptime;
         }
-        if let Ok(output) = uptime_res {
-            self.uptime = String::from_utf8_lossy(&output.stdout)
-                .trim()
-                .replace("up ", "");
+        if !snap.free_space.is_empty() {
+            self.free_space = snap.free_space;
         }
-        if let Ok(output) = df_res {
-            let avail = parse_df_available(&String::from_utf8_lossy(&output.stdout));
-            if !avail.is_empty() {
-                self.free_space = avail;
-            }
-        }
-        self.last_sync = if let Some(ts) = backend.last_sync_timestamp() {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs() as i64;
-            format_elapsed_ago(ts, now)
-        } else {
-            "unknown".to_string()
-        };
-        self.last_refreshed = chrono::Local::now().format("%H:%M:%S").to_string();
+        self.last_sync = snap.last_sync;
+        self.last_refreshed = snap.last_refreshed;
 
         self.update_search();
         self.update_group_filter();
@@ -1001,7 +892,234 @@ pub(crate) fn transactions_from_history(
     txs
 }
 
-pub async fn run(backend_pkg_mgr: &dyn crate::backend::traits::PackageManager) -> Result<()> {
+pub(crate) async fn fetch_refresh_snapshot(
+    backend: Arc<dyn crate::backend::traits::PackageManager>,
+    backend_name: &'static str,
+) -> RefreshSnapshot {
+    let log_fut = async {
+        if backend_name == "pacman" {
+            backend.get_log(5000).await.ok()
+        } else {
+            None
+        }
+    };
+    let meta_backend = Arc::clone(&backend);
+    let meta_fut = tokio::task::spawn_blocking(move || {
+        (
+            meta_backend.cache_size(),
+            meta_backend.last_sync_timestamp(),
+        )
+    });
+
+    let (local_snap, log_res, meta_res, uname_res, uptime_res, df_res) = tokio::join!(
+        backend.get_tui_local_snapshot(),
+        log_fut,
+        meta_fut,
+        tokio::process::Command::new("uname").arg("-r").output(),
+        tokio::process::Command::new("uptime").arg("-p").output(),
+        tokio::process::Command::new("df")
+            .args(["-h", "/"])
+            .output(),
+    );
+
+    let local = local_snap.unwrap_or_default();
+    let orphan_count = local.orphan_count;
+    let package_list = local.packages;
+    let installed_count = local.installed_count;
+    let updates_count = local.updates_count;
+    let explicit_count = local.explicit_count;
+
+    // Build groups from local snapshot
+    let installed_set: std::collections::HashSet<&str> = package_list
+        .iter()
+        .filter(|p| p.is_installed)
+        .map(|p| p.name.as_str())
+        .collect();
+    let groups: Vec<GroupInfo> = local
+        .groups
+        .into_iter()
+        .map(|(name, pkg_names)| {
+            let packages: Vec<(String, bool)> = pkg_names
+                .into_iter()
+                .map(|p| {
+                    let inst = installed_set.contains(p.as_str());
+                    (p, inst)
+                })
+                .collect();
+            let inst_count = packages.iter().filter(|(_, inst)| *inst).count();
+            let total = packages.len();
+            GroupInfo {
+                name,
+                packages,
+                description: format!(
+                    "Package group containing {total} packages ({inst_count} installed)"
+                ),
+                is_favorite: false,
+            }
+        })
+        .collect();
+
+    let mut transactions = Vec::new();
+    if let Some(lines) = log_res {
+        let mut current_tx: Option<Transaction> = None;
+        for entry in lines {
+            let line = entry.message.as_str();
+            let ts = if !entry.timestamp.is_empty() {
+                entry.timestamp.chars().take(16).collect()
+            } else if line.starts_with('[') && line.len() > 18 {
+                line[1..17].to_string()
+            } else {
+                "unknown".to_string()
+            };
+
+            if line.contains("transaction started") {
+                current_tx = Some(Transaction {
+                    timestamp: ts,
+                    is_success: false,
+                    primary_action: TxAction::Unknown,
+                    packages: Vec::new(),
+                    hooks: Vec::new(),
+                    warnings: Vec::new(),
+                    raw_log: vec![line.to_string()],
+                });
+            } else if line.contains("transaction completed") || line.contains("transaction failed")
+            {
+                if let Some(mut tx) = current_tx.take() {
+                    tx.raw_log.push(line.to_string());
+                    tx.is_success = line.contains("transaction completed");
+
+                    let installs = tx
+                        .packages
+                        .iter()
+                        .filter(|p| p.action == TxAction::Install)
+                        .count();
+                    let upgrades = tx
+                        .packages
+                        .iter()
+                        .filter(|p| p.action == TxAction::Upgrade)
+                        .count();
+                    let removals = tx
+                        .packages
+                        .iter()
+                        .filter(|p| p.action == TxAction::Remove)
+                        .count();
+
+                    tx.primary_action = if upgrades > installs && upgrades > removals {
+                        TxAction::Upgrade
+                    } else if removals > installs && removals > upgrades {
+                        TxAction::Remove
+                    } else if installs > 0 {
+                        TxAction::Install
+                    } else {
+                        TxAction::Unknown
+                    };
+
+                    transactions.push(tx);
+                }
+            } else if let Some(ref mut tx) = current_tx {
+                tx.raw_log.push(line.to_string());
+
+                let alpm_body = line.split("[ALPM] ").nth(1).unwrap_or(line);
+                if let Some(rest) = alpm_body.strip_prefix("installed ") {
+                    let parts: Vec<&str> = rest.split_whitespace().collect();
+                    if parts.len() >= 2 {
+                        tx.packages.push(PkgChange {
+                            name: parts[0].to_string(),
+                            old_version: None,
+                            new_version: parts[1].replace(['(', ')'], ""),
+                            action: TxAction::Install,
+                        });
+                    }
+                } else if let Some(rest) = alpm_body.strip_prefix("upgraded ") {
+                    let parts: Vec<&str> = rest.split_whitespace().collect();
+                    if parts.len() >= 4 {
+                        tx.packages.push(PkgChange {
+                            name: parts[0].to_string(),
+                            old_version: Some(parts[1].replace('(', "")),
+                            new_version: parts[3].replace(')', ""),
+                            action: TxAction::Upgrade,
+                        });
+                    }
+                } else if let Some(rest) = alpm_body.strip_prefix("removed ") {
+                    let parts: Vec<&str> = rest.split_whitespace().collect();
+                    if parts.len() >= 2 {
+                        tx.packages.push(PkgChange {
+                            name: parts[0].to_string(),
+                            old_version: None,
+                            new_version: parts[1].replace(['(', ')'], ""),
+                            action: TxAction::Remove,
+                        });
+                    }
+                } else if line.contains("warning:") {
+                    tx.warnings.push(
+                        line.split("warning:")
+                            .last()
+                            .unwrap_or("")
+                            .trim()
+                            .to_string(),
+                    );
+                } else if line.contains("Running") && line.contains("hook") {
+                    tx.hooks.push(
+                        line.split("Running")
+                            .last()
+                            .unwrap_or("")
+                            .replace("hook...", "")
+                            .trim()
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        transactions.reverse();
+    }
+    if transactions.is_empty()
+        && let Ok(history) = backend.get_history(500).await
+    {
+        transactions = transactions_from_history(history);
+    }
+
+    let (cache_size_opt, last_sync_ts) = meta_res.unwrap_or((None, None));
+    let group_items = groups.iter().map(|g| g.name.clone()).collect();
+    let cache_size = cache_size_opt.unwrap_or_else(|| "unknown".to_string());
+    let kernel = uname_res
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let uptime = uptime_res
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().replace("up ", ""))
+        .unwrap_or_default();
+    let free_space = df_res
+        .map(|o| parse_df_available(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
+    let last_sync = if let Some(ts) = last_sync_ts {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        format_elapsed_ago(ts, now)
+    } else {
+        "unknown".to_string()
+    };
+    let last_refreshed = chrono::Local::now().format("%H:%M:%S").to_string();
+
+    RefreshSnapshot {
+        orphan_count,
+        package_list,
+        installed_count,
+        updates_count,
+        transactions,
+        groups,
+        group_items,
+        cache_size,
+        explicit_count,
+        kernel,
+        uptime,
+        free_space,
+        last_sync,
+        last_refreshed,
+    }
+}
+
+pub async fn run(backend_pkg_mgr: Arc<dyn crate::backend::traits::PackageManager>) -> Result<()> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
@@ -1132,5 +1250,45 @@ mod tests {
         let ext = vec![("yay-bin".into(), "12.0-1".into(), "12.1-1".into())];
         assert_eq!(merge_external_updates(&mut pkgs, 2, &ext), 3);
         assert!(pkgs[0].is_upgradable);
+    }
+
+    #[test]
+    fn test_apply_cached_catalog_stale_guard() {
+        let mut app = App::new("pacman", true);
+        assert_eq!(app.last_refreshed, "never");
+
+        let cached = CachedCatalog {
+            backend: "pacman".into(),
+            packages: vec![crate::core::package::PackageModel {
+                name: "ripgrep".into(),
+                version: "14.1.0-1".into(),
+                repo: "extra".into(),
+                is_installed: true,
+                is_upgradable: false,
+                size_mb: 1.5,
+                desc: None,
+            }],
+            installed_count: 1,
+            updates_count: 0,
+            explicit_count: 1,
+            orphan_count: 0,
+        };
+        app.apply_cached_catalog(cached);
+        assert_eq!(app.package_list.len(), 1);
+        assert_eq!(app.filtered_packages.len(), 1);
+
+        // Simulate completed live refresh; late cache arrival must not overwrite it.
+        app.last_refreshed = "12:00:00".into();
+        let stale = CachedCatalog {
+            backend: "pacman".into(),
+            packages: Vec::new(),
+            installed_count: 99,
+            updates_count: 9,
+            explicit_count: 9,
+            orphan_count: 9,
+        };
+        app.apply_cached_catalog(stale);
+        assert_eq!(app.package_list.len(), 1);
+        assert_eq!(app.installed_count, 1);
     }
 }

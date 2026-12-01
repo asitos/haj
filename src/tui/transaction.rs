@@ -39,12 +39,12 @@ pub fn render_popup(f: &mut Frame, app: &App) {
         )
         .split(inner_area);
 
-    let spinner_chars = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    let spinner_chars = crate::ui::SHARK_FRAMES;
     let time_ms = std::time::SystemTime::now()
         .duration_since(std::time::SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let spinner_idx = ((time_ms / 80) % spinner_chars.len() as u128) as usize;
+    let spinner_idx = ((time_ms / 120) % spinner_chars.len() as u128) as usize;
     let spinner = spinner_chars[spinner_idx];
 
     let action_text = Paragraph::new(format!("{} {}", spinner.cyan(), app.current_action));

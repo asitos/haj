@@ -45,18 +45,12 @@ fn find_sync_pkg<'a>(
     None
 }
 
-fn is_orphan(pkg: &alpm::Package) -> bool {
-    pkg.reason() == alpm::PackageReason::Depend
-        && pkg.required_by().is_empty()
-        && pkg.optional_for().is_empty()
-}
-
 fn collect_orphans(alpm_handle: &alpm::Alpm) -> Vec<PackageModel> {
     alpm_handle
         .localdb()
         .pkgs()
         .iter()
-        .filter(|pkg| is_orphan(pkg))
+        .filter(|pkg| crate::core::pacman::is_alpm_orphan(pkg))
         .map(|pkg| PackageModel {
             name: pkg.name().to_string(),
             version: pkg.version().to_string(),
@@ -248,6 +242,22 @@ pub fn get_all_packages(
     Ok(crate::core::pacman::get_all_packages(&alpm_handle))
 }
 
+pub fn get_tui_local_snapshot(
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<crate::backend::traits::TuiLocalSnapshot, BackendError> {
+    let alpm_handle = init_alpm_backend(root, config)?;
+    let snap = crate::core::pacman::collect_alpm_catalog(&alpm_handle, true);
+    Ok(crate::backend::traits::TuiLocalSnapshot {
+        packages: snap.packages,
+        installed_count: snap.installed_count,
+        updates_count: snap.updates_count,
+        explicit_count: snap.explicit_count,
+        orphan_count: snap.orphan_count,
+        groups: snap.groups,
+    })
+}
+
 pub fn get_install_summaries(
     packages: &[&str],
     root: Option<&str>,
@@ -432,7 +442,7 @@ pub fn get_orphan_count(root: Option<&str>, config: Option<&str>) -> Result<usiz
         .localdb()
         .pkgs()
         .iter()
-        .filter(|p| is_orphan(p))
+        .filter(|p| crate::core::pacman::is_alpm_orphan(p))
         .count())
 }
 

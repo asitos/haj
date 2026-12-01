@@ -5,7 +5,7 @@ use crate::backend::traits::{
 use crate::core::package::PackageModel;
 use async_trait::async_trait;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;
 
 #[cfg(feature = "pacman")]
@@ -266,8 +266,25 @@ impl PackageManager for PacmanBackend {
     }
 
     async fn get_all_packages(&self) -> Result<(Vec<PackageModel>, usize, usize), BackendError> {
-        let (root, config) = self.paths();
-        ops::get_all_packages(root, config)
+        let root = self.root.clone();
+        let config = self.config.clone();
+        tokio::task::spawn_blocking(move || {
+            ops::get_all_packages(root.as_deref(), config.as_deref())
+        })
+        .await
+        .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?
+    }
+
+    async fn get_tui_local_snapshot(
+        &self,
+    ) -> Result<crate::backend::traits::TuiLocalSnapshot, BackendError> {
+        let root = self.root.clone();
+        let config = self.config.clone();
+        tokio::task::spawn_blocking(move || {
+            ops::get_tui_local_snapshot(root.as_deref(), config.as_deref())
+        })
+        .await
+        .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?
     }
 
     async fn get_install_summaries(
@@ -604,30 +621,43 @@ impl PackageManager for PacmanBackend {
 
     async fn get_log(&self, lines: usize) -> Result<Vec<LogEntry>, BackendError> {
         let log_path = Path::new(self.root.as_deref().unwrap_or("/")).join("var/log/pacman.log");
-        let Ok(file) = std::fs::File::open(log_path) else {
-            return Ok(Vec::new());
-        };
-        let reader = BufReader::new(file);
-        let all_lines: Vec<String> = reader.lines().map_while(Result::ok).collect();
-        let start = all_lines.len().saturating_sub(lines);
+        tokio::task::spawn_blocking(move || {
+            let Ok(mut file) = std::fs::File::open(log_path) else {
+                return Vec::new();
+            };
+            let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+            let tail_window = ((lines.max(1).saturating_mul(192)).max(512 * 1024)) as u64;
+            let seek_pos = len.saturating_sub(tail_window);
+            if seek_pos > 0 && file.seek(SeekFrom::Start(seek_pos)).is_err() {
+                return Vec::new();
+            }
+            let mut reader = BufReader::new(file);
+            if seek_pos > 0 {
+                // Drop truncated partial line at the seek boundary.
+                let mut discard = String::new();
+                let _ = reader.read_line(&mut discard);
+            }
+            let all_lines: Vec<String> = reader.lines().map_while(Result::ok).collect();
+            let start = all_lines.len().saturating_sub(lines);
 
-        let entries = all_lines[start..]
-            .iter()
-            .filter_map(|line| {
-                let idx = line.find(']')?;
-                if !line.starts_with('[') {
-                    return None;
-                }
-                let ts = line[1..idx].to_string();
-                let msg = line[idx + 1..].trim().to_string();
-                Some(LogEntry {
-                    timestamp: ts,
-                    message: msg,
+            all_lines[start..]
+                .iter()
+                .filter_map(|line| {
+                    let idx = line.find(']')?;
+                    if !line.starts_with('[') {
+                        return None;
+                    }
+                    let ts = line[1..idx].to_string();
+                    let msg = line[idx + 1..].trim().to_string();
+                    Some(LogEntry {
+                        timestamp: ts,
+                        message: msg,
+                    })
                 })
-            })
-            .collect();
-
-        Ok(entries)
+                .collect()
+        })
+        .await
+        .map_err(|e| BackendError::ExecutionError(1, e.to_string()))
     }
 
     async fn get_stats(&self) -> Result<SystemStats, BackendError> {
@@ -659,8 +689,11 @@ impl PackageManager for PacmanBackend {
     }
 
     async fn list_orphans(&self) -> Result<Vec<PackageModel>, BackendError> {
-        let (root, config) = self.paths();
-        ops::list_orphans(root, config)
+        let root = self.root.clone();
+        let config = self.config.clone();
+        tokio::task::spawn_blocking(move || ops::list_orphans(root.as_deref(), config.as_deref()))
+            .await
+            .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?
     }
 
     async fn owns_file(&self, path: &str) -> Result<Option<PackageModel>, BackendError> {

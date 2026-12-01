@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::AbortHandle;
 
-const SHARK_FRAMES: &[&str] = &[
+pub const SHARK_FRAMES: &[&str] = &[
     "[><((*>   ]",
     "[ ><((*>  ]",
     "[  ><((*> ]",

@@ -45,40 +45,87 @@ pub fn check_sync_freshness(root: Option<&str>, dry_run: bool) {
 }
 
 #[cfg(feature = "pacman")]
-pub fn get_all_packages(
-    alpm: &alpm::Alpm,
-) -> (Vec<crate::core::package::PackageModel>, usize, usize) {
-    let mut package_list = Vec::new();
-    let mut installed_count = 0;
-    let mut updates_count = 0;
+pub struct AlpmCatalogSnapshot {
+    pub packages: Vec<crate::core::package::PackageModel>,
+    pub installed_count: usize,
+    pub updates_count: usize,
+    pub explicit_count: usize,
+    pub orphan_count: usize,
+    pub groups: Vec<(String, Vec<String>)>,
+}
 
-    let local_db = alpm.localdb();
-    let mut seen_packages = std::collections::HashSet::new();
+#[cfg(feature = "pacman")]
+pub fn is_alpm_orphan(pkg: &alpm::Package) -> bool {
+    pkg.reason() == alpm::PackageReason::Depend
+        && pkg.required_by().is_empty()
+        && pkg.optional_for().is_empty()
+}
+
+#[cfg(feature = "pacman")]
+pub fn collect_alpm_catalog(alpm: &alpm::Alpm, include_extras: bool) -> AlpmCatalogSnapshot {
+    let mut installed_map: std::collections::HashMap<String, (String, i64)> =
+        std::collections::HashMap::with_capacity(2048);
+    let mut explicit_count = 0usize;
+    let mut orphan_count = 0usize;
+
+    for pkg in alpm.localdb().pkgs() {
+        if include_extras {
+            if pkg.reason() == alpm::PackageReason::Explicit {
+                explicit_count += 1;
+            }
+            if is_alpm_orphan(pkg) {
+                orphan_count += 1;
+            }
+        }
+        installed_map.insert(
+            pkg.name().to_string(),
+            (pkg.version().as_str().to_string(), pkg.isize()),
+        );
+    }
+
+    let mut package_list = Vec::with_capacity(26_000);
+    let mut seen_packages = std::collections::HashSet::with_capacity(26_000);
+    let mut groups_map: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    let mut installed_count = 0usize;
+    let mut updates_count = 0usize;
 
     for db in alpm.syncdbs() {
+        let db_name = db.name();
         for pkg in db.pkgs() {
-            let name = pkg.name().to_string();
-            if !seen_packages.insert(name.clone()) {
-                continue;
-            }
-            let local_pkg = local_db.pkg(name.as_str());
-            let is_installed = local_pkg.is_ok();
-            let mut is_upgradable = false;
-
-            if let Ok(l_pkg) = local_pkg {
-                installed_count += 1;
-                if alpm::vercmp(pkg.version().to_string(), l_pkg.version().to_string())
-                    == std::cmp::Ordering::Greater
-                {
-                    is_upgradable = true;
-                    updates_count += 1;
+            let name_str = pkg.name();
+            if include_extras {
+                for group in pkg.groups() {
+                    groups_map
+                        .entry(group.to_string())
+                        .or_default()
+                        .push(name_str.to_string());
                 }
             }
+            if seen_packages.contains(name_str) {
+                continue;
+            }
+            let name = name_str.to_string();
+            seen_packages.insert(name.clone());
+
+            let pkg_ver = pkg.version().as_str();
+            let (is_installed, is_upgradable) = match installed_map.get(name_str) {
+                Some((local_ver, _)) => {
+                    installed_count += 1;
+                    let upgradable =
+                        alpm::vercmp(pkg_ver, local_ver.as_str()) == std::cmp::Ordering::Greater;
+                    if upgradable {
+                        updates_count += 1;
+                    }
+                    (true, upgradable)
+                }
+                None => (false, false),
+            };
 
             package_list.push(crate::core::package::PackageModel {
                 name,
-                version: pkg.version().to_string(),
-                repo: db.name().to_string(),
+                version: pkg_ver.to_string(),
+                repo: db_name.to_string(),
                 is_installed,
                 is_upgradable,
                 size_mb: pkg.isize() as f64 / 1_048_576.0,
@@ -87,24 +134,51 @@ pub fn get_all_packages(
         }
     }
 
-    for pkg in local_db.pkgs() {
-        let name = pkg.name().to_string();
+    for (name, (version, isize)) in installed_map {
         if !seen_packages.contains(&name) {
             installed_count += 1;
             package_list.push(crate::core::package::PackageModel {
                 name,
-                version: pkg.version().to_string(),
+                version,
                 repo: "local/aur".to_string(),
                 is_installed: true,
                 is_upgradable: false,
-                size_mb: pkg.isize() as f64 / 1_048_576.0,
+                size_mb: isize as f64 / 1_048_576.0,
                 desc: None,
             });
         }
     }
 
     package_list.sort_by(|a, b| a.name.cmp(&b.name));
-    (package_list, installed_count, updates_count)
+    let groups = if include_extras {
+        groups_map
+            .into_iter()
+            .map(|(k, mut pkgs)| {
+                pkgs.sort();
+                pkgs.dedup();
+                (k, pkgs)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    AlpmCatalogSnapshot {
+        packages: package_list,
+        installed_count,
+        updates_count,
+        explicit_count,
+        orphan_count,
+        groups,
+    }
+}
+
+#[cfg(feature = "pacman")]
+pub fn get_all_packages(
+    alpm: &alpm::Alpm,
+) -> (Vec<crate::core::package::PackageModel>, usize, usize) {
+    let snap = collect_alpm_catalog(alpm, false);
+    (snap.packages, snap.installed_count, snap.updates_count)
 }
 
 #[cfg(feature = "pacman")]
