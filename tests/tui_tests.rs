@@ -81,8 +81,8 @@ fn setup_sandbox(name: &str) -> (PathBuf, PathBuf) {
     fs::create_dir_all(&bin_dir).unwrap();
 
     fs::write(
-        cfg_dir.join("config.toml"),
-        "[general]\nanimations = true\n",
+        cfg_dir.join("haj.toml"),
+        "[general]\nanimations = true\n\n[colors]\naccent = \"#8bd5ca\"\n",
     )
     .unwrap();
 
@@ -165,6 +165,7 @@ fn test_tui_dashboard_keeps_stats_and_display3d_fixed_in_pty() {
         .env_remove("XDG_CONFIG_HOME")
         .env("PATH", &path_env)
         .env("TERM", "xterm-256color")
+        .env("COLORTERM", "truecolor")
         .stdin(Stdio::from(slave_in))
         .stdout(Stdio::from(slave_out))
         .stderr(Stdio::from(slave_err));
@@ -230,6 +231,10 @@ fn test_tui_dashboard_keeps_stats_and_display3d_fixed_in_pty() {
     assert!(
         !output.contains("Parsed model"),
         "display3d preamble leaked into rendered tui output"
+    );
+    assert!(
+        output.contains("38;2;139;213;202"),
+        "custom hex accent from haj.toml was not applied"
     );
 
     // On a 40x140 terminal with shark_height_fixed=28, padding=0 so stats_text sits on row 38 (1-based).
