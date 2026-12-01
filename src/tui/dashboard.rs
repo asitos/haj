@@ -180,3 +180,58 @@ pub fn render(f: &mut Frame, app: &mut App) {
     let actions_p = Paragraph::new(Line::from(action_spans)).alignment(Alignment::Center);
     f.render_widget(actions_p, chunks[6]);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, text::Text};
+
+    fn row_containing(buf: &Buffer, needle: &str) -> Option<u16> {
+        let area = buf.area;
+        for y in 0..area.height {
+            let line: String = (0..area.width)
+                .map(|x| buf[(x, y)].symbol().chars().next().unwrap_or(' '))
+                .collect();
+            if line.contains(needle) {
+                return Some(y);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn test_dashboard_stats_and_shark_positions_stay_fixed_across_art_heights() {
+        let mut app = App::new("pacman", true);
+        let arts = [
+            Text::raw(" loading art... "),
+            Text::from(vec![Line::from("  ((@"); 15]),
+            Text::from(vec![Line::from("  @@@"); 28]),
+            Text::raw(include_str!("../../resources/blahajowo.txt")),
+        ];
+
+        for (width, height) in [(100u16, 24u16), (130, 36), (140, 40), (180, 50)] {
+            let padding = height.saturating_sub(10 + 28 + 4) / 2;
+            let expected_stats_row = height - padding - 3;
+            let expected_actions_row = height - padding - 1;
+
+            for art in &arts {
+                app.dashboard_art = art.clone();
+                let backend = TestBackend::new(width, height);
+                let mut terminal = Terminal::new(backend).unwrap();
+                terminal.draw(|f| render(f, &mut app)).unwrap();
+                let buf = terminal.backend().buffer();
+
+                assert_eq!(
+                    row_containing(buf, "pkgs"),
+                    Some(expected_stats_row),
+                    "stats_text shifted on {width}x{height}"
+                );
+                assert_eq!(
+                    row_containing(buf, "search [f]"),
+                    Some(expected_actions_row),
+                    "actions row shifted on {width}x{height}"
+                );
+            }
+        }
+    }
+}
