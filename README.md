@@ -340,7 +340,7 @@ exec zsh
 
 ## configuration
 
-`haj` works perfectly out of the box, and generates a default config file on first run at `~/.config/haj/haj.toml` (or `$XDG_CONFIG_HOME/haj/haj.toml`; legacy `config.toml` is still read if present). colors accept ansi names, `#rrggbb` hex codes, or `0-255` palette indices.
+`haj` works perfectly out of the box, and generates a default config file on first run at `~/.config/haj/haj.toml` (or `$XDG_CONFIG_HOME/haj/haj.toml`; legacy `config.toml` is still read if present). set `theme` to a built-in preset (`tokyo-night`, `catppuccin-mocha`, `dracula`, etc.), or set `theme = "custom"` to unlock the color keys below (ansi names, `#rrggbb` hex codes, or `0-255` indices).
 
 ```toml
 # ~/.config/haj/haj.toml
@@ -356,18 +356,26 @@ diff_prog = "vimdiff"
 verbose = false
 
 [colors]
-accent = "cyan"
-secondary = "magenta"
-heading = "light_magenta"
-text = "white"
-muted = "dark_gray"
-success = "green"
-warning = "yellow"
-error = "red"
-repo_core = "cyan"
-repo_extra = "green"
-repo_multilib = "yellow"
-repo_aur = "magenta"
+# themes: default, custom, catppuccin-latte, catppuccin-frappe,
+#         catppuccin-macchiato, catppuccin-mocha, tokyo-night, tokyo-storm,
+#         dracula, nord, gruvbox-dark, gruvbox-material, onedark,
+#         everforest-dark, kanagawa-wave, kanagawa-dragon,
+#         solarized-dark, monokai, ayu, flexoki-dark
+theme = "default"
+
+# only used when theme = "custom"
+# accent = "cyan"
+# secondary = "magenta"
+# heading = "light_magenta"
+# text = "white"
+# muted = "dark_gray"
+# success = "green"
+# warning = "yellow"
+# error = "red"
+# repo_core = "cyan"
+# repo_extra = "green"
+# repo_multilib = "yellow"
+# repo_aur = "magenta"
 ```
 
 ##  for nerds
