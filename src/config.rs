@@ -35,9 +35,45 @@ impl Default for GeneralConfig {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColorConfig {
+    pub accent: String,
+    pub secondary: String,
+    pub heading: String,
+    pub text: String,
+    pub muted: String,
+    pub success: String,
+    pub warning: String,
+    pub error: String,
+    pub repo_core: String,
+    pub repo_extra: String,
+    pub repo_multilib: String,
+    pub repo_aur: String,
+}
+
+impl Default for ColorConfig {
+    fn default() -> Self {
+        Self {
+            accent: "cyan".into(),
+            secondary: "magenta".into(),
+            heading: "light_magenta".into(),
+            text: "white".into(),
+            muted: "dark_gray".into(),
+            success: "green".into(),
+            warning: "yellow".into(),
+            error: "red".into(),
+            repo_core: "cyan".into(),
+            repo_extra: "green".into(),
+            repo_multilib: "yellow".into(),
+            repo_aur: "magenta".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HajConfig {
     pub general: GeneralConfig,
+    pub colors: ColorConfig,
 }
 
 enum TomlScalar {
@@ -151,8 +187,8 @@ pub fn parse_haj_config(contents: &str) -> Result<HajConfig, String> {
             return Err(format!("line {line_no}: empty key"));
         }
         let parsed = parse_toml_scalar(val_raw).map_err(|e| format!("line {line_no}: {e}"))?;
-        if section == "general" {
-            match key {
+        match section.as_str() {
+            "general" => match key {
                 "aur_only" => cfg.general.aur_only = expect_bool(parsed, key)?,
                 "repo_only" => cfg.general.repo_only = expect_bool(parsed, key)?,
                 "verbose" => cfg.general.verbose = expect_bool(parsed, key)?,
@@ -161,7 +197,26 @@ pub fn parse_haj_config(contents: &str) -> Result<HajConfig, String> {
                 "build_dir" => cfg.general.build_dir = expect_string(parsed, key)?,
                 "privilege_cmd" => cfg.general.privilege_cmd = Some(expect_string(parsed, key)?),
                 _ => {}
+            },
+            "colors" => {
+                let val = expect_string(parsed, key)?;
+                match key {
+                    "accent" => cfg.colors.accent = val,
+                    "secondary" => cfg.colors.secondary = val,
+                    "heading" => cfg.colors.heading = val,
+                    "text" => cfg.colors.text = val,
+                    "muted" => cfg.colors.muted = val,
+                    "success" => cfg.colors.success = val,
+                    "warning" => cfg.colors.warning = val,
+                    "error" => cfg.colors.error = val,
+                    "repo_core" => cfg.colors.repo_core = val,
+                    "repo_extra" => cfg.colors.repo_extra = val,
+                    "repo_multilib" => cfg.colors.repo_multilib = val,
+                    "repo_aur" => cfg.colors.repo_aur = val,
+                    _ => {}
+                }
             }
+            _ => {}
         }
     }
 
@@ -199,6 +254,24 @@ pub fn format_haj_config(cfg: &HajConfig) -> String {
             "privilege_cmd = \"{}\"\n",
             escape_toml_string(priv_cmd)
         ));
+    }
+    let c = &cfg.colors;
+    out.push_str("\n[colors]\n");
+    for (k, v) in [
+        ("accent", &c.accent),
+        ("secondary", &c.secondary),
+        ("heading", &c.heading),
+        ("text", &c.text),
+        ("muted", &c.muted),
+        ("success", &c.success),
+        ("warning", &c.warning),
+        ("error", &c.error),
+        ("repo_core", &c.repo_core),
+        ("repo_extra", &c.repo_extra),
+        ("repo_multilib", &c.repo_multilib),
+        ("repo_aur", &c.repo_aur),
+    ] {
+        out.push_str(&format!("{k} = \"{}\"\n", escape_toml_string(v)));
     }
     out
 }
@@ -398,5 +471,26 @@ privilege_cmd = "doas"
         assert!(!haj_path.exists());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_parse_colors_section_roundtrip() {
+        let input = r##"
+[colors]
+accent = "#8bd5ca" # inline comment
+secondary = "light_magenta"
+muted = "240"
+error = '#ed8796'
+"##;
+        let cfg = parse_haj_config(input).unwrap();
+        assert_eq!(cfg.colors.accent, "#8bd5ca");
+        assert_eq!(cfg.colors.secondary, "light_magenta");
+        assert_eq!(cfg.colors.muted, "240");
+        assert_eq!(cfg.colors.error, "#ed8796");
+        assert_eq!(cfg.colors.success, "green");
+
+        let rendered = format_haj_config(&cfg);
+        let reparsed = parse_haj_config(&rendered).unwrap();
+        assert_eq!(cfg, reparsed);
     }
 }
