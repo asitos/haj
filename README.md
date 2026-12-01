@@ -340,10 +340,10 @@ exec zsh
 
 ## configuration
 
-`haj` works perfectly out of the box, but can be customized globally by creating a config file at `~/.config/haj/config.toml`. It uses the TOML format.
+`haj` works perfectly out of the box, and generates a default config file on first run at `~/.config/haj/haj.toml` (or `$XDG_CONFIG_HOME/haj/haj.toml`; legacy `config.toml` is still read if present). colors accept ansi names, `#rrggbb` hex codes, or `0-255` palette indices.
 
 ```toml
-# ~/.config/haj/config.toml
+# ~/.config/haj/haj.toml
 # default options
 
 [general]
@@ -354,8 +354,21 @@ build_dir = "~/.cache/haj/aur"
 diff_prog = "vimdiff"
 # privilege_cmd = "doas" # leave unset (or omit) to auto-detect sudo/doas/run0/pkexec
 verbose = false
+
+[colors]
+accent = "cyan"
+secondary = "magenta"
+heading = "light_magenta"
+text = "white"
+muted = "dark_gray"
+success = "green"
+warning = "yellow"
+error = "red"
+repo_core = "cyan"
+repo_extra = "green"
+repo_multilib = "yellow"
+repo_aur = "magenta"
 ```
-*more config options are currently under work*
 
 ##  for nerds
 `haj` is built with a focus on memory safety, zero-cost abstractions, and concurrent execution.

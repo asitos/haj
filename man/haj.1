@@ -157,11 +157,11 @@ Privileged operations resolve escalation in order:
 .IP 1. 3
 \fBHAJ_PRIVILEGE_CMD\fR environment variable.
 .IP 2. 3
-\fBgeneral.privilege_cmd\fR in \fIconfig.toml\fR.
+\fBgeneral.privilege_cmd\fR in \fIhaj.toml\fR.
 .IP 3. 3
 Automatic \fBPATH\fR lookup (\fBsudo\fR, \fBdoas\fR, \fBrun0\fR, \fBpkexec\fR).
 .SH CONFIGURATION
-Read from \fI$XDG_CONFIG_HOME/haj/config.toml\fR (default \fI~/.config/haj/config.toml\fR):
+Read from \fI$XDG_CONFIG_HOME/haj/haj.toml\fR (default \fI~/.config/haj/haj.toml\fR; falls back to legacy \fIconfig.toml\fR if present):
 .PP
 .EX
 [general]
@@ -172,6 +172,20 @@ diff_prog = "vimdiff"
 build_dir = "~/.cache/haj/aur"
 animations = true
 # privilege_cmd = "doas"
+
+[colors]
+accent = "cyan"
+secondary = "magenta"
+heading = "light_magenta"
+text = "white"
+muted = "dark_gray"
+success = "green"
+warning = "yellow"
+error = "red"
+repo_core = "cyan"
+repo_extra = "green"
+repo_multilib = "yellow"
+repo_aur = "magenta"
 .EE
 .SH EXAMPLES
 .TP
