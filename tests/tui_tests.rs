@@ -82,7 +82,7 @@ fn setup_sandbox(name: &str) -> (PathBuf, PathBuf) {
 
     fs::write(
         cfg_dir.join("haj.toml"),
-        "[general]\nanimations = true\n\n[colors]\naccent = \"#8bd5ca\"\n",
+        "[general]\nanimations = true\n\n[colors]\ntheme = \"custom\"\naccent = \"#8bd5ca\"\n",
     )
     .unwrap();
 

@@ -43,6 +43,9 @@ fn test_config_generates_haj_toml_at_home_and_xdg() {
     let body = fs::read_to_string(&home_cfg).unwrap();
     assert!(body.contains("[general]"));
     assert!(body.contains("[colors]"));
+    assert!(body.contains("theme = \"default\""));
+    assert!(body.contains("# only used when theme = \"custom\""));
+    assert!(body.contains("# accent = \"cyan\""));
 
     let custom_xdg = home.join("custom_xdg");
     let xdg_out = Command::new(env!("CARGO_BIN_EXE_haj"))
@@ -105,7 +108,7 @@ fn test_config_load_custom_and_legacy_fallback() {
     let config_path = config_dir.join("haj.toml");
     fs::write(
         &config_path,
-        "[general]\naur_only = true\n[colors]\naccent = \"#8bd5ca\"\n",
+        "[general]\naur_only = true\n[colors]\ntheme = \"custom\"\naccent = \"#8bd5ca\"\n",
     )
     .unwrap();
 
