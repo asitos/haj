@@ -1,7 +1,11 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-#[derive(Debug, PartialEq, Eq)]
+pub const CONFIG_FILE_NAME: &str = "haj.toml";
+const LEGACY_CONFIG_FILE_NAME: &str = "config.toml";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GeneralConfig {
     pub aur_only: bool,
     pub repo_only: bool,
@@ -12,9 +16,13 @@ pub struct GeneralConfig {
     pub privilege_cmd: Option<String>,
 }
 
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
 impl Default for GeneralConfig {
     fn default() -> Self {
-        let home = std::env::var("HOME").map_or_else(|_| PathBuf::from("/"), PathBuf::from);
+        let home = non_empty_env("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
         Self {
             aur_only: false,
             repo_only: false,
@@ -27,7 +35,7 @@ impl Default for GeneralConfig {
     }
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HajConfig {
     pub general: GeneralConfig,
 }
@@ -211,58 +219,82 @@ pub fn expand_tilde(path: &str, home: Option<&str>) -> PathBuf {
 
 pub fn resolve_aur_cache_dir() -> PathBuf {
     let cfg = load_config();
-    let home = std::env::var("HOME").ok();
+    let home = non_empty_env("HOME");
     expand_tilde(&cfg.general.build_dir, home.as_deref())
 }
 
-pub fn load_config() -> HajConfig {
-    let config_dir = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("HOME")
-                .map(|h| PathBuf::from(h).join(".config"))
-                .ok()
-        })
-        .unwrap_or_else(|| PathBuf::from("/etc/haj"))
-        .join("haj");
+#[derive(Debug, PartialEq, Eq)]
+enum ConfigDirSource {
+    User(PathBuf),
+    SystemReadOnly(PathBuf),
+}
 
-    let config_path = config_dir.join("config.toml");
-
-    if !config_path.exists() {
-        if let Err(e) = fs::create_dir_all(&config_dir) {
-            eprintln!("\x1b[31m✗ failed to create config directory: {e}\x1b[0m");
-            return HajConfig::default();
+fn resolve_config_dir_from(xdg_config_home: Option<&str>, home: Option<&str>) -> ConfigDirSource {
+    if let Some(xdg) = xdg_config_home.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = Path::new(xdg);
+        if p.is_absolute() {
+            return ConfigDirSource::User(p.join("haj"));
         }
-
-        let default_config = HajConfig::default();
-        let toml_string = format_haj_config(&default_config);
-
-        if let Err(e) = fs::write(&config_path, toml_string) {
-            eprintln!("\x1b[31m✗ failed to write config.toml: {e}\x1b[0m");
-        }
-
-        return default_config;
     }
+    if let Some(h) = home.map(str::trim).filter(|s| !s.is_empty()) {
+        return ConfigDirSource::User(Path::new(h).join(".config").join("haj"));
+    }
+    ConfigDirSource::SystemReadOnly(PathBuf::from("/etc/haj"))
+}
 
-    match fs::read_to_string(&config_path) {
+fn read_and_parse_config(path: &Path) -> HajConfig {
+    match fs::read_to_string(path) {
         Ok(contents) => match parse_haj_config(&contents) {
-            Ok(config) => {
-                let updated_toml = format_haj_config(&config);
-                if contents != updated_toml
-                    && let Err(e) = fs::write(&config_path, &updated_toml)
-                {
-                    eprintln!("\x1b[31m✗ failed to update config.toml: {e}\x1b[0m");
-                }
-                config
-            }
+            Ok(config) => config,
             Err(e) => {
-                eprintln!("\x1b[31m✗ failed to parse config.toml: {e}\x1b[0m");
+                eprintln!("\x1b[31m✗ failed to parse {}: {e}\x1b[0m", path.display());
                 HajConfig::default()
             }
         },
         Err(_) => HajConfig::default(),
     }
+}
+
+pub fn load_config_from_env(xdg_config_home: Option<&str>, home: Option<&str>) -> HajConfig {
+    let dir_source = resolve_config_dir_from(xdg_config_home, home);
+    let (config_dir, can_write) = match &dir_source {
+        ConfigDirSource::User(dir) => (dir.as_path(), true),
+        ConfigDirSource::SystemReadOnly(dir) => (dir.as_path(), false),
+    };
+
+    let haj_path = config_dir.join(CONFIG_FILE_NAME);
+    let legacy_path = config_dir.join(LEGACY_CONFIG_FILE_NAME);
+
+    if haj_path.exists() {
+        return read_and_parse_config(&haj_path);
+    }
+    if legacy_path.exists() {
+        return read_and_parse_config(&legacy_path);
+    }
+
+    let default_config = HajConfig::default();
+    if can_write {
+        if let Err(e) = fs::create_dir_all(config_dir) {
+            eprintln!("\x1b[31m✗ failed to create config directory: {e}\x1b[0m");
+            return default_config;
+        }
+        let toml_string = format_haj_config(&default_config);
+        if let Err(e) = fs::write(&haj_path, toml_string) {
+            eprintln!("\x1b[31m✗ failed to write {CONFIG_FILE_NAME}: {e}\x1b[0m");
+        }
+    }
+
+    default_config
+}
+
+static CACHED_CONFIG: OnceLock<HajConfig> = OnceLock::new();
+
+pub fn load_config() -> &'static HajConfig {
+    CACHED_CONFIG.get_or_init(|| {
+        let xdg = non_empty_env("XDG_CONFIG_HOME");
+        let home = non_empty_env("HOME");
+        load_config_from_env(xdg.as_deref(), home.as_deref())
+    })
 }
 
 #[cfg(test)]
@@ -311,5 +343,60 @@ privilege_cmd = "doas"
             expand_tilde("/var/tmp/aur", Some("/home/alice")),
             PathBuf::from("/var/tmp/aur")
         );
+    }
+
+    #[test]
+    fn test_xdg_config_home_edge_cases() {
+        assert_eq!(
+            resolve_config_dir_from(Some("/tmp/custom-xdg"), Some("/home/alice")),
+            ConfigDirSource::User(PathBuf::from("/tmp/custom-xdg/haj"))
+        );
+        assert_eq!(
+            resolve_config_dir_from(Some(""), Some("/home/alice")),
+            ConfigDirSource::User(PathBuf::from("/home/alice/.config/haj"))
+        );
+        assert_eq!(
+            resolve_config_dir_from(Some("relative/path"), Some("/home/alice")),
+            ConfigDirSource::User(PathBuf::from("/home/alice/.config/haj"))
+        );
+        assert_eq!(
+            resolve_config_dir_from(Some("  "), Some("")),
+            ConfigDirSource::SystemReadOnly(PathBuf::from("/etc/haj"))
+        );
+        assert_eq!(
+            resolve_config_dir_from(None, None),
+            ConfigDirSource::SystemReadOnly(PathBuf::from("/etc/haj"))
+        );
+    }
+
+    #[test]
+    fn test_load_config_prefers_haj_toml_with_legacy_fallback_and_preserves_comments() {
+        let base = std::env::temp_dir().join(format!("haj_cfg_unit_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let xdg = base.join("xdg");
+        let dir = xdg.join("haj");
+        let xdg_str = xdg.to_str().unwrap();
+
+        // Generates haj.toml on first run when neither file exists.
+        let cfg = load_config_from_env(Some(xdg_str), None);
+        assert_eq!(cfg, HajConfig::default());
+        let haj_path = dir.join("haj.toml");
+        assert!(haj_path.exists());
+
+        // Preserves custom user comments and does not overwrite existing haj.toml.
+        let custom = "# keep my comment\n[general]\naur_only = true\n";
+        fs::write(&haj_path, custom).unwrap();
+        let reloaded = load_config_from_env(Some(xdg_str), None);
+        assert!(reloaded.general.aur_only);
+        assert_eq!(fs::read_to_string(&haj_path).unwrap(), custom);
+
+        // Falls back to legacy config.toml when haj.toml is absent.
+        fs::remove_file(&haj_path).unwrap();
+        fs::write(dir.join("config.toml"), "[general]\nverbose = true\n").unwrap();
+        let legacy = load_config_from_env(Some(xdg_str), None);
+        assert!(legacy.general.verbose);
+        assert!(!haj_path.exists());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
