@@ -2,8 +2,7 @@ use super::App;
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
-    prelude::Stylize,
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, LineGauge, Paragraph, Wrap},
 };
@@ -19,7 +18,7 @@ pub fn render_popup(f: &mut Frame, app: &App) {
     let block = Block::default()
         .title(" active command [q to abort] ")
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Cyan));
+        .border_style(Style::default().fg(app.theme.accent));
 
     let inner_area = block.inner(area);
     f.render_widget(block, area);
@@ -47,7 +46,11 @@ pub fn render_popup(f: &mut Frame, app: &App) {
     let spinner_idx = ((time_ms / 120) % spinner_chars.len() as u128) as usize;
     let spinner = spinner_chars[spinner_idx];
 
-    let action_text = Paragraph::new(format!("{} {}", spinner.cyan(), app.current_action));
+    let action_text = Paragraph::new(Line::from(vec![
+        Span::styled(spinner, Style::default().fg(app.theme.accent)),
+        Span::raw(" "),
+        Span::raw(&app.current_action),
+    ]));
     f.render_widget(action_text, chunks[0]);
 
     if app.progress == 0 {
@@ -63,7 +66,7 @@ pub fn render_popup(f: &mut Frame, app: &App) {
         let anim_text = Paragraph::new(Line::from(vec![Span::styled(
             anim_str,
             Style::default()
-                .fg(Color::Cyan)
+                .fg(app.theme.accent)
                 .add_modifier(Modifier::BOLD),
         )]));
         f.render_widget(anim_text, chunks[2]);
@@ -72,7 +75,7 @@ pub fn render_popup(f: &mut Frame, app: &App) {
         let gauge = LineGauge::default()
             .filled_style(
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(app.theme.accent)
                     .add_modifier(Modifier::BOLD),
             )
             .filled_symbol("━")
@@ -88,7 +91,7 @@ pub fn render_popup(f: &mut Frame, app: &App) {
         .collect();
 
     let logs_paragraph = Paragraph::new(log_lines)
-        .style(Style::default().fg(Color::DarkGray))
+        .style(Style::default().fg(app.theme.muted))
         .wrap(Wrap { trim: false })
         .block(Block::default().borders(Borders::NONE));
 
@@ -104,9 +107,9 @@ pub fn render_confirm_popup(f: &mut Frame, app: &App) {
     f.render_widget(Clear, area);
 
     let action_color = if app.prompt_type == "install" {
-        Color::Green
+        app.theme.success
     } else {
-        Color::Red
+        app.theme.error
     };
 
     let block = Block::default()
@@ -127,7 +130,7 @@ pub fn render_confirm_popup(f: &mut Frame, app: &App) {
         Line::from(""),
         Line::from(Span::styled(
             " [Y]es   [N]o ",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(app.theme.muted),
         )),
     ];
 

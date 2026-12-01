@@ -9,6 +9,7 @@ use ratatui::{
 };
 
 pub fn render(f: &mut Frame, app: &mut App) {
+    let t = &app.theme;
     let main_chunks = Layout::default()
         .direction(Direction::Vertical)
         .margin(1)
@@ -41,22 +42,22 @@ pub fn render(f: &mut Frame, app: &mut App) {
     let stats_line = Line::from(vec![
         Span::styled(
             format!(" groups installed : {} ", installed_groups + partial_groups),
-            Style::default().fg(Color::Green),
+            Style::default().fg(t.success),
         ),
-        Span::styled(" | ", Style::default().fg(Color::DarkGray)),
+        Span::styled(" | ", Style::default().fg(t.muted)),
         Span::styled(
             format!(" packages in groups : {total_pkgs_in_groups} "),
-            Style::default().fg(Color::Cyan),
+            Style::default().fg(t.accent),
         ),
-        Span::styled(" | ", Style::default().fg(Color::DarkGray)),
+        Span::styled(" | ", Style::default().fg(t.muted)),
         Span::styled(
             format!(" fully installed : {installed_groups} "),
-            Style::default().fg(Color::Green),
+            Style::default().fg(t.success),
         ),
-        Span::styled(" | ", Style::default().fg(Color::DarkGray)),
+        Span::styled(" | ", Style::default().fg(t.muted)),
         Span::styled(
             format!(" partial : {partial_groups} "),
-            Style::default().fg(Color::Yellow),
+            Style::default().fg(t.warning),
         ),
     ]);
     f.render_widget(
@@ -64,15 +65,15 @@ pub fn render(f: &mut Frame, app: &mut App) {
             .block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .border_style(Style::default().fg(Color::DarkGray)),
+                    .border_style(Style::default().fg(t.muted)),
             )
             .alignment(Alignment::Center),
         main_chunks[0],
     );
 
     let (border_color, cursor) = match app.group_input_mode {
-        InputMode::Editing => (Color::Cyan, "█"),
-        InputMode::Normal => (Color::DarkGray, ""),
+        InputMode::Editing => (t.accent, "█"),
+        InputMode::Normal => (t.muted, ""),
     };
     let search_display = format!(" search (/): {}{} ", app.group_search_query, cursor);
 
@@ -105,26 +106,24 @@ pub fn render(f: &mut Frame, app: &mut App) {
             Line::from(""),
             Line::from(Span::styled(
                 "      /\\_/\\ ",
-                Style::default().fg(Color::Magenta),
+                Style::default().fg(t.secondary),
             )),
             Line::from(Span::styled(
                 "     ( •.• )",
-                Style::default().fg(Color::Magenta),
+                Style::default().fg(t.secondary),
             )),
             Line::from(Span::styled(
                 "     > 📦 < ",
-                Style::default().fg(Color::Magenta),
+                Style::default().fg(t.secondary),
             )),
             Line::from(""),
             Line::from(Span::styled(
                 "no matching package groups.",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
             )),
             Line::from(Span::styled(
                 "press esc to clear search.",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(t.muted),
             )),
         ];
         f.render_widget(
@@ -150,11 +149,11 @@ pub fn render(f: &mut Frame, app: &mut App) {
                 let installed = group.packages.iter().filter(|p| p.1).count();
 
                 let status_color = if installed == total && total > 0 {
-                    Color::Green
+                    t.success
                 } else if installed > 0 {
-                    Color::Yellow
+                    t.warning
                 } else {
-                    Color::Red
+                    t.error
                 };
 
                 let fav_icon = if group.is_favorite { "★ " } else { "📦 " };
@@ -163,9 +162,9 @@ pub fn render(f: &mut Frame, app: &mut App) {
                     Span::styled(
                         fav_icon,
                         Style::default().fg(if group.is_favorite {
-                            Color::Yellow
+                            t.warning
                         } else {
-                            Color::Cyan
+                            t.accent
                         }),
                     ),
                     Span::styled(
@@ -174,7 +173,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
                             .fg(status_color)
                             .add_modifier(Modifier::BOLD),
                     ),
-                    Span::styled(format!("{total:>5}"), Style::default().fg(Color::DarkGray)),
+                    Span::styled(format!("{total:>5}"), Style::default().fg(t.muted)),
                 ]))
             })
             .collect();
@@ -187,7 +186,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
             )
             .highlight_style(
                 Style::default()
-                    .bg(Color::Cyan)
+                    .bg(t.accent)
                     .fg(Color::Black)
                     .add_modifier(Modifier::BOLD),
             )
@@ -210,9 +209,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
                 Line::from(vec![
                     Span::styled(
                         group.name.clone(),
-                        Style::default()
-                            .fg(Color::Cyan)
-                            .add_modifier(Modifier::BOLD),
+                        Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
                         if group.is_favorite {
@@ -220,15 +217,13 @@ pub fn render(f: &mut Frame, app: &mut App) {
                         } else {
                             ""
                         },
-                        Style::default().fg(Color::Yellow),
+                        Style::default().fg(t.warning),
                     ),
                 ]),
                 Line::from(""),
                 Line::from(Span::styled(
                     "statistics",
-                    Style::default()
-                        .fg(Color::LightMagenta)
-                        .add_modifier(Modifier::BOLD),
+                    Style::default().fg(t.heading).add_modifier(Modifier::BOLD),
                 )),
                 Line::from(format!("  packages   : {total}")),
                 Line::from(format!("  installed  : {installed} / {total}")),
@@ -237,27 +232,19 @@ pub fn render(f: &mut Frame, app: &mut App) {
                 Line::from(""),
                 Line::from(Span::styled(
                     "description",
-                    Style::default()
-                        .fg(Color::LightMagenta)
-                        .add_modifier(Modifier::BOLD),
+                    Style::default().fg(t.heading).add_modifier(Modifier::BOLD),
                 )),
                 Line::from(format!("  {}", group.description)),
                 Line::from(""),
                 Line::from(Span::styled(
                     "package preview (first 20)",
-                    Style::default()
-                        .fg(Color::LightMagenta)
-                        .add_modifier(Modifier::BOLD),
+                    Style::default().fg(t.heading).add_modifier(Modifier::BOLD),
                 )),
             ];
 
             for (pkg, is_inst) in group.packages.iter().take(20) {
                 let icon = if *is_inst { "✓ " } else { "○ " };
-                let color = if *is_inst {
-                    Color::Green
-                } else {
-                    Color::DarkGray
-                };
+                let color = if *is_inst { t.success } else { t.muted };
                 details.push(Line::from(vec![
                     Span::styled(format!("  {icon}"), Style::default().fg(color)),
                     Span::styled(pkg.clone(), Style::default().fg(color)),
@@ -267,7 +254,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
             if group.packages.len() > 20 {
                 details.push(Line::from(Span::styled(
                     format!("  ... and {} more packages", group.packages.len() - 20),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(t.muted),
                 )));
             }
 
@@ -285,7 +272,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
 
     let footer = Paragraph::new(Span::styled(
         " j/k/g/G nav • enter browse • / search • i install • r remove • space favorite • esc back ",
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(t.muted),
     ))
     .alignment(Alignment::Center);
     f.render_widget(footer, main_chunks[3]);

@@ -9,18 +9,13 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, Paragraph, Wrap},
 };
 
-const COLOR_INSTALL: Color = Color::Green;
-const COLOR_UPGRADE: Color = Color::Cyan;
-const COLOR_REMOVE: Color = Color::Red;
-const COLOR_WARNING: Color = Color::Yellow;
-const COLOR_GRAY: Color = Color::DarkGray;
-
 pub fn render(f: &mut Frame, app: &mut App) {
     if app.history_expanded {
         render_expanded(f, app);
         return;
     }
 
+    let t = &app.theme;
     let main_chunks = Layout::default()
         .direction(Direction::Vertical)
         .margin(1)
@@ -60,27 +55,27 @@ pub fn render(f: &mut Frame, app: &mut App) {
     let stats_line = Line::from(vec![
         Span::styled(
             format!(" transactions: {} ", app.transactions.len()),
-            Style::default().fg(Color::White),
+            Style::default().fg(t.text),
         ),
-        Span::styled(" | ", Style::default().fg(COLOR_GRAY)),
+        Span::styled(" | ", Style::default().fg(t.muted)),
         Span::styled(
             format!(" today: {today_count} "),
-            Style::default().fg(Color::Magenta),
+            Style::default().fg(t.secondary),
         ),
-        Span::styled(" | ", Style::default().fg(COLOR_GRAY)),
+        Span::styled(" | ", Style::default().fg(t.muted)),
         Span::styled(
             format!(" installs: {installs} "),
-            Style::default().fg(COLOR_INSTALL),
+            Style::default().fg(t.success),
         ),
-        Span::styled(" | ", Style::default().fg(COLOR_GRAY)),
+        Span::styled(" | ", Style::default().fg(t.muted)),
         Span::styled(
             format!(" upgrades: {upgrades} "),
-            Style::default().fg(COLOR_UPGRADE),
+            Style::default().fg(t.accent),
         ),
-        Span::styled(" | ", Style::default().fg(COLOR_GRAY)),
+        Span::styled(" | ", Style::default().fg(t.muted)),
         Span::styled(
             format!(" removals: {removals} "),
-            Style::default().fg(COLOR_REMOVE),
+            Style::default().fg(t.error),
         ),
     ]);
     f.render_widget(
@@ -89,15 +84,15 @@ pub fn render(f: &mut Frame, app: &mut App) {
                 Block::default()
                     .borders(Borders::ALL)
                     .title(" history ")
-                    .border_style(Style::default().fg(COLOR_GRAY)),
+                    .border_style(Style::default().fg(t.muted)),
             )
             .alignment(Alignment::Center),
         main_chunks[0],
     );
 
     let (border_color, cursor) = match app.history_input_mode {
-        InputMode::Editing => (Color::Cyan, "█"),
-        InputMode::Normal => (COLOR_GRAY, ""),
+        InputMode::Editing => (t.accent, "█"),
+        InputMode::Normal => (t.muted, ""),
     };
     let search_display = format!(" search (/): {}{} ", app.history_search_query, cursor);
 
@@ -146,16 +141,16 @@ pub fn render(f: &mut Frame, app: &mut App) {
             .iter()
             .map(|tx| {
                 let (icon, label, color) = match tx.primary_action {
-                    TxAction::Install => ("✓", "install", COLOR_INSTALL),
-                    TxAction::Upgrade => ("▲", "upgrade", COLOR_UPGRADE),
-                    TxAction::Remove => ("✗", "remove", COLOR_REMOVE),
-                    _ => ("○", "transaction", Color::White),
+                    TxAction::Install => ("✓", "install", t.success),
+                    TxAction::Upgrade => ("▲", "upgrade", t.accent),
+                    TxAction::Remove => ("✗", "remove", t.error),
+                    _ => ("○", "transaction", t.text),
                 };
 
                 let status_icon = if tx.is_success {
                     Span::raw("")
                 } else {
-                    Span::styled(" !", Style::default().fg(COLOR_WARNING))
+                    Span::styled(" !", Style::default().fg(t.warning))
                 };
 
                 ListItem::new(vec![
@@ -166,13 +161,13 @@ pub fn render(f: &mut Frame, app: &mut App) {
                         ),
                         Span::styled(
                             format!("({} pkgs)", tx.packages.len()),
-                            Style::default().fg(COLOR_GRAY),
+                            Style::default().fg(t.muted),
                         ),
                         status_icon,
                     ]),
                     Line::from(Span::styled(
                         format!("   {}", format_relative_timestamp(&tx.timestamp)),
-                        Style::default().fg(COLOR_GRAY),
+                        Style::default().fg(t.muted),
                     )),
                 ])
             })
@@ -182,7 +177,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
             .block(Block::default().borders(Borders::ALL))
             .highlight_style(
                 Style::default()
-                    .bg(Color::Cyan)
+                    .bg(t.accent)
                     .fg(Color::Black)
                     .add_modifier(Modifier::BOLD),
             );
@@ -201,60 +196,54 @@ pub fn render(f: &mut Frame, app: &mut App) {
                         _ => "system transaction",
                     },
                     Style::default()
-                        .fg(Color::Magenta)
+                        .fg(t.secondary)
                         .add_modifier(Modifier::BOLD),
                 )),
                 Line::from(Span::styled(
                     "──────────────────────────────────────────────",
-                    Style::default().fg(COLOR_GRAY),
+                    Style::default().fg(t.muted),
                 )),
                 Line::from(vec![
-                    Span::styled("date      ", Style::default().fg(Color::LightMagenta)),
+                    Span::styled("date      ", Style::default().fg(t.heading)),
                     Span::raw(format_relative_timestamp(&tx.timestamp)),
                 ]),
                 Line::from(vec![
-                    Span::styled("result    ", Style::default().fg(Color::LightMagenta)),
+                    Span::styled("result    ", Style::default().fg(t.heading)),
                     Span::styled(
                         if tx.is_success { "success" } else { "failed" },
-                        Style::default().fg(if tx.is_success {
-                            COLOR_INSTALL
-                        } else {
-                            COLOR_WARNING
-                        }),
+                        Style::default().fg(if tx.is_success { t.success } else { t.warning }),
                     ),
                 ]),
                 Line::from(""),
                 Line::from(Span::styled(
                     "packages",
-                    Style::default()
-                        .fg(Color::LightMagenta)
-                        .add_modifier(Modifier::BOLD),
+                    Style::default().fg(t.heading).add_modifier(Modifier::BOLD),
                 )),
             ];
 
             for pkg in &tx.packages {
                 let icon = match pkg.action {
-                    TxAction::Install => Span::styled("  ✓ ", Style::default().fg(COLOR_INSTALL)),
-                    TxAction::Upgrade => Span::styled("  ↑ ", Style::default().fg(COLOR_UPGRADE)),
-                    TxAction::Remove => Span::styled("  ✗ ", Style::default().fg(COLOR_REMOVE)),
+                    TxAction::Install => Span::styled("  ✓ ", Style::default().fg(t.success)),
+                    TxAction::Upgrade => Span::styled("  ↑ ", Style::default().fg(t.accent)),
+                    TxAction::Remove => Span::styled("  ✗ ", Style::default().fg(t.error)),
                     _ => Span::raw("  - "),
                 };
 
                 details.push(Line::from(vec![
                     icon,
-                    Span::styled(pkg.name.clone(), Style::default().fg(Color::White)),
+                    Span::styled(pkg.name.clone(), Style::default().fg(t.text)),
                 ]));
 
                 if let Some(old_v) = &pkg.old_version {
                     details.push(Line::from(vec![
-                        Span::styled(format!("      {old_v} "), Style::default().fg(COLOR_GRAY)),
-                        Span::styled("→ ", Style::default().fg(COLOR_UPGRADE)),
-                        Span::styled(pkg.new_version.clone(), Style::default().fg(COLOR_INSTALL)),
+                        Span::styled(format!("      {old_v} "), Style::default().fg(t.muted)),
+                        Span::styled("→ ", Style::default().fg(t.accent)),
+                        Span::styled(pkg.new_version.clone(), Style::default().fg(t.success)),
                     ]));
                 } else {
                     details.push(Line::from(Span::styled(
                         format!("      {}", pkg.new_version),
-                        Style::default().fg(COLOR_GRAY),
+                        Style::default().fg(t.muted),
                     )));
                 }
             }
@@ -263,13 +252,11 @@ pub fn render(f: &mut Frame, app: &mut App) {
                 details.push(Line::from(""));
                 details.push(Line::from(Span::styled(
                     "warnings",
-                    Style::default()
-                        .fg(Color::LightMagenta)
-                        .add_modifier(Modifier::BOLD),
+                    Style::default().fg(t.heading).add_modifier(Modifier::BOLD),
                 )));
                 for w in &tx.warnings {
                     details.push(Line::from(vec![
-                        Span::styled("  ! ", Style::default().fg(COLOR_WARNING)),
+                        Span::styled("  ! ", Style::default().fg(t.warning)),
                         Span::raw(w),
                     ]));
                 }
@@ -279,20 +266,18 @@ pub fn render(f: &mut Frame, app: &mut App) {
                 details.push(Line::from(""));
                 details.push(Line::from(Span::styled(
                     "hooks",
-                    Style::default()
-                        .fg(Color::LightMagenta)
-                        .add_modifier(Modifier::BOLD),
+                    Style::default().fg(t.heading).add_modifier(Modifier::BOLD),
                 )));
                 for h in tx.hooks.iter().take(5) {
                     details.push(Line::from(Span::styled(
                         format!("  {h}"),
-                        Style::default().fg(COLOR_GRAY),
+                        Style::default().fg(t.muted),
                     )));
                 }
                 if tx.hooks.len() > 5 {
                     details.push(Line::from(Span::styled(
                         format!("  ... and {} more", tx.hooks.len() - 5),
-                        Style::default().fg(COLOR_GRAY),
+                        Style::default().fg(t.muted),
                     )));
                 }
             }
@@ -312,13 +297,14 @@ pub fn render(f: &mut Frame, app: &mut App) {
 
     let footer = Paragraph::new(Span::styled(
         " j/k/g/G nav • enter expand • / search • tab filter • r reload • esc back • q quit ",
-        Style::default().fg(COLOR_GRAY),
+        Style::default().fg(t.muted),
     ))
     .alignment(Alignment::Center);
     f.render_widget(footer, main_chunks[3]);
 }
 
 fn render_expanded(f: &mut Frame, app: &mut App) {
+    let t = &app.theme;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .margin(1)
@@ -337,7 +323,7 @@ fn render_expanded(f: &mut Frame, app: &mut App) {
             Paragraph::new(lines).block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .border_style(Style::default().fg(Color::Cyan))
+                    .border_style(Style::default().fg(t.accent))
                     .title(format!(" raw log: {} ", tx.timestamp)),
             ),
             chunks[0],
@@ -345,7 +331,7 @@ fn render_expanded(f: &mut Frame, app: &mut App) {
     }
 
     f.render_widget(
-        Paragraph::new(Span::styled(" esc back ", Style::default().fg(COLOR_GRAY)))
+        Paragraph::new(Span::styled(" esc back ", Style::default().fg(t.muted)))
             .alignment(Alignment::Center),
         chunks[1],
     );

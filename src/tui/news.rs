@@ -1,3 +1,4 @@
+use super::theme::Theme;
 use super::{App, InputMode, NewsFocus};
 use ratatui::{
     Frame,
@@ -34,9 +35,10 @@ pub fn render(f: &mut Frame, app: &mut App) {
 }
 
 fn render_search_bar(f: &mut Frame, app: &App, area: Rect) {
+    let t = &app.theme;
     let (border_color, cursor) = match app.input_mode {
-        InputMode::Editing => (Color::Cyan, "█"),
-        InputMode::Normal => (Color::DarkGray, ""),
+        InputMode::Editing => (t.accent, "█"),
+        InputMode::Normal => (t.muted, ""),
     };
 
     let search_display = if app.news_search_query.is_empty() {
@@ -56,6 +58,7 @@ fn render_search_bar(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn render_headlines(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = &app.theme;
     let page_size = super::NEWS_PAGE_SIZE;
     let start_idx = (app.news_page.saturating_sub(1)) * page_size;
     let end_idx = (start_idx + page_size).min(app.filtered_news.len());
@@ -71,11 +74,11 @@ fn render_headlines(f: &mut Frame, app: &mut App, area: Rect) {
         .map(|news| {
             let is_read = app.read_news.contains(&news.link);
             let (prefix, title_color, modifier) = if news.is_critical {
-                ("!! ", Color::Red, Modifier::BOLD)
+                ("!! ", t.error, Modifier::BOLD)
             } else if !is_read {
-                ("● ", Color::White, Modifier::BOLD)
+                ("● ", t.text, Modifier::BOLD)
             } else {
-                ("○ ", Color::DarkGray, Modifier::empty())
+                ("○ ", t.muted, Modifier::empty())
             };
 
             let date_str = chrono::DateTime::parse_from_rfc2822(&news.pub_date).map_or_else(
@@ -92,17 +95,13 @@ fn render_headlines(f: &mut Frame, app: &mut App, area: Rect) {
                     Span::styled(
                         news.title.clone(),
                         Style::default()
-                            .fg(if is_read {
-                                Color::DarkGray
-                            } else {
-                                Color::White
-                            })
+                            .fg(if is_read { t.muted } else { t.text })
                             .add_modifier(modifier),
                     ),
                 ]),
                 Line::from(Span::styled(
                     format!("  {date_str}"),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(t.muted),
                 )),
                 Line::from(""),
             ])
@@ -110,11 +109,7 @@ fn render_headlines(f: &mut Frame, app: &mut App, area: Rect) {
         .collect();
 
     let is_focused = app.news_focus == NewsFocus::List;
-    let list_border = if is_focused {
-        Color::Cyan
-    } else {
-        Color::DarkGray
-    };
+    let list_border = if is_focused { t.accent } else { t.muted };
     let mut title = if is_focused {
         " headlines ● ".to_string()
     } else {
@@ -134,7 +129,7 @@ fn render_headlines(f: &mut Frame, app: &mut App, area: Rect) {
         .highlight_style(
             Style::default()
                 .fg(Color::Black)
-                .bg(Color::Cyan)
+                .bg(t.accent)
                 .add_modifier(Modifier::BOLD),
         );
 
@@ -142,15 +137,12 @@ fn render_headlines(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_article(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = &app.theme;
     let is_focused = app.news_focus == NewsFocus::Article;
-    let article_border = if is_focused {
-        Color::Cyan
-    } else {
-        Color::DarkGray
-    };
+    let article_border = if is_focused { t.accent } else { t.muted };
 
     if app.is_fetching_news {
-        render_loading(f, area, article_border);
+        render_loading(f, t, area, article_border);
         return;
     }
 
@@ -159,7 +151,7 @@ fn render_article(f: &mut Frame, app: &mut App, area: Rect) {
             "\n\n  error: {}\n\n  press r to retry",
             app.news_error
         ))
-        .style(Style::default().fg(Color::Red))
+        .style(Style::default().fg(t.error))
         .block(
             Block::default()
                 .borders(Borders::ALL)
@@ -171,7 +163,7 @@ fn render_article(f: &mut Frame, app: &mut App, area: Rect) {
     }
 
     if app.filtered_news.is_empty() {
-        render_empty_state(f, area, article_border);
+        render_empty_state(f, t, area, article_border);
         return;
     }
 
@@ -187,7 +179,7 @@ fn render_article(f: &mut Frame, app: &mut App, area: Rect) {
             };
 
             let query = app.news_search_query.clone();
-            let article_lines = format_article(article, &query);
+            let article_lines = format_article(t, article, &query);
 
             let visible_height = area.height.saturating_sub(2) as usize;
             let max_scroll = article_lines.len().saturating_sub(visible_height);
@@ -215,7 +207,7 @@ fn render_article(f: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-fn format_article<'a>(article: &super::NewsItem, search_query: &str) -> Vec<Line<'a>> {
+fn format_article<'a>(t: &Theme, article: &super::NewsItem, search_query: &str) -> Vec<Line<'a>> {
     let mut lines = Vec::new();
 
     if article.is_critical
@@ -226,22 +218,22 @@ fn format_article<'a>(article: &super::NewsItem, search_query: &str) -> Vec<Line
     {
         lines.push(Line::from(Span::styled(
             "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
-            Style::default().fg(Color::Red),
+            Style::default().fg(t.error),
         )));
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             " ⚠ manual intervention required",
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            Style::default().fg(t.error).add_modifier(Modifier::BOLD),
         )));
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             " read carefully before updating your system.",
-            Style::default().fg(Color::White),
+            Style::default().fg(t.text),
         )));
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
-            Style::default().fg(Color::Red),
+            Style::default().fg(t.error),
         )));
         lines.push(Line::from(""));
     }
@@ -253,27 +245,25 @@ fn format_article<'a>(article: &super::NewsItem, search_query: &str) -> Vec<Line
 
     lines.push(Line::from(Span::styled(
         article.title.clone(),
-        Style::default()
-            .fg(Color::White)
-            .add_modifier(Modifier::BOLD),
+        Style::default().fg(t.text).add_modifier(Modifier::BOLD),
     )));
     lines.push(Line::from(Span::styled(
         "──────────────────────────",
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(t.muted),
     )));
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         "published",
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(t.muted),
     )));
     lines.push(Line::from(Span::styled(
         date_str,
-        Style::default().fg(Color::White),
+        Style::default().fg(t.text),
     )));
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         "━━━━━━━━━━━━━━━━━━━━━━━━━━",
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(t.muted),
     )));
     lines.push(Line::from(""));
 
@@ -294,11 +284,11 @@ fn format_article<'a>(article: &super::NewsItem, search_query: &str) -> Vec<Line
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
                 "────────────────────────────────────────────────────────────",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(t.muted),
             )));
             lines.push(Line::from(Span::styled(
                 "command",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(t.muted),
             )));
             lines.push(Line::from(""));
 
@@ -309,33 +299,31 @@ fn format_article<'a>(article: &super::NewsItem, search_query: &str) -> Vec<Line
             lines.push(Line::from(vec![
                 Span::styled(
                     format!("  {cmd}"),
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
+                    Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(format!(" {args}"), Style::default().fg(Color::Gray)),
+                Span::styled(format!(" {args}"), Style::default().fg(t.text)),
             ]));
 
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
                 "────────────────────────────────────────────────────────────",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(t.muted),
             )));
             lines.push(Line::from(""));
         } else {
             let style = if in_code {
-                Style::default().fg(Color::Cyan)
+                Style::default().fg(t.accent)
             } else {
-                Style::default().fg(Color::Gray)
+                Style::default().fg(t.text)
             };
-            let spans = highlight_search(&current_text, search_query, style);
+            let spans = highlight_search(t, &current_text, search_query, style);
             lines.push(Line::from(spans));
         }
     }
     lines
 }
 
-fn highlight_search<'a>(text: &str, query: &str, base_style: Style) -> Vec<Span<'a>> {
+fn highlight_search<'a>(t: &Theme, text: &str, query: &str, base_style: Style) -> Vec<Span<'a>> {
     if query.is_empty() {
         return vec![Span::styled(text.to_string(), base_style)];
     }
@@ -350,7 +338,7 @@ fn highlight_search<'a>(text: &str, query: &str, base_style: Style) -> Vec<Span<
         }
         spans.push(Span::styled(
             text[idx..idx + query.len()].to_string(),
-            Style::default().fg(Color::Black).bg(Color::Yellow),
+            Style::default().fg(Color::Black).bg(t.warning),
         ));
         last_idx = idx + query.len();
     }
@@ -373,7 +361,7 @@ fn is_command(line: &str) -> bool {
         || l.starts_with("chown ")
 }
 
-fn render_loading(f: &mut Frame, area: Rect, border: Color) {
+fn render_loading(f: &mut Frame, t: &Theme, area: Rect, border: Color) {
     let text = vec![
         Line::from(""),
         Line::from(""),
@@ -381,15 +369,15 @@ fn render_loading(f: &mut Frame, area: Rect, border: Color) {
         Line::from(""),
         Line::from(Span::styled(
             "  ⠋ downloading feed",
-            Style::default().fg(Color::Cyan),
+            Style::default().fg(t.accent),
         )),
         Line::from(Span::styled(
             "  ⠙ parsing articles",
-            Style::default().fg(Color::Cyan),
+            Style::default().fg(t.accent),
         )),
         Line::from(Span::styled(
             "  ⠹ building cache",
-            Style::default().fg(Color::Cyan),
+            Style::default().fg(t.accent),
         )),
     ];
     let loading = Paragraph::new(text).block(
@@ -401,9 +389,9 @@ fn render_loading(f: &mut Frame, area: Rect, border: Color) {
     f.render_widget(loading, area);
 }
 
-fn render_empty_state(f: &mut Frame, area: Rect, border: Color) {
+fn render_empty_state(f: &mut Frame, t: &Theme, area: Rect, border: Color) {
     let empty = Paragraph::new("\n\n  no articles matched\n\n  press esc to clear search")
-        .style(Style::default().fg(Color::DarkGray))
+        .style(Style::default().fg(t.muted))
         .block(
             Block::default()
                 .borders(Borders::ALL)
@@ -414,6 +402,7 @@ fn render_empty_state(f: &mut Frame, area: Rect, border: Color) {
 }
 
 fn render_footer(f: &mut Frame, app: &App, area: Rect) {
+    let t = &app.theme;
     let unread_count = app
         .news_items
         .iter()
@@ -425,21 +414,19 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
     let footer_spans = if show_action {
         vec![Span::styled(
             app.current_action.clone(),
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
         )]
     } else {
         vec![Span::styled(
             " j/k/g/G nav • ] next page • [ prev page • / search • tab focus • r refresh • y copy link • c copy command • o browser • esc back ",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(t.muted),
         )]
     };
     let top_line = Line::from(footer_spans);
 
     let divider = Line::from(Span::styled(
         "───────────────────────────────────────────────────────────────────────────────────────────────────",
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(t.muted),
     ));
 
     let last_up = if app.news_last_updated == "cached" {
@@ -476,16 +463,12 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
     };
 
     let bottom_line = Line::from(vec![
-        Span::styled(page_info, Style::default().fg(Color::White)),
-        Span::styled("    updated ", Style::default().fg(Color::DarkGray)),
-        Span::styled(last_up, Style::default().fg(Color::White)),
+        Span::styled(page_info, Style::default().fg(t.text)),
+        Span::styled("    updated ", Style::default().fg(t.muted)),
+        Span::styled(last_up, Style::default().fg(t.text)),
         Span::styled(
             format!("    {unread_count} unread "),
-            Style::default().fg(if unread_count > 0 {
-                Color::Cyan
-            } else {
-                Color::DarkGray
-            }),
+            Style::default().fg(if unread_count > 0 { t.accent } else { t.muted }),
         ),
     ]);
 

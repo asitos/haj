@@ -8,14 +8,6 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, Paragraph, Tabs},
 };
 
-const COLOR_AUR: Color = Color::Magenta;
-const COLOR_CORE: Color = Color::Cyan;
-const COLOR_EXTRA: Color = Color::Green;
-const COLOR_MULTI: Color = Color::Yellow;
-const COLOR_HEADING: Color = Color::LightMagenta;
-const COLOR_TEXT: Color = Color::White;
-const COLOR_MUTED: Color = Color::DarkGray;
-
 pub fn render(f: &mut Frame, app: &mut App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -43,47 +35,42 @@ pub fn render(f: &mut Frame, app: &mut App) {
 }
 
 fn render_header(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = &app.theme;
     let (border_color, cursor) = match app.input_mode {
-        InputMode::Editing => (Color::Cyan, "█"),
-        InputMode::Normal => (COLOR_MUTED, ""),
+        InputMode::Editing => (t.accent, "█"),
+        InputMode::Normal => (t.muted, ""),
     };
 
     let search_line = Line::from(vec![
         Span::styled(
             " search (/): ",
-            Style::default()
-                .fg(COLOR_HEADING)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(t.heading).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
             format!("{}{}", app.search_query, cursor),
-            Style::default().fg(COLOR_TEXT),
+            Style::default().fg(t.text),
         ),
     ]);
 
     let repo_line = Line::from(vec![
         Span::styled(
             " filter: ",
-            Style::default()
-                .fg(COLOR_HEADING)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(t.heading).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
             format!("{} (tab)", app.filters[app.filter_idx]),
-            Style::default().fg(Color::Cyan),
+            Style::default().fg(t.accent),
         ),
     ]);
 
     let sort_line = Line::from(vec![
         Span::styled(
             " sort:   ",
-            Style::default()
-                .fg(COLOR_HEADING)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(t.heading).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
             format!("{} (S)", app.sort_mode),
-            Style::default().fg(Color::Cyan),
+            Style::default().fg(t.accent),
         ),
     ]);
 
@@ -122,12 +109,13 @@ fn render_list(f: &mut Frame, app: &mut App, area: Rect) {
         (start + visible_rows).min(total)
     };
 
+    let t = &app.theme;
     let items: Vec<ListItem> = app.filtered_packages[start..end]
         .iter()
         .map(|pkg| {
             let is_queued = app.is_package_selected(&pkg.name);
             let queue_indicator = if is_queued {
-                Span::styled(" ■ ", Style::default().fg(Color::Yellow))
+                Span::styled(" ■ ", Style::default().fg(t.warning))
             } else {
                 Span::raw("   ")
             };
@@ -135,29 +123,25 @@ fn render_list(f: &mut Frame, app: &mut App, area: Rect) {
             let status_icon = if pkg.is_upgradable {
                 Span::styled(
                     "↑ ",
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
+                    Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
                 )
             } else if pkg.is_installed {
                 Span::styled(
                     "✓ ",
-                    Style::default()
-                        .fg(Color::Green)
-                        .add_modifier(Modifier::BOLD),
+                    Style::default().fg(t.success).add_modifier(Modifier::BOLD),
                 )
             } else {
-                Span::styled("○ ", Style::default().fg(COLOR_MUTED))
+                Span::styled("○ ", Style::default().fg(t.muted))
             };
 
             let repo_color = if pkg.is_external() {
-                COLOR_AUR
+                t.repo_aur
             } else {
                 match pkg.repo.as_str() {
-                    "core" => COLOR_CORE,
-                    "extra" => COLOR_EXTRA,
-                    "multilib" => COLOR_MULTI,
-                    _ => COLOR_TEXT,
+                    "core" => t.repo_core,
+                    "extra" => t.repo_extra,
+                    "multilib" => t.repo_multilib,
+                    _ => t.text,
                 }
             };
 
@@ -176,12 +160,12 @@ fn render_list(f: &mut Frame, app: &mut App, area: Rect) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(COLOR_MUTED))
+                .border_style(Style::default().fg(t.muted))
                 .title(format!(" packages ({}) ", total)),
         )
         .highlight_style(
             Style::default()
-                .bg(Color::Cyan)
+                .bg(t.accent)
                 .fg(Color::Black)
                 .add_modifier(Modifier::BOLD),
         )
@@ -191,22 +175,20 @@ fn render_list(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_details(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = &app.theme;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(3), Constraint::Min(0)].as_ref())
         .split(area);
 
     let tab_titles = vec![
-        Line::from(Span::styled(
-            "[1] overview",
-            Style::default().fg(COLOR_TEXT),
-        )),
+        Line::from(Span::styled("[1] overview", Style::default().fg(t.text))),
         Line::from(Span::styled(
             "[2] dependencies",
-            Style::default().fg(COLOR_TEXT),
+            Style::default().fg(t.text),
         )),
-        Line::from(Span::styled("[3] files", Style::default().fg(COLOR_TEXT))),
-        Line::from(Span::styled("[4] queue", Style::default().fg(COLOR_TEXT))),
+        Line::from(Span::styled("[3] files", Style::default().fg(t.text))),
+        Line::from(Span::styled("[4] queue", Style::default().fg(t.text))),
     ];
 
     let tab_idx = match app.browser_tab {
@@ -220,15 +202,11 @@ fn render_details(f: &mut Frame, app: &mut App, area: Rect) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(COLOR_MUTED)),
+                .border_style(Style::default().fg(t.muted)),
         )
         .select(tab_idx)
-        .highlight_style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )
-        .divider(Span::styled(" | ", Style::default().fg(COLOR_MUTED)));
+        .highlight_style(Style::default().fg(t.accent).add_modifier(Modifier::BOLD))
+        .divider(Span::styled(" | ", Style::default().fg(t.muted)));
 
     f.render_widget(tabs, chunks[0]);
 
@@ -246,14 +224,14 @@ fn render_details(f: &mut Frame, app: &mut App, area: Rect) {
                     Line::from(""),
                     Line::from(Span::styled(
                         "  fetching package metadata...",
-                        Style::default().fg(Color::Cyan),
+                        Style::default().fg(t.accent),
                     )),
                     Line::from("  ██████░░░░░"),
                 ])
                 .block(
                     Block::default()
                         .borders(Borders::ALL)
-                        .border_style(Style::default().fg(COLOR_MUTED)),
+                        .border_style(Style::default().fg(t.muted)),
                 );
                 f.render_widget(loading_ui, chunks[1]);
             } else if cache.loading_files && app.browser_tab == BrowserTab::Files {
@@ -261,14 +239,14 @@ fn render_details(f: &mut Frame, app: &mut App, area: Rect) {
                     Line::from(""),
                     Line::from(Span::styled(
                         "  reading file list...",
-                        Style::default().fg(Color::Cyan),
+                        Style::default().fg(t.accent),
                     )),
                     Line::from("  ██████░░░░░"),
                 ])
                 .block(
                     Block::default()
                         .borders(Borders::ALL)
-                        .border_style(Style::default().fg(COLOR_MUTED)),
+                        .border_style(Style::default().fg(t.muted)),
                 );
                 f.render_widget(loading_ui, chunks[1]);
             } else {
@@ -284,7 +262,7 @@ fn render_details(f: &mut Frame, app: &mut App, area: Rect) {
                 Paragraph::new("waiting for cache...").block(
                     Block::default()
                         .borders(Borders::ALL)
-                        .border_style(Style::default().fg(COLOR_MUTED)),
+                        .border_style(Style::default().fg(t.muted)),
                 ),
                 chunks[1],
             );
@@ -299,38 +277,29 @@ fn render_overview_tab(
     cache: &BrowserCache,
     area: Rect,
 ) {
+    let t = &app.theme;
     let mut header_spans = vec![
         Span::styled(
             pkg.name.clone(),
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(
-            format!(" v{}", pkg.version),
-            Style::default().fg(Color::White),
-        ),
+        Span::styled(format!(" v{}", pkg.version), Style::default().fg(t.text)),
         Span::styled(
             format!(" [{}]", pkg.repo),
             Style::default().fg(if pkg.is_external() {
-                COLOR_AUR
+                t.repo_aur
             } else {
-                COLOR_MULTI
+                t.repo_multilib
             }),
         ),
     ];
     if pkg.is_upgradable {
         header_spans.push(Span::styled(
             " [upgradable]",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
         ));
     } else if pkg.is_installed {
-        header_spans.push(Span::styled(
-            " [installed]",
-            Style::default().fg(Color::Green),
-        ));
+        header_spans.push(Span::styled(" [installed]", Style::default().fg(t.success)));
     }
     let mut details = vec![Line::from(header_spans), Line::from("")];
 
@@ -341,7 +310,7 @@ fn render_overview_tab(
                 continue;
             }
             details.push(Line::from(vec![
-                Span::styled(format!("{key_str:<18}"), Style::default().fg(COLOR_HEADING)),
+                Span::styled(format!("{key_str:<18}"), Style::default().fg(t.heading)),
                 Span::raw(format!(": {}", val.trim())),
             ]));
         }
@@ -359,25 +328,26 @@ fn render_overview_tab(
         Paragraph::new(visible).block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(COLOR_MUTED)),
+                .border_style(Style::default().fg(t.muted)),
         ),
         area,
     );
 }
 
 fn render_deps_tab(f: &mut Frame, app: &App, cache: &BrowserCache, area: Rect) {
+    let t = &app.theme;
     let mut details = vec![];
     for dep in &cache.dependencies {
         details.push(Line::from(vec![
-            Span::styled("  ↳ ", Style::default().fg(COLOR_MUTED)),
-            Span::styled(dep.clone(), Style::default().fg(COLOR_TEXT)),
+            Span::styled("  ↳ ", Style::default().fg(t.muted)),
+            Span::styled(dep.clone(), Style::default().fg(t.text)),
         ]));
     }
 
     if details.is_empty() {
         details.push(Line::from(Span::styled(
             "no dependency information available.",
-            Style::default().fg(COLOR_MUTED),
+            Style::default().fg(t.muted),
         )));
     }
 
@@ -393,7 +363,7 @@ fn render_deps_tab(f: &mut Frame, app: &App, cache: &BrowserCache, area: Rect) {
         Paragraph::new(visible).block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(COLOR_MUTED)),
+                .border_style(Style::default().fg(t.muted)),
         ),
         area,
     );
@@ -416,20 +386,19 @@ fn render_files_tab(f: &mut Frame, app: &App, cache: &BrowserCache, area: Rect) 
         Paragraph::new(visible_lines).block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(COLOR_MUTED)),
+                .border_style(Style::default().fg(app.theme.muted)),
         ),
         area,
     );
 }
 
 fn render_queue_tab(f: &mut Frame, app: &App, area: Rect) {
+    let t = &app.theme;
     let mut lines = vec![
         Line::from(""),
         Line::from(Span::styled(
             "  install / remove queue",
-            Style::default()
-                .fg(COLOR_HEADING)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(t.heading).add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
     ];
@@ -439,13 +408,13 @@ fn render_queue_tab(f: &mut Frame, app: &App, area: Rect) {
     if selected_count == 0 {
         lines.push(Line::from(Span::styled(
             "  queue is empty.",
-            Style::default().fg(COLOR_MUTED),
+            Style::default().fg(t.muted),
         )));
     } else {
         use crate::tui::SelectionMode;
 
         lines.push(Line::from(vec![
-            Span::styled("  mode: ", Style::default().fg(COLOR_HEADING)),
+            Span::styled("  mode: ", Style::default().fg(t.heading)),
             Span::raw(if app.selection_mode == SelectionMode::AllVisible {
                 "all visible"
             } else {
@@ -453,7 +422,7 @@ fn render_queue_tab(f: &mut Frame, app: &App, area: Rect) {
             }),
         ]));
         lines.push(Line::from(vec![
-            Span::styled("  packages: ", Style::default().fg(COLOR_HEADING)),
+            Span::styled("  packages: ", Style::default().fg(t.heading)),
             Span::raw(selected_count.to_string()),
         ]));
         lines.push(Line::from(""));
@@ -462,37 +431,37 @@ fn render_queue_tab(f: &mut Frame, app: &App, area: Rect) {
             if app.deselected_packages.is_empty() {
                 lines.push(Line::from(Span::styled(
                     "  no exceptions.",
-                    Style::default().fg(COLOR_MUTED),
+                    Style::default().fg(t.muted),
                 )));
             } else {
                 lines.push(Line::from(Span::styled(
                     "  exceptions:",
-                    Style::default().fg(COLOR_HEADING),
+                    Style::default().fg(t.heading),
                 )));
                 for name in app.deselected_packages.iter().take(50) {
                     lines.push(Line::from(vec![
-                        Span::styled("  • ", Style::default().fg(Color::Red)),
+                        Span::styled("  • ", Style::default().fg(t.error)),
                         Span::raw(name.clone()),
                     ]));
                 }
                 if app.deselected_packages.len() > 50 {
                     lines.push(Line::from(Span::styled(
                         format!("  ... and {} more", app.deselected_packages.len() - 50),
-                        Style::default().fg(COLOR_MUTED),
+                        Style::default().fg(t.muted),
                     )));
                 }
             }
         } else {
             for name in app.selected_packages.iter().take(50) {
                 lines.push(Line::from(vec![
-                    Span::styled("  ■ ", Style::default().fg(Color::Yellow)),
+                    Span::styled("  ■ ", Style::default().fg(t.warning)),
                     Span::raw(name.clone()),
                 ]));
             }
             if app.selected_packages.len() > 50 {
                 lines.push(Line::from(Span::styled(
                     format!("  ... and {} more", app.selected_packages.len() - 50),
-                    Style::default().fg(COLOR_MUTED),
+                    Style::default().fg(t.muted),
                 )));
             }
         }
@@ -510,13 +479,14 @@ fn render_queue_tab(f: &mut Frame, app: &App, area: Rect) {
         Paragraph::new(visible).block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(COLOR_MUTED)),
+                .border_style(Style::default().fg(t.muted)),
         ),
         area,
     );
 }
 
 fn render_footer(f: &mut Frame, app: &App, area: Rect) {
+    let t = &app.theme;
     let stats = format!(
         " total: {} | queued: {} | updates: {} ",
         app.package_list.len(),
@@ -530,12 +500,11 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
         .split(area);
 
     f.render_widget(
-        Paragraph::new(Span::styled(keys, Style::default().fg(COLOR_MUTED)))
-            .alignment(Alignment::Left),
+        Paragraph::new(Span::styled(keys, Style::default().fg(t.muted))).alignment(Alignment::Left),
         layout[0],
     );
     f.render_widget(
-        Paragraph::new(Span::styled(stats, Style::default().fg(Color::Cyan)))
+        Paragraph::new(Span::styled(stats, Style::default().fg(t.accent)))
             .alignment(Alignment::Right),
         layout[1],
     );

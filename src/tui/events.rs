@@ -681,7 +681,7 @@ where
         transaction::render_confirm_popup(f, app);
 
         if app.show_help {
-            help::render_popup(f);
+            help::render_popup(f, &app.theme);
         }
     })?;
     Ok(())
@@ -695,7 +695,8 @@ pub async fn run_app<B: Backend>(
 where
     <B as Backend>::Error: Send + Sync + 'static,
 {
-    let config = crate::config::load_config();
+    let animations_enabled = crate::config::load_config().general.animations;
+    let fallback_color = app.theme.accent;
     let (tx, mut rx) = mpsc::channel::<TuiEvent>(100);
 
     if app.backend_name == "pacman" {
@@ -743,7 +744,7 @@ where
 
     let tx_art = tx.clone();
     tokio::spawn(async move {
-        if config.general.animations {
+        if animations_enabled {
             let temp_dir = std::env::temp_dir();
             let obj_path = temp_dir.join("blahaj.obj");
             let mtl_path = temp_dir.join("blahaj.mtl");
@@ -816,8 +817,8 @@ where
         }
 
         let fallback_str = include_str!("../../resources/blahajowo.txt");
-        let text = Text::raw(fallback_str)
-            .style(ratatui::style::Style::default().fg(ratatui::style::Color::Cyan));
+        let text =
+            Text::raw(fallback_str).style(ratatui::style::Style::default().fg(fallback_color));
         let _ = tx_art.send(TuiEvent::DashboardArtFrame(text)).await;
     });
 

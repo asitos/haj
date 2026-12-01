@@ -1,12 +1,13 @@
+use super::theme::Theme;
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
 
-pub fn render_popup(f: &mut Frame) {
+pub fn render_popup(f: &mut Frame, theme: &Theme) {
     let area = centered_rect(60, 80, f.area());
 
     f.render_widget(Clear, area);
@@ -15,53 +16,58 @@ pub fn render_popup(f: &mut Frame) {
         .title(" haj keybinds reference ")
         .title_alignment(Alignment::Center)
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Cyan));
+        .border_style(Style::default().fg(theme.accent));
 
     let help_text = vec![
         Line::from(Span::styled(
             "dashboard",
             Style::default()
-                .fg(Color::Magenta)
+                .fg(theme.secondary)
                 .add_modifier(Modifier::BOLD),
         )),
-        Line::from(Span::styled(
-            "─────────",
-            Style::default().fg(Color::DarkGray),
-        )),
-        format_bind("tab / enter", "switch widget / open browser or news"),
-        format_bind("/ / f", "open package browser"),
-        format_bind("u", "system upgrade (sync + upgrade)"),
-        format_bind("n / t / h / g", "news / stats / history / groups"),
-        format_bind("o / c", "sweep orphans / clean cache"),
-        format_bind("b / r", "toggle blahaj / refresh data"),
+        Line::from(Span::styled("─────────", Style::default().fg(theme.muted))),
+        format_bind(theme, "tab / enter", "switch widget / open browser or news"),
+        format_bind(theme, "/ / f", "open package browser"),
+        format_bind(theme, "u", "system upgrade (sync + upgrade)"),
+        format_bind(theme, "n / t / h / g", "news / stats / history / groups"),
+        format_bind(theme, "o / c", "sweep orphans / clean cache"),
+        format_bind(theme, "b / r", "toggle blahaj / refresh data"),
         Line::from(""),
         Line::from(Span::styled(
             "package browser",
             Style::default()
-                .fg(Color::Magenta)
+                .fg(theme.secondary)
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from(Span::styled(
             "───────────────",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme.muted),
         )),
-        format_bind("j / k / g / G", "move cursor / top / bottom"),
-        format_bind("/ / esc", "search repos & aur / exit search"),
-        format_bind("tab / S", "cycle filter / cycle sort"),
-        format_bind("space / a / A", "toggle select / all visible / clear"),
-        format_bind("i / r", "install / remove selected"),
-        format_bind("1 - 4", "overview / deps / files / queue"),
-        format_bind("ctrl+u / ctrl+d", "scroll details pane"),
-        format_bind("R", "refresh package index"),
+        format_bind(theme, "j / k / g / G", "move cursor / top / bottom"),
+        format_bind(theme, "/ / esc", "search repos & aur / exit search"),
+        format_bind(theme, "tab / S", "cycle filter / cycle sort"),
+        format_bind(
+            theme,
+            "space / a / A",
+            "toggle select / all visible / clear",
+        ),
+        format_bind(theme, "i / r", "install / remove selected"),
+        format_bind(theme, "1 - 4", "overview / deps / files / queue"),
+        format_bind(theme, "ctrl+u / ctrl+d", "scroll details pane"),
+        format_bind(theme, "R", "refresh package index"),
         Line::from(""),
         Line::from(Span::styled(
             "global",
             Style::default()
-                .fg(Color::Magenta)
+                .fg(theme.secondary)
                 .add_modifier(Modifier::BOLD),
         )),
-        Line::from(Span::styled("──────", Style::default().fg(Color::DarkGray))),
-        format_bind("esc / ? / q", "back to dashboard / toggle help / quit"),
+        Line::from(Span::styled("──────", Style::default().fg(theme.muted))),
+        format_bind(
+            theme,
+            "esc / ? / q",
+            "back to dashboard / toggle help / quit",
+        ),
     ];
 
     let paragraph = Paragraph::new(help_text)
@@ -71,10 +77,10 @@ pub fn render_popup(f: &mut Frame) {
     f.render_widget(paragraph, area);
 }
 
-fn format_bind(key: &str, desc: &str) -> Line<'static> {
+fn format_bind(theme: &Theme, key: &str, desc: &str) -> Line<'static> {
     Line::from(vec![
-        Span::styled(format!("{key:<14}"), Style::default().fg(Color::Cyan)),
-        Span::styled(desc.to_string(), Style::default().fg(Color::White)),
+        Span::styled(format!("{key:<14}"), Style::default().fg(theme.accent)),
+        Span::styled(desc.to_string(), Style::default().fg(theme.text)),
     ])
 }
 

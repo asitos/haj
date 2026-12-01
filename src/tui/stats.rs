@@ -1,3 +1,4 @@
+use super::theme::Theme;
 use crate::tui::App;
 use ratatui::{
     Frame,
@@ -7,14 +8,8 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph},
 };
 
-const COLOR_HEADING: Color = Color::Cyan;
-const COLOR_LABEL: Color = Color::LightMagenta;
-const COLOR_VALUE: Color = Color::White;
-const COLOR_HEALTHY: Color = Color::Green;
-const COLOR_WARNING: Color = Color::Yellow;
-const COLOR_BAD: Color = Color::Red;
-
 pub fn render(f: &mut Frame, app: &mut App) {
+    let t = &app.theme;
     let main_chunks = Layout::default()
         .direction(Direction::Vertical)
         .margin(1)
@@ -34,9 +29,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
     f.render_widget(
         Paragraph::new(Span::styled(
             "system health & statistics",
-            Style::default()
-                .fg(COLOR_HEADING)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
         ))
         .alignment(Alignment::Center),
         main_chunks[0],
@@ -62,18 +55,19 @@ pub fn render(f: &mut Frame, app: &mut App) {
     health -= updates_count as i32;
     let health = health.clamp(0, 100) as u16;
     let health_color = if health > 90 {
-        COLOR_HEALTHY
+        t.success
     } else if health > 70 {
-        COLOR_WARNING
+        t.warning
     } else {
-        COLOR_BAD
+        t.error
     };
 
     let pkg_lines = vec![
-        format_stat("installed", &installed_count.to_string(), COLOR_VALUE),
-        format_stat("explicit", &app.explicit_count.to_string(), COLOR_VALUE),
-        format_stat("dependencies", &deps_count.to_string(), COLOR_VALUE),
+        format_stat(t, "installed", &installed_count.to_string(), t.text),
+        format_stat(t, "explicit", &app.explicit_count.to_string(), t.text),
+        format_stat(t, "dependencies", &deps_count.to_string(), t.text),
         format_stat(
+            t,
             "orphans",
             &format!(
                 "{} {}",
@@ -81,29 +75,30 @@ pub fn render(f: &mut Frame, app: &mut App) {
                 if app.orphan_count == 0 { "✓" } else { "!" }
             ),
             if app.orphan_count == 0 {
-                COLOR_HEALTHY
+                t.success
             } else {
-                COLOR_WARNING
+                t.warning
             },
         ),
     ];
     f.render_widget(
-        Paragraph::new(pkg_lines).block(create_card(" packages ")),
+        Paragraph::new(pkg_lines).block(create_card(t, " packages ")),
         row1[0],
     );
 
     let storage_lines = vec![
-        format_stat("installed size", &total_size_str, COLOR_VALUE),
-        format_stat("cache size", &app.cache_size, COLOR_VALUE),
-        format_stat("free space", &app.free_space, COLOR_VALUE),
+        format_stat(t, "installed size", &total_size_str, t.text),
+        format_stat(t, "cache size", &app.cache_size, t.text),
+        format_stat(t, "free space", &app.free_space, t.text),
     ];
     f.render_widget(
-        Paragraph::new(storage_lines).block(create_card(" storage ")),
+        Paragraph::new(storage_lines).block(create_card(t, " storage ")),
         row1[1],
     );
 
     let updates_lines = vec![
         format_stat(
+            t,
             "pending updates",
             &format!(
                 "{} {}",
@@ -111,29 +106,30 @@ pub fn render(f: &mut Frame, app: &mut App) {
                 if updates_count == 0 { "✓" } else { "⬆" }
             ),
             if updates_count == 0 {
-                COLOR_HEALTHY
+                t.success
             } else {
-                COLOR_WARNING
+                t.warning
             },
         ),
-        format_stat("last sync", &app.last_sync, COLOR_VALUE),
+        format_stat(t, "last sync", &app.last_sync, t.text),
         format_stat(
+            t,
             &format!("{} db", app.backend_name),
             "healthy ✓",
-            COLOR_HEALTHY,
+            t.success,
         ),
     ];
     f.render_widget(
-        Paragraph::new(updates_lines).block(create_card(" updates ")),
+        Paragraph::new(updates_lines).block(create_card(t, " updates ")),
         row2[0],
     );
 
     let sys_lines = vec![
-        format_stat("kernel", &app.kernel, COLOR_VALUE),
-        format_stat("uptime", &app.uptime, COLOR_VALUE),
+        format_stat(t, "kernel", &app.kernel, t.text),
+        format_stat(t, "uptime", &app.uptime, t.text),
     ];
     f.render_widget(
-        Paragraph::new(sys_lines).block(create_card(" system ")),
+        Paragraph::new(sys_lines).block(create_card(t, " system ")),
         row2[1],
     );
 
@@ -145,33 +141,33 @@ pub fn render(f: &mut Frame, app: &mut App) {
     let dist_lines = vec![
         Line::from(vec![Span::styled(
             format!("{:<15}", "system health"),
-            Style::default().fg(COLOR_LABEL),
+            Style::default().fg(t.heading),
         )]),
         Line::from(vec![
             Span::styled(
                 draw_bar(f64::from(health), 20),
                 Style::default().fg(health_color),
             ),
-            Span::styled(format!(" {health}%"), Style::default().fg(COLOR_VALUE)),
+            Span::styled(format!(" {health}%"), Style::default().fg(t.text)),
         ]),
         Line::from(""),
         Line::from(vec![
             Span::styled(
                 format!("{:<15}", "explicit"),
-                Style::default().fg(COLOR_LABEL),
+                Style::default().fg(t.heading),
             ),
             Span::styled(
                 format!(" ({})", app.explicit_count),
-                Style::default().fg(COLOR_VALUE),
+                Style::default().fg(t.text),
             ),
         ]),
         Line::from(vec![
-            Span::styled(draw_bar(exp_pct, 20), Style::default().fg(COLOR_HEADING)),
-            Span::styled(format!(" {exp_pct:.0}%"), Style::default().fg(COLOR_VALUE)),
+            Span::styled(draw_bar(exp_pct, 20), Style::default().fg(t.accent)),
+            Span::styled(format!(" {exp_pct:.0}%"), Style::default().fg(t.text)),
         ]),
     ];
     f.render_widget(
-        Paragraph::new(dist_lines).block(create_card(" diagnostics ")),
+        Paragraph::new(dist_lines).block(create_card(t, " diagnostics ")),
         row3[0],
     );
 
@@ -189,13 +185,14 @@ pub fn render(f: &mut Frame, app: &mut App) {
     let mut top_pkgs = Vec::new();
     for pkg in sorted_pkgs.iter().take(4) {
         top_pkgs.push(format_stat(
+            t,
             &pkg.name,
             &format!("{:.0} mb", pkg.size_mb),
-            COLOR_VALUE,
+            t.text,
         ));
     }
     f.render_widget(
-        Paragraph::new(top_pkgs).block(create_card(" largest packages ")),
+        Paragraph::new(top_pkgs).block(create_card(t, " largest packages ")),
         row3[1],
     );
 
@@ -203,23 +200,23 @@ pub fn render(f: &mut Frame, app: &mut App) {
     let status_msg = if app.orphan_count > 0 {
         Span::styled(
             format!(" ! {} orphan packages can be removed.", app.orphan_count),
-            Style::default().fg(COLOR_WARNING),
+            Style::default().fg(t.warning),
         )
     } else if updates_count > 0 {
         Span::styled(
             format!(" ⬆ {updates_count} packages can be upgraded."),
-            Style::default().fg(COLOR_HEADING),
+            Style::default().fg(t.accent),
         )
     } else {
         Span::styled(
             " :3c nothing needs attention.",
-            Style::default().fg(COLOR_HEALTHY),
+            Style::default().fg(t.success),
         )
     };
 
     let status_block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::DarkGray));
+        .border_style(Style::default().fg(t.muted));
     f.render_widget(
         Paragraph::new(status_msg)
             .block(status_block)
@@ -233,11 +230,8 @@ pub fn render(f: &mut Frame, app: &mut App) {
         app.last_refreshed
     );
     f.render_widget(
-        Paragraph::new(Span::styled(
-            footer_text,
-            Style::default().fg(Color::DarkGray),
-        ))
-        .alignment(Alignment::Center),
+        Paragraph::new(Span::styled(footer_text, Style::default().fg(t.muted)))
+            .alignment(Alignment::Center),
         main_chunks[5],
     );
 }
@@ -249,19 +243,19 @@ fn split_row(area: Rect) -> std::rc::Rc<[Rect]> {
         .split(area)
 }
 
-fn create_card(title: &str) -> Block<'static> {
+fn create_card(theme: &Theme, title: &str) -> Block<'static> {
     Block::default()
         .title(Span::styled(
             title.to_string(),
-            Style::default().fg(COLOR_HEADING),
+            Style::default().fg(theme.accent),
         ))
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::DarkGray))
+        .border_style(Style::default().fg(theme.muted))
 }
 
-fn format_stat(label: &str, value: &str, val_color: Color) -> Line<'static> {
+fn format_stat(theme: &Theme, label: &str, value: &str, val_color: Color) -> Line<'static> {
     Line::from(vec![
-        Span::styled(format!(" {label:<18}"), Style::default().fg(COLOR_LABEL)),
+        Span::styled(format!(" {label:<18}"), Style::default().fg(theme.heading)),
         Span::styled(
             format!("{value:>14}"),
             Style::default().fg(val_color).add_modifier(Modifier::BOLD),
