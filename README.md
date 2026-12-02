@@ -399,4 +399,6 @@ GPL-3.0-or-later license. see `LICENSE` for more information.
 
 made with rust, libalpm, and an unreasonable amount of love for the ikea shark.
 
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/asitos)
+
 **haj loves you all :3**
