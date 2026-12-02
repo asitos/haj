@@ -32,7 +32,7 @@ pub fn is_root() -> bool {
         .is_some_and(|euid| euid == 0)
 }
 
-fn binary_in_path(bin: &str) -> bool {
+pub fn binary_in_path(bin: &str) -> bool {
     let path = std::path::Path::new(bin);
     if path.is_absolute() || bin.contains('/') {
         return path.is_file();

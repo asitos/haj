@@ -439,15 +439,42 @@ async fn main() -> anyhow::Result<()> {
                 .await;
             }
 
+            let mut direct_native_upgrade = false;
             let native_updates = if cli.aur {
                 Vec::new()
             } else {
+                let spinner = (sync_repo && is_pacman && !cli.dry_run)
+                    .then(|| ui::spinner("syncing package databases..."));
                 let raw = if sync_repo {
                     backend_ref.check_synced_native_updates().await
                 } else {
                     backend_ref.check_native_updates().await
                 };
-                filter_ignored_updates(raw.unwrap_or_default(), &cli.ignore)
+                if let Some(pb) = spinner {
+                    pb.finish_and_clear();
+                }
+                match raw {
+                    Ok(updates) => filter_ignored_updates(updates, &cli.ignore),
+                    Err(crate::backend::traits::BackendError::NotSupported(reason))
+                        if sync_repo && is_pacman =>
+                    {
+                        eprintln!(
+                            "{} {reason}; proceeding directly via 'pacman -Syu'",
+                            "::".yellow()
+                        );
+                        direct_native_upgrade = true;
+                        Vec::new()
+                    }
+                    Err(e) => {
+                        let action = if sync_repo && is_pacman {
+                            "sync package databases"
+                        } else {
+                            "check native updates"
+                        };
+                        eprintln!("{} failed to {action}: {e}", "✗".red());
+                        std::process::exit(1);
+                    }
+                }
             };
 
             if is_pacman && !cli.dry_run {
@@ -466,7 +493,7 @@ async fn main() -> anyhow::Result<()> {
                 )
             };
 
-            if native_updates.is_empty() && aur_updates.is_empty() {
+            if native_updates.is_empty() && aur_updates.is_empty() && !direct_native_upgrade {
                 if cli.dry_run
                     && !cli.aur
                     && let Ok(plans) = backend_ref
@@ -488,30 +515,34 @@ async fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
 
-            println!("{}", "available upgrades:".bold().white());
-            for (name, old, new) in &native_updates {
-                println!("{}", format_upgrade_row(name, old, new, false));
+            if !native_updates.is_empty() || !aur_updates.is_empty() {
+                println!("{}", "available upgrades:".bold().white());
+                for (name, old, new) in &native_updates {
+                    println!("{}", format_upgrade_row(name, old, new, false));
+                }
+                for (name, old, new) in &aur_updates {
+                    println!("{}", format_upgrade_row(name, old, new, true));
+                }
+                println!(
+                    "\n{:<15} {}",
+                    "total:",
+                    (native_updates.len() + aur_updates.len())
+                        .to_string()
+                        .cyan()
+                );
             }
-            for (name, old, new) in &aur_updates {
-                println!("{}", format_upgrade_row(name, old, new, true));
-            }
-            println!(
-                "\n{:<15} {}",
-                "total:",
-                (native_updates.len() + aur_updates.len())
-                    .to_string()
-                    .cyan()
-            );
 
-            if !cli.noconfirm
-                && !cli.dry_run
-                && !core::ui::prompt_confirm("proceed with upgrade? [Y/n]")
-            {
+            let confirm_msg = if direct_native_upgrade && aur_updates.is_empty() {
+                "proceed with system upgrade? [Y/n]"
+            } else {
+                "proceed with upgrade? [Y/n]"
+            };
+            if !cli.noconfirm && !cli.dry_run && !core::ui::prompt_confirm(confirm_msg) {
                 println!("{} aborted.", "✗".red());
                 return Ok(());
             }
 
-            if !native_updates.is_empty()
+            if (!native_updates.is_empty() || direct_native_upgrade)
                 && let Ok(plans) =
                     backend_ref.build_upgrade_plans_with_opts(sync_repo && is_pacman, &upgrade_opts)
             {

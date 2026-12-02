@@ -98,7 +98,33 @@ fn has_paccache() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-fn parse_update_lines(stdout: &str) -> Vec<(String, String, String)> {
+pub(super) struct ScratchDir(pub(super) std::path::PathBuf);
+
+impl ScratchDir {
+    pub(super) fn new(prefix: &str) -> std::io::Result<Self> {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{id}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sync"))?;
+        Ok(Self(dir))
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub(super) fn link_local(&self, local_src: &Path) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(local_src, self.0.join("local"))
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(super) fn parse_update_lines(stdout: &str) -> Vec<(String, String, String)> {
     stdout
         .lines()
         .filter(|line| !line.contains("[ignored]"))
@@ -890,23 +916,8 @@ impl PackageManager for PacmanBackend {
     async fn check_synced_native_updates(
         &self,
     ) -> Result<Vec<(String, String, String)>, BackendError> {
-        // Use `checkupdates` to query synced upgrades in a scratch db without mutating `/var/lib/pacman/sync`.
-        if self.root.is_none()
-            && self.config.is_none()
-            && let Ok(output) = tokio::process::Command::new("checkupdates")
-                .arg("--nocolor")
-                .output()
-                .await
-        {
-            match output.status.code() {
-                Some(0) => {
-                    return Ok(parse_update_lines(&String::from_utf8_lossy(&output.stdout)));
-                }
-                Some(2) => return Ok(Vec::new()),
-                _ => {}
-            }
-        }
-        self.check_native_updates().await
+        let (root, config) = self.paths();
+        ops::check_synced_native_updates(root, config).await
     }
 
     async fn check_external_updates(&self) -> Result<Vec<(String, String, String)>, BackendError> {
@@ -1050,5 +1061,24 @@ mod tests {
             parsed,
             vec![("bash".into(), "5.2-1".into(), "5.3-1".into())]
         );
+    }
+
+    #[test]
+    fn test_scratch_dir_cleanup_preserves_symlink_target() {
+        let target = ScratchDir::new("haj-target-test").unwrap();
+        let target_path = target.path().to_path_buf();
+        let sentinel = target_path.join("sentinel.txt");
+        std::fs::write(&sentinel, "keep-me").unwrap();
+
+        let scratch_path = {
+            let scratch = ScratchDir::new("haj-scratch-test").unwrap();
+            scratch.link_local(&target_path).unwrap();
+            assert!(scratch.path().join("sync").is_dir());
+            assert!(scratch.path().join("local/sentinel.txt").is_file());
+            scratch.path().to_path_buf()
+        };
+
+        assert!(!scratch_path.exists());
+        assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "keep-me");
     }
 }

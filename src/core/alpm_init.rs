@@ -2,7 +2,7 @@ use alpm::{Alpm, SigLevel};
 use anyhow::{Context, Result};
 use pacmanconf::Config;
 
-pub fn init_alpm_with_opts(root: Option<&str>, config_path: Option<&str>) -> Result<Alpm> {
+pub fn load_pacman_config(root: Option<&str>, config_path: Option<&str>) -> Result<Config> {
     let config = if root.is_some() || config_path.is_some() {
         let mut opts = Config::options();
         if let Some(r) = root {
@@ -16,6 +16,12 @@ pub fn init_alpm_with_opts(root: Option<&str>, config_path: Option<&str>) -> Res
         Config::new()
     }
     .map_err(|e| anyhow::anyhow!("failed to parse pacman.conf: {e}"))?;
+
+    Ok(config)
+}
+
+pub fn init_alpm_with_opts(root: Option<&str>, config_path: Option<&str>) -> Result<Alpm> {
+    let config = load_pacman_config(root, config_path)?;
 
     let handle =
         Alpm::new(config.root_dir.as_str(), config.db_path.as_str()).with_context(|| {

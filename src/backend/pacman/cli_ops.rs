@@ -816,6 +816,160 @@ pub fn foreign_versions(
         .collect())
 }
 
+async fn resolve_db_path(root: Option<&str>, config: Option<&str>) -> std::path::PathBuf {
+    let mut cmd = tokio::process::Command::new("pacman-conf");
+    if let Some(r) = root {
+        cmd.args(["--root", r]);
+    }
+    if let Some(c) = config {
+        cmd.args(["--config", c]);
+    }
+    cmd.arg("DBPath");
+    if let Ok(out) = cmd.output().await
+        && out.status.success()
+    {
+        let raw = String::from_utf8_lossy(&out.stdout);
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return std::path::PathBuf::from(trimmed);
+        }
+    }
+    Path::new(root.unwrap_or("/")).join("var/lib/pacman")
+}
+
+fn classify_checkupdates_failure(code: i32, stderr: &str) -> Option<BackendError> {
+    let trimmed = stderr.trim();
+    if trimmed.to_ascii_lowercase().contains("fakeroot") {
+        return None;
+    }
+    let msg = if trimmed.is_empty() {
+        format!("checkupdates exited with status {code}")
+    } else {
+        trimmed.to_string()
+    };
+    Some(BackendError::ExecutionError(code, msg))
+}
+
+pub async fn check_synced_native_updates(
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<(String, String, String)>, BackendError> {
+    if root.is_none() && config.is_none() {
+        match tokio::process::Command::new("checkupdates")
+            .arg("--nocolor")
+            .output()
+            .await
+        {
+            Ok(out) => match out.status.code() {
+                Some(0) => {
+                    return Ok(super::parse_update_lines(&String::from_utf8_lossy(
+                        &out.stdout,
+                    )));
+                }
+                Some(2) => return Ok(Vec::new()),
+                other => {
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    if let Some(err) = classify_checkupdates_failure(other.unwrap_or(1), &stderr) {
+                        return Err(err);
+                    }
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(BackendError::ExecutionError(1, e.to_string())),
+        }
+    }
+
+    let is_root = crate::core::is_root();
+    if !is_root && !crate::core::binary_in_path("fakeroot") {
+        return Err(BackendError::NotSupported(
+            "checkupdates (pacman-contrib) or fakeroot is needed to preview synced updates without libalpm"
+                .to_string(),
+        ));
+    }
+
+    let db_path = resolve_db_path(root, config).await;
+    let local_src = db_path.join("local");
+    if !local_src.is_dir() {
+        return Ok(Vec::new());
+    }
+
+    let scratch = super::ScratchDir::new("haj-sync").map_err(|e| {
+        BackendError::ExecutionError(1, format!("failed to create scratch db: {e}"))
+    })?;
+    scratch.link_local(&local_src).map_err(|e| {
+        BackendError::ExecutionError(1, format!("failed to link local db into scratch db: {e}"))
+    })?;
+    let scratch_str = scratch.path().to_string_lossy().into_owned();
+
+    let mut sync_cmd = if is_root {
+        tokio::process::Command::new("pacman")
+    } else {
+        let mut cmd = tokio::process::Command::new("fakeroot");
+        cmd.args(["--", "pacman"]);
+        cmd
+    };
+    sync_cmd.env("LC_ALL", "C").args([
+        "-Sy",
+        "--disable-sandbox-filesystem",
+        "--dbpath",
+        &scratch_str,
+        "--logfile",
+        "/dev/null",
+    ]);
+    if let Some(c) = config {
+        sync_cmd.args(["--config", c]);
+    }
+    if let Some(r) = root {
+        sync_cmd.args(["--root", r]);
+    }
+
+    let sync_out = sync_cmd
+        .output()
+        .await
+        .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+    if !sync_out.status.success() {
+        let stderr = String::from_utf8_lossy(&sync_out.stderr).trim().to_string();
+        let msg = if stderr.is_empty() {
+            "failed to sync scratch package databases".to_string()
+        } else {
+            stderr
+        };
+        return Err(BackendError::ExecutionError(
+            sync_out.status.code().unwrap_or(1),
+            msg,
+        ));
+    }
+
+    let mut qu_cmd = tokio::process::Command::new("pacman");
+    qu_cmd
+        .env("LC_ALL", "C")
+        .args(["-Qu", "--dbpath", &scratch_str]);
+    if let Some(c) = config {
+        qu_cmd.args(["--config", c]);
+    }
+    if let Some(r) = root {
+        qu_cmd.args(["--root", r]);
+    }
+    let qu_out = qu_cmd
+        .output()
+        .await
+        .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+    if qu_out.status.success() {
+        return Ok(super::parse_update_lines(&String::from_utf8_lossy(
+            &qu_out.stdout,
+        )));
+    }
+    let stderr = String::from_utf8_lossy(&qu_out.stderr).trim().to_string();
+    if stderr.is_empty() {
+        Ok(Vec::new())
+    } else {
+        Err(BackendError::ExecutionError(
+            qu_out.status.code().unwrap_or(1),
+            stderr,
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -900,5 +1054,30 @@ Install Reason  : Explicitly installed
             groups[0],
             ("base-devel".into(), vec!["autoconf".into(), "gcc".into()])
         );
+    }
+
+    #[test]
+    fn test_classify_checkupdates_failure() {
+        assert!(
+            classify_checkupdates_failure(
+                1,
+                "==> ERROR: Cannot find the fakeroot binary required for checkupdates."
+            )
+            .is_none()
+        );
+
+        match classify_checkupdates_failure(1, "error: failed retrieving file 'core.db'") {
+            Some(BackendError::ExecutionError(1, msg)) => {
+                assert!(msg.contains("failed retrieving file"));
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+
+        match classify_checkupdates_failure(3, "   ") {
+            Some(BackendError::ExecutionError(3, msg)) => {
+                assert!(msg.contains("status 3"));
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
     }
 }

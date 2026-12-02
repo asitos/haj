@@ -4,6 +4,7 @@ use crate::backend::traits::{
 use crate::core::package::PackageModel;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 fn init_alpm_backend(root: Option<&str>, config: Option<&str>) -> Result<alpm::Alpm, BackendError> {
     crate::core::alpm_init::init_alpm_with_opts(root, config)
@@ -516,4 +517,304 @@ pub fn is_explicitly_installed(
         .map_err(|_| BackendError::NotFound(package.to_string()))?;
 
     Ok(pkg.reason() == alpm::PackageReason::Explicit)
+}
+
+fn parse_siglevel(tokens: &[String], base: alpm::SigLevel) -> alpm::SigLevel {
+    use alpm::SigLevel;
+    let mut level = base;
+    for tok in tokens {
+        match tok.as_str() {
+            "Never" => {
+                level.remove(
+                    SigLevel::PACKAGE
+                        | SigLevel::PACKAGE_OPTIONAL
+                        | SigLevel::DATABASE
+                        | SigLevel::DATABASE_OPTIONAL,
+                );
+            }
+            "Optional" => {
+                level |= SigLevel::PACKAGE
+                    | SigLevel::PACKAGE_OPTIONAL
+                    | SigLevel::DATABASE
+                    | SigLevel::DATABASE_OPTIONAL;
+            }
+            "Required" => {
+                level.remove(SigLevel::PACKAGE_OPTIONAL | SigLevel::DATABASE_OPTIONAL);
+                level |= SigLevel::PACKAGE | SigLevel::DATABASE;
+            }
+            "TrustedOnly" => {
+                level.remove(
+                    SigLevel::PACKAGE_MARGINAL_OK
+                        | SigLevel::PACKAGE_UNKNOWN_OK
+                        | SigLevel::DATABASE_MARGINAL_OK
+                        | SigLevel::DATABASE_UNKNOWN_OK,
+                );
+            }
+            "TrustAll" => {
+                level |= SigLevel::PACKAGE_MARGINAL_OK
+                    | SigLevel::PACKAGE_UNKNOWN_OK
+                    | SigLevel::DATABASE_MARGINAL_OK
+                    | SigLevel::DATABASE_UNKNOWN_OK;
+            }
+            "PackageNever" => level.remove(SigLevel::PACKAGE | SigLevel::PACKAGE_OPTIONAL),
+            "PackageOptional" => level |= SigLevel::PACKAGE | SigLevel::PACKAGE_OPTIONAL,
+            "PackageRequired" => {
+                level.remove(SigLevel::PACKAGE_OPTIONAL);
+                level |= SigLevel::PACKAGE;
+            }
+            "PackageTrustedOnly" => {
+                level.remove(SigLevel::PACKAGE_MARGINAL_OK | SigLevel::PACKAGE_UNKNOWN_OK);
+            }
+            "PackageTrustAll" => {
+                level |= SigLevel::PACKAGE_MARGINAL_OK | SigLevel::PACKAGE_UNKNOWN_OK;
+            }
+            "DatabaseNever" => level.remove(SigLevel::DATABASE | SigLevel::DATABASE_OPTIONAL),
+            "DatabaseOptional" => level |= SigLevel::DATABASE | SigLevel::DATABASE_OPTIONAL,
+            "DatabaseRequired" => {
+                level.remove(SigLevel::DATABASE_OPTIONAL);
+                level |= SigLevel::DATABASE;
+            }
+            "DatabaseTrustedOnly" => {
+                level.remove(SigLevel::DATABASE_MARGINAL_OK | SigLevel::DATABASE_UNKNOWN_OK);
+            }
+            "DatabaseTrustAll" => {
+                level |= SigLevel::DATABASE_MARGINAL_OK | SigLevel::DATABASE_UNKNOWN_OK;
+            }
+            _ => {}
+        }
+    }
+    level
+}
+
+fn parse_usage(tokens: &[String]) -> alpm::Usage {
+    use alpm::Usage;
+    let mut usage = Usage::NONE;
+    for tok in tokens {
+        match tok.as_str() {
+            "All" => usage |= Usage::ALL,
+            "Sync" => usage |= Usage::SYNC,
+            "Search" => usage |= Usage::SEARCH,
+            "Install" => usage |= Usage::INSTALL,
+            "Upgrade" => usage |= Usage::UPGRADE,
+            _ => {}
+        }
+    }
+    if usage.is_empty() { Usage::ALL } else { usage }
+}
+
+fn collect_synced_updates_from_handle(handle: &alpm::Alpm) -> Vec<(String, String, String)> {
+    let syncdbs = handle.syncdbs();
+    let mut updates = Vec::new();
+    for pkg in handle.localdb().pkgs() {
+        if let Some(new_pkg) = pkg.sync_new_version(syncdbs)
+            && !pkg.should_ignore()
+            && !new_pkg.should_ignore()
+            && new_pkg
+                .db()
+                .is_none_or(|d| d.usage().is_ok_and(|u| u.contains(alpm::Usage::UPGRADE)))
+        {
+            updates.push((
+                pkg.name().to_string(),
+                pkg.version().as_str().to_string(),
+                new_pkg.version().as_str().to_string(),
+            ));
+        }
+    }
+    updates.sort_by(|a, b| a.0.cmp(&b.0));
+    updates
+}
+
+fn check_synced_native_updates_sync(
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<(String, String, String)>, BackendError> {
+    let conf = crate::core::alpm_init::load_pacman_config(root, config)
+        .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+    if conf.repos.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let local_src = Path::new(&conf.db_path).join("local");
+    if !local_src.is_dir() {
+        return Ok(Vec::new());
+    }
+
+    let scratch = super::ScratchDir::new("haj-sync").map_err(|e| {
+        BackendError::ExecutionError(1, format!("failed to create scratch db: {e}"))
+    })?;
+    scratch.link_local(&local_src).map_err(|e| {
+        BackendError::ExecutionError(1, format!("failed to link local db into scratch db: {e}"))
+    })?;
+
+    let mut handle = alpm::Alpm::new(
+        conf.root_dir.as_str(),
+        &scratch.path().to_string_lossy() as &str,
+    )
+    .map_err(|e| BackendError::ExecutionError(1, format!("failed to init scratch alpm: {e}")))?;
+
+    // Querying into a user-owned scratch db cannot use the privileged `DownloadUser` sandbox.
+    handle.set_disable_sandbox_filesystem(true);
+    handle.set_disable_sandbox_syscalls(true);
+
+    let err_lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let err_sink = Arc::clone(&err_lines);
+    handle.set_log_cb((), move |lvl, msg, _| {
+        if lvl == alpm::LogLevel::ERROR {
+            let trimmed = msg.trim();
+            if !trimmed.is_empty()
+                && let Ok(mut guard) = err_sink.lock()
+                && !guard.iter().any(|existing| existing == trimmed)
+            {
+                guard.push(trimmed.to_string());
+            }
+        }
+    });
+
+    if !conf.gpg_dir.is_empty() {
+        handle
+            .set_gpgdir(conf.gpg_dir.as_str())
+            .map_err(|e| BackendError::ExecutionError(1, format!("failed to set gpgdir: {e}")))?;
+    }
+    if !conf.architecture.is_empty() {
+        handle
+            .set_architectures(conf.architecture.iter().map(String::as_str))
+            .map_err(|e| {
+                BackendError::ExecutionError(1, format!("failed to set architectures: {e}"))
+            })?;
+    }
+    if conf.parallel_downloads > 0 {
+        handle.set_parallel_downloads(conf.parallel_downloads as u32);
+    }
+    if conf.disable_download_timeout {
+        handle.set_disable_dl_timeout(true);
+    }
+
+    let builtin_sig = alpm::SigLevel::PACKAGE | alpm::SigLevel::DATABASE;
+    let default_sig = if conf.sig_level.is_empty() {
+        builtin_sig
+    } else {
+        parse_siglevel(&conf.sig_level, builtin_sig)
+    };
+    handle.set_default_siglevel(default_sig).map_err(|e| {
+        BackendError::ExecutionError(1, format!("failed to set default siglevel: {e}"))
+    })?;
+    if !conf.remote_file_sig_level.is_empty() {
+        let _ = handle
+            .set_remote_file_siglevel(parse_siglevel(&conf.remote_file_sig_level, default_sig));
+    }
+
+    handle
+        .set_ignorepkgs(conf.ignore_pkg.iter().map(String::as_str))
+        .map_err(|e| BackendError::ExecutionError(1, format!("failed to set ignorepkg: {e}")))?;
+    handle
+        .set_ignoregroups(conf.ignore_group.iter().map(String::as_str))
+        .map_err(|e| BackendError::ExecutionError(1, format!("failed to set ignoregroup: {e}")))?;
+
+    for repo in &conf.repos {
+        let sig = if repo.sig_level.is_empty() {
+            alpm::SigLevel::USE_DEFAULT
+        } else {
+            parse_siglevel(&repo.sig_level, default_sig)
+        };
+        let db = handle
+            .register_syncdb_mut(repo.name.as_str(), sig)
+            .map_err(|e| {
+                BackendError::ExecutionError(
+                    1,
+                    format!("failed to register repo '{}': {e}", repo.name),
+                )
+            })?;
+        db.set_usage(parse_usage(&repo.usage)).map_err(|e| {
+            BackendError::ExecutionError(1, format!("failed to set usage for '{}': {e}", repo.name))
+        })?;
+        db.set_servers(repo.servers.iter().map(String::as_str))
+            .map_err(|e| {
+                BackendError::ExecutionError(
+                    1,
+                    format!("failed to set servers for '{}': {e}", repo.name),
+                )
+            })?;
+    }
+
+    if let Err(err) = handle.syncdbs_mut().update(false) {
+        let detail = err_lines
+            .lock()
+            .ok()
+            .filter(|lines| !lines.is_empty())
+            .map(|lines| lines.join("; "))
+            .unwrap_or_else(|| err.to_string());
+        if matches!(
+            err,
+            alpm::Error::Retrieve
+                | alpm::Error::RetrievePrepare
+                | alpm::Error::Libcurl
+                | alpm::Error::ExternalDownload
+        ) {
+            return Err(BackendError::NetworkError(detail));
+        }
+        return Err(BackendError::ExecutionError(1, detail));
+    }
+
+    Ok(collect_synced_updates_from_handle(&handle))
+}
+
+pub async fn check_synced_native_updates(
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<(String, String, String)>, BackendError> {
+    let root = root.map(str::to_string);
+    let config = config.map(str::to_string);
+    tokio::task::spawn_blocking(move || {
+        check_synced_native_updates_sync(root.as_deref(), config.as_deref())
+    })
+    .await
+    .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_siglevel_and_usage() {
+        use alpm::{SigLevel, Usage};
+
+        let base = SigLevel::PACKAGE | SigLevel::DATABASE;
+        assert_eq!(
+            parse_siglevel(
+                &[
+                    "PackageRequired".into(),
+                    "PackageTrustedOnly".into(),
+                    "DatabaseOptional".into(),
+                    "DatabaseTrustedOnly".into(),
+                ],
+                SigLevel::NONE,
+            ),
+            SigLevel::PACKAGE | SigLevel::DATABASE | SigLevel::DATABASE_OPTIONAL
+        );
+
+        // Later tokens override earlier Never.
+        assert_eq!(
+            parse_siglevel(&["Never".into(), "DatabaseOptional".into()], base),
+            SigLevel::DATABASE | SigLevel::DATABASE_OPTIONAL
+        );
+
+        assert_eq!(
+            parse_siglevel(&["Optional".into(), "TrustAll".into()], base),
+            SigLevel::PACKAGE
+                | SigLevel::PACKAGE_OPTIONAL
+                | SigLevel::PACKAGE_MARGINAL_OK
+                | SigLevel::PACKAGE_UNKNOWN_OK
+                | SigLevel::DATABASE
+                | SigLevel::DATABASE_OPTIONAL
+                | SigLevel::DATABASE_MARGINAL_OK
+                | SigLevel::DATABASE_UNKNOWN_OK
+        );
+
+        assert_eq!(parse_usage(&[]), Usage::ALL);
+        assert_eq!(
+            parse_usage(&["Sync".into(), "Search".into()]),
+            Usage::SYNC | Usage::SEARCH
+        );
+    }
 }
