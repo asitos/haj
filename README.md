@@ -15,6 +15,8 @@
 
 supports:
 - **`pacman` + aur** (arch, artix, endeavourOS, garuda, manjaro, cachyOS, blahArch, etc.) — optional native `libalpm` bindings or pure-cli fallback (`--no-default-features`).
+
+todo / working on:
 - **`apt` / `dpkg`** (debian, ubuntu, pop!_OS, linux mint, etc.).
 - **`dnf5` / `dnf4` / `rpm`** (fedora, rhel-alikes, nobara, etc.).
 
