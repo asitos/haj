@@ -53,7 +53,13 @@ pub async fn execute_plan(
             "[dry run]".bold().yellow()
         );
         let arrow = "→".cyan();
-        let cmd = format!("{} {}", plan.executable, plan.args.join(" "));
+        let env_prefix = if plan.env.is_empty() {
+            String::new()
+        } else {
+            let pairs: Vec<String> = plan.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            format!("{} ", pairs.join(" "))
+        };
+        let cmd = format!("{env_prefix}{} {}", plan.executable, plan.args.join(" "));
         let prefix = crate::core::format_dry_run_prefix(plan.requires_root);
         println!("{arrow} would execute: {prefix}{cmd}");
         return Ok(());

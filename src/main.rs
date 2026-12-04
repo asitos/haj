@@ -217,6 +217,29 @@ async fn run_orphan_sweep(backend_ref: &dyn crate::backend::traits::PackageManag
     }
 }
 
+fn apply_config_defaults(
+    cli: &mut cli::Cli,
+    config: &config::HajConfig,
+) -> Result<(), &'static str> {
+    match cli.from {
+        Some(cli::SourceScope::Aur) => cli.aur = true,
+        Some(cli::SourceScope::Repo | cli::SourceScope::Repos) => cli.repo = true,
+        None => {}
+    }
+    if cli.aur && cli.repo {
+        return Err("cannot specify both --aur and --repo");
+    }
+    if !cli.aur && !cli.repo {
+        if config.general.aur_only && config.general.repo_only {
+            return Err("invalid config: both aur_only and repo_only are enabled in haj.toml");
+        }
+        cli.aur = config.general.aur_only;
+        cli.repo = config.general.repo_only;
+    }
+    cli.verbose = cli.verbose || config.general.verbose;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move {
@@ -248,15 +271,11 @@ async fn main() -> anyhow::Result<()> {
         e.exit();
     });
     let mut cli = cli;
-    let config = config::load_config();
-    match cli.from {
-        Some(cli::SourceScope::Aur) => cli.aur = true,
-        Some(cli::SourceScope::Repo | cli::SourceScope::Repos) => cli.repo = true,
-        None => {}
+    let config = config::init_config(!cli.dry_run);
+    if let Err(msg) = apply_config_defaults(&mut cli, config) {
+        eprintln!("{} {msg}", "error:".red().bold());
+        std::process::exit(1);
     }
-    cli.aur = cli.aur || config.general.aur_only;
-    cli.repo = cli.repo || config.general.repo_only;
-    cli.verbose = cli.verbose || config.general.verbose;
 
     let active_command = cli.command.clone().unwrap_or_else(|| {
         println!("{}{}", banner_prefix(), crate::cli::short_help_text());
@@ -484,30 +503,39 @@ async fn main() -> anyhow::Result<()> {
             let aur_updates = if cli.repo || !backend_ref.capabilities().supports_external {
                 Vec::new()
             } else {
-                filter_ignored_updates(
-                    backend_ref
-                        .check_external_updates()
-                        .await
-                        .unwrap_or_default(),
-                    &cli.ignore,
-                )
+                match backend_ref.check_external_updates().await {
+                    Ok(updates) => filter_ignored_updates(updates, &cli.ignore),
+                    Err(e) => {
+                        eprintln!("{} failed to check external updates: {e}", "✗".red());
+                        std::process::exit(1);
+                    }
+                }
             };
 
             if native_updates.is_empty() && aur_updates.is_empty() && !direct_native_upgrade {
-                if cli.dry_run
-                    && !cli.aur
-                    && let Ok(plans) = backend_ref
+                if cli.dry_run && !cli.aur {
+                    match backend_ref
                         .build_upgrade_plans_with_opts(sync_repo && is_pacman, &upgrade_opts)
-                {
-                    for plan in plans {
-                        crate::core::process::execute_or_exit(
-                            &plan,
-                            "upgrading system...",
-                            "system upgraded successfully.",
-                            true,
-                            cli.verbose,
-                        )
-                        .await;
+                    {
+                        Ok(plans) if !plans.is_empty() => {
+                            for plan in plans {
+                                crate::core::process::execute_or_exit(
+                                    &plan,
+                                    "upgrading system...",
+                                    "system upgraded successfully.",
+                                    true,
+                                    cli.verbose,
+                                )
+                                .await;
+                            }
+                        }
+                        Ok(_) => {
+                            println!("{} system is fully up to date!", "✓".green());
+                        }
+                        Err(e) => {
+                            eprintln!("{} failed to build upgrade plan: {e}", "✗".red());
+                            std::process::exit(1);
+                        }
                     }
                 } else {
                     println!("{} system is fully up to date!", "✓".green());
@@ -542,19 +570,26 @@ async fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
 
-            if (!native_updates.is_empty() || direct_native_upgrade)
-                && let Ok(plans) =
-                    backend_ref.build_upgrade_plans_with_opts(sync_repo && is_pacman, &upgrade_opts)
-            {
-                for plan in plans {
-                    crate::core::process::execute_or_exit(
-                        &plan,
-                        "upgrading system packages...",
-                        "system upgraded successfully.",
-                        cli.dry_run,
-                        cli.verbose,
-                    )
-                    .await;
+            if !native_updates.is_empty() || direct_native_upgrade {
+                match backend_ref
+                    .build_upgrade_plans_with_opts(sync_repo && is_pacman, &upgrade_opts)
+                {
+                    Ok(plans) => {
+                        for plan in plans {
+                            crate::core::process::execute_or_exit(
+                                &plan,
+                                "upgrading system packages...",
+                                "system upgraded successfully.",
+                                cli.dry_run,
+                                cli.verbose,
+                            )
+                            .await;
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("{} failed to build upgrade plan: {e}", "✗".red());
+                        std::process::exit(1);
+                    }
                 }
             }
 
@@ -671,30 +706,41 @@ async fn main() -> anyhow::Result<()> {
                         for (_, ver) in &candidates {
                             println!("  - {}", ver.clone().green());
                         }
-                        if let Ok(plan) =
-                            backend_ref.build_install_local_with_opts(&candidates[0].0, &down_opts)
+                        match backend_ref
+                            .build_install_local_with_opts(&candidates[0].0, &down_opts)
                         {
-                            crate::core::process::execute_or_exit(
-                                &plan,
-                                "downgrading...",
-                                "package downgraded successfully.",
-                                true,
-                                cli.verbose,
-                            )
-                            .await;
+                            Ok(plan) => {
+                                crate::core::process::execute_or_exit(
+                                    &plan,
+                                    "downgrading...",
+                                    "package downgraded successfully.",
+                                    true,
+                                    cli.verbose,
+                                )
+                                .await;
+                            }
+                            Err(e) => {
+                                println!("{} {}", "✗".red(), e);
+                                std::process::exit(1);
+                            }
                         }
-                    } else if let Some(path) = backend_ref.select_downgrade_target(&package)
-                        && let Ok(plan) =
-                            backend_ref.build_install_local_with_opts(&path, &down_opts)
-                    {
-                        crate::core::process::execute_or_exit(
-                            &plan,
-                            "downgrading package...",
-                            "package downgraded successfully.",
-                            false,
-                            cli.verbose,
-                        )
-                        .await;
+                    } else if let Some(path) = backend_ref.select_downgrade_target(&package) {
+                        match backend_ref.build_install_local_with_opts(&path, &down_opts) {
+                            Ok(plan) => {
+                                crate::core::process::execute_or_exit(
+                                    &plan,
+                                    "downgrading package...",
+                                    "package downgraded successfully.",
+                                    cli.dry_run,
+                                    cli.verbose,
+                                )
+                                .await;
+                            }
+                            Err(e) => {
+                                println!("{} {}", "✗".red(), e);
+                                std::process::exit(1);
+                            }
+                        }
                     }
                     return Ok(());
                 }
@@ -763,12 +809,15 @@ async fn main() -> anyhow::Result<()> {
                     )
                     .await;
 
-                    if !cli.dry_run {
-                        for ext_plan in backend_ref.build_clean_external_cache(keep) {
-                            let _ = std::process::Command::new(&ext_plan.executable)
-                                .args(&ext_plan.args)
-                                .output();
-                        }
+                    for ext_plan in backend_ref.build_clean_external_cache(keep) {
+                        crate::core::process::execute_or_exit(
+                            &ext_plan,
+                            "scrubbing aur package cache...",
+                            "aur package cache scrubbed.",
+                            cli.dry_run,
+                            cli.verbose,
+                        )
+                        .await;
                     }
                 }
                 Err(e) => {
@@ -1059,21 +1108,24 @@ async fn main() -> anyhow::Result<()> {
                     let native = if cli.aur {
                         Vec::new()
                     } else {
-                        filter_ignored_updates(
-                            backend_ref.check_native_updates().await.unwrap_or_default(),
-                            &cli.ignore,
-                        )
+                        match backend_ref.check_native_updates().await {
+                            Ok(u) => filter_ignored_updates(u, &cli.ignore),
+                            Err(e) => {
+                                eprintln!("{} failed to check native updates: {e}", "✗".red());
+                                std::process::exit(1);
+                            }
+                        }
                     };
                     let aur = if cli.repo || !backend_ref.capabilities().supports_external {
                         Vec::new()
                     } else {
-                        filter_ignored_updates(
-                            backend_ref
-                                .check_external_updates()
-                                .await
-                                .unwrap_or_default(),
-                            &cli.ignore,
-                        )
+                        match backend_ref.check_external_updates().await {
+                            Ok(u) => filter_ignored_updates(u, &cli.ignore),
+                            Err(e) => {
+                                eprintln!("{} failed to check external updates: {e}", "✗".red());
+                                std::process::exit(1);
+                            }
+                        }
                     };
                     if native.is_empty() && aur.is_empty() {
                         println!("{} system is fully up to date!", "✓".green());
@@ -1381,5 +1433,31 @@ mod tests {
         let filtered = super::filter_ignored_updates(updates, &ignore);
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].0, "ripgrep");
+    }
+
+    #[test]
+    fn test_cli_flags_override_config_defaults() {
+        let mut cfg = crate::config::HajConfig::default();
+        cfg.general.aur_only = true;
+
+        let mut cli = crate::cli::parse_cli_from(["haj", "--repo", "install", "ripgrep"]).unwrap();
+        super::apply_config_defaults(&mut cli, &cfg).unwrap();
+        assert!(cli.repo);
+        assert!(!cli.aur);
+
+        let mut from_repo =
+            crate::cli::parse_cli_from(["haj", "--from", "repo", "search", "fd"]).unwrap();
+        super::apply_config_defaults(&mut from_repo, &cfg).unwrap();
+        assert!(from_repo.repo);
+        assert!(!from_repo.aur);
+
+        let mut none_set = crate::cli::parse_cli_from(["haj", "search", "yay"]).unwrap();
+        super::apply_config_defaults(&mut none_set, &cfg).unwrap();
+        assert!(none_set.aur);
+        assert!(!none_set.repo);
+
+        let mut conflict =
+            crate::cli::parse_cli_from(["haj", "--aur", "--repo", "search", "fd"]).unwrap();
+        assert!(super::apply_config_defaults(&mut conflict, &cfg).is_err());
     }
 }

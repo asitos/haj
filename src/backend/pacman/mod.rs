@@ -580,7 +580,15 @@ impl PackageManager for PacmanBackend {
     }
 
     fn build_config_merge(&self) -> Result<CommandPlan, BackendError> {
-        Ok(CommandPlan::new("pacdiff", Vec::new(), true).with_interactive(true))
+        let diff_prog = std::env::var("DIFFPROG")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| crate::config::load_config().general.diff_prog.clone());
+        let mut plan = CommandPlan::new("pacdiff", Vec::new(), true).with_interactive(true);
+        if !diff_prog.trim().is_empty() {
+            plan = plan.with_env(vec![("DIFFPROG".to_string(), diff_prog.trim().to_string())]);
+        }
+        Ok(plan)
     }
 
     fn build_clean_external_cache(&self, keep: usize) -> Vec<CommandPlan> {

@@ -340,10 +340,19 @@ fn read_and_parse_config(path: &Path) -> HajConfig {
     }
 }
 
+#[cfg(test)]
 pub fn load_config_from_env(xdg_config_home: Option<&str>, home: Option<&str>) -> HajConfig {
+    load_config_from_env_with_write(xdg_config_home, home, true)
+}
+
+pub fn load_config_from_env_with_write(
+    xdg_config_home: Option<&str>,
+    home: Option<&str>,
+    create_if_missing: bool,
+) -> HajConfig {
     let dir_source = resolve_config_dir_from(xdg_config_home, home);
     let (config_dir, can_write) = match &dir_source {
-        ConfigDirSource::User(dir) => (dir.as_path(), true),
+        ConfigDirSource::User(dir) => (dir.as_path(), create_if_missing),
         ConfigDirSource::SystemReadOnly(dir) => (dir.as_path(), false),
     };
 
@@ -374,12 +383,16 @@ pub fn load_config_from_env(xdg_config_home: Option<&str>, home: Option<&str>) -
 
 static CACHED_CONFIG: OnceLock<HajConfig> = OnceLock::new();
 
-pub fn load_config() -> &'static HajConfig {
+pub fn init_config(create_if_missing: bool) -> &'static HajConfig {
     CACHED_CONFIG.get_or_init(|| {
         let xdg = non_empty_env("XDG_CONFIG_HOME");
         let home = non_empty_env("HOME");
-        load_config_from_env(xdg.as_deref(), home.as_deref())
+        load_config_from_env_with_write(xdg.as_deref(), home.as_deref(), create_if_missing)
     })
+}
+
+pub fn load_config() -> &'static HajConfig {
+    init_config(true)
 }
 
 #[cfg(test)]
@@ -511,5 +524,19 @@ error = '#ed8796'
         assert!(default_rendered.contains("theme = \"default\""));
         assert!(default_rendered.contains("# only used when theme = \"custom\""));
         assert!(default_rendered.contains("# accent = \"cyan\""));
+    }
+
+    #[test]
+    fn test_dry_run_config_load_does_not_create_haj_toml() {
+        let base = std::env::temp_dir().join(format!("haj_cfg_dry_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let xdg = base.join("xdg");
+        let xdg_str = xdg.to_str().unwrap();
+
+        let cfg = load_config_from_env_with_write(Some(xdg_str), None, false);
+        assert_eq!(cfg, HajConfig::default());
+        assert!(!xdg.join("haj/haj.toml").exists());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

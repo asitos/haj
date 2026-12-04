@@ -922,11 +922,19 @@ pub fn is_short_help_request(args: &[String]) -> bool {
         .any(|a| a == "-h")
 }
 
+pub fn parse_cli_from<I, S>(args: I) -> Result<Cli, clap::Error>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<String>,
+{
+    Cli::try_parse_from(normalize_args(args.into_iter().map(Into::into).collect()))
+}
+
 pub fn parse_cli() -> Result<Cli, clap::Error> {
     let raw: Vec<String> = std::env::args_os()
         .map(|s| s.to_string_lossy().into_owned())
         .collect();
-    Cli::try_parse_from(normalize_args(raw))
+    parse_cli_from(raw)
 }
 
 #[cfg(test)]

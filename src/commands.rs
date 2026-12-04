@@ -314,33 +314,6 @@ pub async fn process_installation_with_opts(
                 std::process::exit(1);
             }
         }
-    } else if sync_system && !resolved_aur_pkgs.is_empty() && backend.name() == "pacman" {
-        let up_opts = crate::backend::TxOptions {
-            noconfirm: true,
-            needed: cli.needed,
-            ignore: cli.ignore.clone(),
-            root: cli.root.clone(),
-            config: cli.config.clone(),
-            allow_conflict_removal,
-        };
-        match backend.build_upgrade_plans_with_opts(true, &up_opts) {
-            Ok(plans) => {
-                for plan in plans {
-                    crate::core::process::execute_or_exit(
-                        &plan,
-                        "upgrading system packages...",
-                        "system upgraded successfully.",
-                        cli.dry_run,
-                        cli.verbose,
-                    )
-                    .await;
-                }
-            }
-            Err(e) => {
-                eprintln!("{} {}", "✗".red(), e);
-                std::process::exit(1);
-            }
-        }
     }
 
     if !resolved_aur_pkgs.is_empty() {
