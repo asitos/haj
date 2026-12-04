@@ -78,14 +78,7 @@ impl PacmanBackend {
     }
 
     fn merge_opts(&self, opts: Option<&TxOptions>) -> TxOptions {
-        let mut merged = opts.cloned().unwrap_or_default();
-        if merged.root.is_none() {
-            merged.root = self.root.clone();
-        }
-        if merged.config.is_none() {
-            merged.config = self.config.clone();
-        }
-        merged
+        TxOptions::merged_with_paths(opts, self.root.as_deref(), self.config.as_deref())
     }
 }
 
@@ -184,11 +177,11 @@ impl PackageManager for PacmanBackend {
     }
 
     fn catalog_scope(&self) -> String {
-        if self.root.is_none() && self.config.is_none() {
-            "pacman".to_string()
-        } else {
-            format!("pacman|{:?}|{:?}", self.root, self.config)
-        }
+        crate::backend::traits::scoped_catalog_key(
+            "pacman",
+            self.root.as_deref(),
+            self.config.as_deref(),
+        )
     }
 
     fn lock_file_path(&self) -> Option<&'static str> {
@@ -1014,7 +1007,10 @@ mod tests {
     fn test_backend_lock_file_paths() {
         let pacman = PacmanBackend::new().unwrap();
         assert_eq!(pacman.lock_file_path(), Some("/var/lib/pacman/db.lck"));
-        assert_eq!(crate::backend::apt::AptBackend.lock_file_path(), None);
+        assert_eq!(
+            crate::backend::apt::AptBackend::default().lock_file_path(),
+            None
+        );
     }
 
     #[test]

@@ -46,6 +46,39 @@ pub struct TxOptions {
     pub allow_conflict_removal: bool,
 }
 
+impl TxOptions {
+    pub(crate) fn merged_with_paths(
+        opts: Option<&Self>,
+        root: Option<&str>,
+        config: Option<&str>,
+    ) -> Self {
+        let mut merged = opts.cloned().unwrap_or_default();
+        if merged.root.is_none() {
+            merged.root = root.map(str::to_string);
+        }
+        if merged.config.is_none() {
+            merged.config = config.map(str::to_string);
+        }
+        merged
+    }
+}
+
+pub(crate) fn scoped_catalog_key(name: &str, root: Option<&str>, config: Option<&str>) -> String {
+    if root.is_none() && config.is_none() {
+        name.to_string()
+    } else {
+        format!("{name}|{root:?}|{config:?}")
+    }
+}
+
+pub(crate) fn rooted_path(root: Option<&str>, abs_path: &str) -> std::path::PathBuf {
+    let rel = abs_path.trim_start_matches('/');
+    match root {
+        Some(r) => std::path::Path::new(r).join(rel),
+        None => std::path::PathBuf::from(abs_path),
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CommandPlan {
     pub executable: String,
