@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
 CYAN='\033[36m'
 GREEN='\033[32m'
@@ -67,16 +67,14 @@ fi
 
 echo -e "\n${CYAN}==> [3/5] Creating source release bundle...${NC}"
 ./scripts/package-source-release.sh "$VERSION"
+tar -czf dist/completions.tar.gz -C src/completions .
 
 echo -e "\n${CYAN}==> [4/5] Creating GitHub release...${NC}"
 if command -v gh >/dev/null 2>&1; then
     read -p "Publish GitHub release ${TAG} with the source bundle? [y/N] " -n 1 -r
     echo
     if [[ $REPLY =~ ^[Yy]$ ]]; then
-        RELEASE_ASSETS=("dist/haj-${VERSION}-source.tar.gz")
-        if [ -f "completions.tar.gz" ]; then
-            RELEASE_ASSETS+=("completions.tar.gz")
-        fi
+        RELEASE_ASSETS=("dist/haj-${VERSION}-source.tar.gz" "dist/completions.tar.gz")
         gh release create "$TAG" "${RELEASE_ASSETS[@]}" --title "haj ${TAG}" --generate-notes
         echo -e "${GREEN}GitHub release created successfully!${NC}"
     else
@@ -91,25 +89,28 @@ read -p "Enter path to local AUR clone [default: $DEFAULT_AUR_PATH] (or type 'sk
 AUR_PATH="${AUR_PATH:-$DEFAULT_AUR_PATH}"
 
 if [ "$AUR_PATH" != "skip" ] && [ -d "$AUR_PATH" ]; then
-    cd "$AUR_PATH"
-    
-    sed -i "s/^pkgver=.*/pkgver=${VERSION}/" PKGBUILD
-    sed -i "s/^pkgrel=.*/pkgrel=1/" PKGBUILD
-    
-    echo "updating checksums..."
-    updpkgsums
-    
-    echo "generating .SRCINFO..."
-    makepkg --printsrcinfo > .SRCINFO
-    
-    echo "verifying package build..."
-    makepkg
-    
-    echo "committing AUR changes..."
-    git add PKGBUILD .SRCINFO
-    git commit -m "upgpkg: haj ${VERSION}-1"
-    git push
-    
+    (
+        cd "$AUR_PATH"
+        sed -i "s/^pkgver=.*/pkgver=${VERSION}/" PKGBUILD
+        sed -i "s/^pkgrel=.*/pkgrel=1/" PKGBUILD
+
+        if command -v updpkgsums >/dev/null 2>&1; then
+            echo "updating checksums..."
+            updpkgsums
+        fi
+
+        echo "generating .SRCINFO..."
+        makepkg --printsrcinfo > .SRCINFO
+
+        echo "verifying package build..."
+        makepkg -f
+
+        echo "committing AUR changes..."
+        git add PKGBUILD .SRCINFO
+        git commit -m "upgpkg: haj ${VERSION}-1"
+        git push
+    )
+
     echo -e "${GREEN}AUR package updated successfully!${NC}"
 else
     echo -e "${RED}AUR path skipped or invalid.${NC}"

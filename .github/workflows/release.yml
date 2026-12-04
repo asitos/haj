@@ -40,7 +40,13 @@ jobs:
       - name: run tests
         run: |
           cargo test --locked --verbose
-          cargo test --no-default-features --verbose
+          cargo test --no-default-features --locked --verbose
+
+      - name: verify tag matches Cargo.toml version
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER="$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)"
+          test "$TAG_VER" = "$PKG_VER"
 
   nix-flake:
     name: nix flake check

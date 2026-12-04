@@ -54,7 +54,7 @@ jobs:
     - name: run tests
       run: |
         cargo test --locked --verbose
-        cargo test --no-default-features --verbose
+        cargo test --no-default-features --locked --verbose
 
   nix_flake:
     name: nix flake check

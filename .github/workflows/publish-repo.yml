@@ -47,8 +47,8 @@ jobs:
           arch=('x86_64')
           url="https://github.com/asitos/haj"
           license=('GPL-3.0-or-later')
-          depends=('curl' 'pacman') 
-          makedepends=('cargo')
+          depends=('pacman' 'git')
+          makedepends=('cargo' 'clang' 'pkgconf' 'git')
           options=(!lto)
           source=("https://github.com/asitos/haj/archive/refs/tags/v\${pkgver}.tar.gz")
           sha256sums=('SKIP')
@@ -78,9 +78,11 @@ jobs:
 
       - name: update repository database
         run: |
+          rm -f blaharch-repo/x86_64/haj-*.pkg.tar.zst*
           cp build-workspace/*.pkg.tar.zst blaharch-repo/x86_64/
-          
+
           cd blaharch-repo/x86_64
+          rm -f blaharch.db.tar.gz* blaharch.files.tar.gz*
           repo-add blaharch.db.tar.gz *.pkg.tar.zst
 
       - name: commit and push to blaharch-repo
