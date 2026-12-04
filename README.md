@@ -14,9 +14,9 @@
 `haj` is a modern, memory-safe cross-distro package manager wrapper and tui written in rust. It replaces noisy terminal output with the clean, minimalistic aesthetic of tools like `cargo` and `bun`, without compromising on speed or safety. also comes with love from the supreme plushie shark.
 
 supports:
-- **`pacman` + aur** (arch, artix, endeavourOS, garuda, manjaro, cachyOS, blahArch, etc.) — optional native `libalpm` bindings or pure-cli fallback (`--no-default-features`).
-- **`apt` / `dpkg`** (debian, ubuntu, pop!_OS, linux mint, etc.).
-- **`dnf5` / `dnf4` / `rpm`** (fedora, rhel-alikes, nobara, etc.).
+- **`pacman` + aur** (arch, artix, endeavourOS, garuda, manjaro, cachyOS, blahArch, etc.) — optional native `libalpm` bindings or pure-cli fallback (`--no-default-features`). *(primary, tested backend)*
+- **`apt` / `dpkg`** (debian, ubuntu, pop!_OS, linux mint, etc.) — **work in progress** *(experimental / incomplete, not yet tested end-to-end)*.
+- **`dnf5` / `dnf4` / `rpm`** (fedora, rhel-alikes, nobara, etc.) — **work in progress** *(experimental / incomplete, not yet tested end-to-end)*.
 
 <img alt="haj demo" src="assets/cli-demo.gif" width="100%" />
 
@@ -32,11 +32,11 @@ supports:
 
 * **smart batch queueing:** press `space` to toggle packages and build a virtual install/remove queue, keeping memory usage minimal even with 100,000+ aur packages loaded.
 
-* **transaction history & groups:** press `h` to browse your parsed package transaction history (what upgraded, what failed, and when), or `g` to quickly explore and install package groups (supported on `pacman` and `dnf`).
+* **transaction history & groups:** press `h` to browse your parsed package transaction history (what upgraded, what failed, and when), or `g` to quickly explore and install package groups (supported on `pacman`; experimental `dnf` support is wip).
 
 * **the orphan sweeper & cache manager:** hit `o` on the dashboard to instantly detect and vaporize unneeded dependencies, or `c` to clean your package cache natively.
 
-* **live commands popups:** haj streams live `pacman`, `apt`, or `dnf` execution logs directly into floating, minimalist ui panels with progress indicators and concise status without the wall of noise.
+* **live commands popups:** haj streams live `pacman` (and wip `apt`/`dnf`) execution logs directly into floating, minimalist ui panels with progress indicators and concise status without the wall of noise.
 
 * **system statistics:** press `t` for a cozy dashboard tracking your explicit packages, dependency splits, disk usage, cache size, last sync time, and system health at a glance.
 
@@ -54,9 +54,9 @@ supports:
 
 ## how it works
 
-`haj` auto-detects the active backend (`pacman`, `apt`, or `dnf`) and delegates to standard system tools:
-1. **reads** (`search`, `show`, `orphan`, `list`) use `libalpm` directly on `pacman` systems when enabled, or clean `pacman`/`apt-cache`/`dpkg-query`/`dnf repoquery`/`rpm` queries.
-2. **writes** (`install`, `remove`, `update`, `clean`) hand off securely to standard system subprocesses (`pacman`, `apt-get`, `dnf`) with lazy privilege escalation (`sudo`, `doas`, `run0`, or `pkexec`) only when a write operation executes.
+`haj` auto-detects the active backend (`pacman` is tested and ready; `apt` and `dnf` backends are still under active development and considered experimental):
+1. **reads** (`search`, `show`, `orphan`, `list`) use `libalpm` directly on `pacman` systems when enabled, or `pacman` cli fallback (experimental `apt-cache`/`dpkg-query` and `dnf repoquery`/`rpm` adapters are still wip).
+2. **writes** (`install`, `remove`, `update`, `clean`) hand off securely to standard system subprocesses (`pacman`, with experimental `apt-get`/`dnf` support in progress) with lazy privilege escalation (`sudo`, `doas`, `run0`, or `pkexec`) only when a write operation executes.
 
 ## installation
 
@@ -205,7 +205,7 @@ docker run --rm -it \
 | `group <name>` | `g` | browse and install package groups / meta-packages |
 | `list [filter]` | `ls` | list installed packages (`explicit`, `deps`, `aur`, `foreign`, `orphans`, `updates`) |
 | `stats` | `st` | show system health and package statistics |
-| `load <file>` | `l` | install a local package archive (`.pkg.tar.*`, `.deb`, `.rpm`) |
+| `load <file>` | `l` | install a local package archive (`.pkg.tar.*`; wip `.deb` / `.rpm`) |
 | `fetch <pkg>` | `f`, `download`, `get` | download packages without installing |
 | `downgrade <pkg> [to <ver>]` | `sink`, `rollback` | downgrade an installed package |
 | `owns <file>` | `ow`, `owner`, `which` | find which installed package owns a file (`who owns <path>`) |
@@ -224,7 +224,7 @@ docker run --rm -it \
 - `-y`, `--noconfirm` : bypass all confirmation prompts.
 - `-n`, `--needed` : do not reinstall up-to-date packages (skips up-to-date AUR builds too).
 - `-i`, `--ignore <pkg>` : ignore a package upgrade (comma-separated: pkg1,pkg2).
-- `-c`, `--config <path>` : specify an alternate package manager config file (`pacman.conf`, `dnf.conf`).
+- `-c`, `--config <path>` : specify an alternate package manager config file (`pacman.conf`; wip `apt`/`dnf.conf`).
 - `--root <path>` : specify an alternate installation root.
 - `--no-sync` : do not sync package databases before upgrading (`upgrade`).
 - `-v`, `--verbose` : enable verbose debug logging.
@@ -381,7 +381,7 @@ theme = "default"
 ##  for nerds
 `haj` is built with a focus on memory safety, zero-cost abstractions, and concurrent execution.
 
-* **asynchronous stream parsing:** uses `tokio` non-blocking subprocess streams to parse and format `pacman`, `apt`, and `dnf` output cleanly in real-time without deadlocking background workers.
+* **asynchronous stream parsing:** uses `tokio` non-blocking subprocess streams to parse and format `pacman` (plus experimental `apt` / `dnf` wip streams) output cleanly in real-time without deadlocking background workers.
 
 * **ffi & lock safety:** utilizes `alpm.rs` (when `pacman` feature is enabled) for fast read queries against `libalpm`, drops read handles cleanly, and leaves `db.lck` management to `pacman`.
 
