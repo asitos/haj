@@ -162,6 +162,10 @@ pub trait PackageManager: Send + Sync {
     fn name(&self) -> &'static str;
     fn capabilities(&self) -> Capabilities;
 
+    fn catalog_scope(&self) -> String {
+        self.name().to_string()
+    }
+
     async fn search(&self, query: &str) -> Result<Vec<PackageModel>, BackendError>;
     async fn search_filtered(
         &self,

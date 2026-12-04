@@ -183,6 +183,14 @@ impl PackageManager for PacmanBackend {
         "pacman"
     }
 
+    fn catalog_scope(&self) -> String {
+        if self.root.is_none() && self.config.is_none() {
+            "pacman".to_string()
+        } else {
+            format!("pacman|{:?}|{:?}", self.root, self.config)
+        }
+    }
+
     fn lock_file_path(&self) -> Option<&'static str> {
         Some("/var/lib/pacman/db.lck")
     }

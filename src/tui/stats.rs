@@ -17,8 +17,8 @@ pub fn render(f: &mut Frame, app: &mut App) {
             [
                 Constraint::Length(1),
                 Constraint::Length(6),
-                Constraint::Length(6),
-                Constraint::Length(6),
+                Constraint::Length(5),
+                Constraint::Length(7),
                 Constraint::Length(3),
                 Constraint::Length(1),
             ]

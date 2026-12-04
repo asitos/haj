@@ -319,28 +319,62 @@ fn render_expanded(f: &mut Frame, app: &mut App) {
             .iter()
             .map(|l| Line::from(Span::raw(l)))
             .collect();
+        let inner_width = usize::from(chunks[0].width.saturating_sub(2).max(1));
+        let wrapped_len: usize = lines
+            .iter()
+            .map(|l| l.width().max(1).div_ceil(inner_width))
+            .sum();
+        let visible_height = usize::from(chunks[0].height.saturating_sub(2));
+        let max_scroll = wrapped_len.saturating_sub(visible_height);
+        app.history_scroll = app.history_scroll.min(max_scroll as u16);
+
         f.render_widget(
-            Paragraph::new(lines).block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(t.accent))
-                    .title(format!(" raw log: {} ", tx.timestamp)),
-            ),
+            Paragraph::new(lines)
+                .wrap(Wrap { trim: false })
+                .scroll((app.history_scroll, 0))
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(t.accent))
+                        .title(format!(" raw log: {} ", tx.timestamp)),
+                ),
             chunks[0],
         );
     }
 
     f.render_widget(
-        Paragraph::new(Span::styled(" esc back ", Style::default().fg(t.muted)))
-            .alignment(Alignment::Center),
+        Paragraph::new(Span::styled(
+            " j/k scroll • esc back ",
+            Style::default().fg(t.muted),
+        ))
+        .alignment(Alignment::Center),
         chunks[1],
     );
 }
 
 pub fn handle_key(key: crossterm::event::KeyEvent, app: &mut App) {
     if app.history_expanded {
-        if let KeyCode::Esc | KeyCode::Enter = key.code {
-            app.history_expanded = false;
+        match key.code {
+            KeyCode::Esc | KeyCode::Enter => {
+                app.history_expanded = false;
+                app.history_scroll = 0;
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                app.history_scroll = app.history_scroll.saturating_add(1);
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                app.history_scroll = app.history_scroll.saturating_sub(1);
+            }
+            KeyCode::PageDown => {
+                app.history_scroll = app.history_scroll.saturating_add(15);
+            }
+            KeyCode::PageUp => {
+                app.history_scroll = app.history_scroll.saturating_sub(15);
+            }
+            KeyCode::Char('g') => {
+                app.history_scroll = 0;
+            }
+            _ => {}
         }
         return;
     }
@@ -418,8 +452,23 @@ pub fn handle_key(key: crossterm::event::KeyEvent, app: &mut App) {
     }
 }
 
+fn parse_history_datetime(ts: &str) -> Option<chrono::NaiveDateTime> {
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts) {
+        return Some(dt.with_timezone(&chrono::Local).naive_local());
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_str(ts, "%Y-%m-%dT%H:%M:%S%z") {
+        return Some(dt.with_timezone(&chrono::Local).naive_local());
+    }
+    for fmt in ["%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"] {
+        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(ts, fmt) {
+            return Some(naive);
+        }
+    }
+    None
+}
+
 fn format_relative_timestamp(ts: &str) -> String {
-    if let Ok(naive_dt) = chrono::NaiveDateTime::parse_from_str(ts, "%Y-%m-%dT%H:%M") {
+    if let Some(naive_dt) = parse_history_datetime(ts) {
         let local_dt = chrono::Local::now();
         let today = local_dt.date_naive();
         let tx_date = naive_dt.date();
@@ -435,5 +484,17 @@ fn format_relative_timestamp(ts: &str) -> String {
         }
     } else {
         ts.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_history_datetime;
+
+    #[test]
+    fn test_parse_history_datetime_formats() {
+        assert!(parse_history_datetime("2026-10-01T14:22").is_some());
+        assert!(parse_history_datetime("2026-10-01 14:22:05").is_some());
+        assert!(parse_history_datetime("2026-10-01T14:22:05+0530").is_some());
     }
 }

@@ -737,8 +737,101 @@ fn apply_ext_and_cache(app: &mut App, ext: Vec<(String, String, String)>) {
     let prev = app.updates_count;
     app.apply_external_updates(ext);
     if app.updates_count != prev {
+        let scope = app.cache_scope.clone();
         let cat = app.cached_catalog_snapshot();
-        tokio::task::spawn_blocking(move || save_cached_catalog(&cat));
+        tokio::task::spawn_blocking(move || save_cached_catalog(&scope, &cat));
+    }
+}
+
+fn ensure_browser_details_loaded(
+    app: &mut App,
+    tx: &mpsc::Sender<TuiEvent>,
+    backend_pkg_mgr: &Arc<dyn crate::backend::traits::PackageManager>,
+    prev_pkg: &str,
+    prev_tab: BrowserTab,
+) {
+    if app.screen != CurrentScreen::Browser {
+        return;
+    }
+    let Some(idx) = app.list_state.selected() else {
+        return;
+    };
+    let Some(pkg) = app.filtered_packages.get(idx) else {
+        return;
+    };
+
+    let new_pkg = pkg.name.clone();
+    let tab_changed = prev_tab != app.browser_tab;
+    if prev_pkg == new_pkg && !(tab_changed && app.browser_tab == BrowserTab::Files) {
+        return;
+    }
+
+    if prev_pkg != new_pkg {
+        app.browser_pkg_name = new_pkg.clone();
+        app.browser_scroll = 0;
+    }
+
+    if app.browser_caches.len() > 64 {
+        app.browser_caches.clear();
+    }
+
+    let cache = app
+        .browser_caches
+        .entry(new_pkg.clone())
+        .or_insert_with(|| BrowserCache {
+            info: String::new(),
+            files: Vec::new(),
+            dependencies: Vec::new(),
+            loading_info: false,
+            loading_files: false,
+        });
+
+    if cache.info.is_empty() && !cache.loading_info {
+        cache.loading_info = true;
+        let tx_clone = tx.clone();
+        let pkg_name = new_pkg.clone();
+        let backend = Arc::clone(backend_pkg_mgr);
+        tokio::spawn(async move {
+            let mut info = String::new();
+            let mut deps = Vec::new();
+            if let Ok(Some(d)) = backend.details(&pkg_name).await {
+                info.push_str(&format!(
+                    "Name: {}\nVersion: {}\nRepository: {}\n",
+                    d.package.name, d.package.version, d.package.repo
+                ));
+                if d.package.size_mb > 0.0 {
+                    info.push_str(&format!("Installed Size: {:.2} MiB\n", d.package.size_mb));
+                }
+                if let Some(reason) = &d.install_reason {
+                    info.push_str(&format!("Install Reason: {reason}\n"));
+                }
+                if let Some(desc) = &d.package.desc {
+                    info.push_str(&format!("Description: {desc}\n"));
+                }
+                deps.extend(d.depends);
+                deps.extend(d.opt_depends);
+                deps.extend(d.required_by);
+            }
+            let _ = tx_clone
+                .send(TuiEvent::BrowserInfoLoaded(pkg_name, info, deps))
+                .await;
+        });
+    }
+
+    if app.browser_tab == BrowserTab::Files && cache.files.is_empty() && !cache.loading_files {
+        cache.loading_files = true;
+        let tx_clone = tx.clone();
+        let pkg_name = new_pkg;
+        let backend = Arc::clone(backend_pkg_mgr);
+        tokio::spawn(async move {
+            let files = match backend.list_files(&pkg_name).await {
+                Ok(f) if !f.is_empty() => f,
+                _ => vec!["no files available (package might not be installed).".to_string()],
+            };
+            let _ = tx_clone
+                .send(TuiEvent::BrowserFilesLoaded(pkg_name, files))
+                .await;
+        });
     }
 }
 
@@ -773,6 +866,7 @@ pub async fn run_app<B: Backend>(
 where
     <B as Backend>::Error: Send + Sync + 'static,
 {
+    app.cache_scope = backend_pkg_mgr.catalog_scope();
     let animations_enabled = crate::config::load_config().general.animations;
     let fallback_color = app.theme.accent;
     let (tx, mut rx) = mpsc::channel::<TuiEvent>(100);
@@ -918,10 +1012,13 @@ where
     });
 
     let tx_cache = tx.clone();
+    let cache_scope = app.cache_scope.clone();
     let cache_backend_name = app.backend_name;
     tokio::spawn(async move {
-        if let Ok(Some(cat)) =
-            tokio::task::spawn_blocking(move || load_cached_catalog(cache_backend_name)).await
+        if let Ok(Some(cat)) = tokio::task::spawn_blocking(move || {
+            load_cached_catalog(&cache_scope, cache_backend_name)
+        })
+        .await
         {
             let _ = tx_cache
                 .send(TuiEvent::CatalogCacheLoaded(Box::new(cat)))
@@ -937,10 +1034,11 @@ where
             let tx_refresh = tx.clone();
             let refresh_backend = Arc::clone(&backend_pkg_mgr);
             let b_name = app.backend_name;
+            let cache_scope = app.cache_scope.clone();
             tokio::spawn(async move {
                 let snap = fetch_refresh_snapshot(Arc::clone(&refresh_backend), b_name).await;
                 let cat = snap.to_cached_catalog(b_name);
-                tokio::task::spawn_blocking(move || save_cached_catalog(&cat));
+                tokio::task::spawn_blocking(move || save_cached_catalog(&cache_scope, &cat));
                 let _ = tx_refresh
                     .send(TuiEvent::StateRefreshed(Box::new(snap)))
                     .await;
@@ -962,13 +1060,21 @@ where
 
         if let Some(event) = rx.recv().await {
             match event {
-                TuiEvent::CatalogCacheLoaded(cat) => app.apply_cached_catalog(*cat),
+                TuiEvent::CatalogCacheLoaded(cat) => {
+                    let prev_pkg = app.browser_pkg_name.clone();
+                    let prev_tab = app.browser_tab;
+                    app.apply_cached_catalog(*cat);
+                    ensure_browser_details_loaded(app, &tx, &backend_pkg_mgr, &prev_pkg, prev_tab);
+                }
                 TuiEvent::StateRefreshed(snap) => {
+                    let prev_pkg = app.browser_pkg_name.clone();
+                    let prev_tab = app.browser_tab;
                     app.is_refreshing = false;
                     app.apply_refresh(*snap);
                     if let Some(ext) = app.pending_external_updates.take() {
                         apply_ext_and_cache(app, ext);
                     }
+                    ensure_browser_details_loaded(app, &tx, &backend_pkg_mgr, &prev_pkg, prev_tab);
                 }
                 TuiEvent::ExternalUpdatesReady(ext) => {
                     if app.is_refreshing {
@@ -1744,16 +1850,11 @@ where
                                         && let Some(selected_group) = app.filtered_groups.get(idx)
                                     {
                                         let gname = selected_group.name.clone();
-                                        if let Some(pos) = app
-                                            .filters
-                                            .iter()
-                                            .position(|f| *f == PackageFilter::Group(gname.clone()))
-                                        {
-                                            app.filter_idx = pos;
-                                        } else {
-                                            app.filters.push(PackageFilter::Group(gname.clone()));
-                                            app.filter_idx = app.filters.len() - 1;
-                                        }
+                                        app.filters
+                                            .retain(|f| !matches!(f, PackageFilter::Group(_)));
+                                        app.filters.push(PackageFilter::Group(gname));
+                                        app.filter_idx = app.filters.len() - 1;
+                                        app.reset_selection_if_all_visible();
                                         app.screen = CurrentScreen::Browser;
                                         app.update_search();
                                     }
@@ -1861,11 +1962,13 @@ where
                                 }
                                 KeyCode::Char('x') => {
                                     app.search_query.pop();
+                                    app.reset_selection_if_all_visible();
                                     app.update_search();
                                     maybe_trigger_aur_search(app, &tx, false);
                                 }
                                 KeyCode::Tab => {
                                     app.filter_idx = (app.filter_idx + 1) % app.filters.len();
+                                    app.reset_selection_if_all_visible();
                                     app.update_search();
                                     if matches!(
                                         app.filters.get(app.filter_idx),
@@ -1880,6 +1983,7 @@ where
                                     } else {
                                         app.filter_idx - 1
                                     };
+                                    app.reset_selection_if_all_visible();
                                     app.update_search();
                                     if matches!(
                                         app.filters.get(app.filter_idx),
@@ -1999,11 +2103,13 @@ where
                                 }
                                 KeyCode::Backspace | KeyCode::Delete => {
                                     app.search_query.pop();
+                                    app.reset_selection_if_all_visible();
                                     app.update_search();
                                     maybe_trigger_aur_search(app, &tx, false);
                                 }
                                 KeyCode::Char(c) => {
                                     app.search_query.push(c);
+                                    app.reset_selection_if_all_visible();
                                     app.update_search();
                                     maybe_trigger_aur_search(app, &tx, false);
                                 }
@@ -2012,94 +2118,7 @@ where
                         },
                     }
 
-                    if app.screen == CurrentScreen::Browser
-                        && let Some(idx) = app.list_state.selected()
-                        && let Some(pkg) = app.filtered_packages.get(idx)
-                    {
-                        let new_pkg = pkg.name.clone();
-                        let tab_changed = prev_tab != app.browser_tab;
-
-                        if prev_pkg != new_pkg
-                            || (tab_changed && app.browser_tab == BrowserTab::Files)
-                        {
-                            if prev_pkg != new_pkg {
-                                app.browser_pkg_name = new_pkg.clone();
-                                app.browser_scroll = 0;
-                            }
-
-                            if app.browser_caches.len() > 64 {
-                                app.browser_caches.clear();
-                            }
-
-                            let cache =
-                                app.browser_caches
-                                    .entry(new_pkg.clone())
-                                    .or_insert_with(|| BrowserCache {
-                                        info: String::new(),
-                                        files: Vec::new(),
-                                        dependencies: Vec::new(),
-                                        loading_info: false,
-                                        loading_files: false,
-                                    });
-
-                            if cache.info.is_empty() && !cache.loading_info {
-                                cache.loading_info = true;
-                                let tx_clone = tx.clone();
-                                let pkg_name = new_pkg.clone();
-                                let backend = Arc::clone(&backend_pkg_mgr);
-                                tokio::spawn(async move {
-                                    let mut info = String::new();
-                                    let mut deps = Vec::new();
-                                    if let Ok(Some(d)) = backend.details(&pkg_name).await {
-                                        info.push_str(&format!(
-                                            "Name: {}\nVersion: {}\nRepository: {}\n",
-                                            d.package.name, d.package.version, d.package.repo
-                                        ));
-                                        if d.package.size_mb > 0.0 {
-                                            info.push_str(&format!(
-                                                "Installed Size: {:.2} MiB\n",
-                                                d.package.size_mb
-                                            ));
-                                        }
-                                        if let Some(reason) = &d.install_reason {
-                                            info.push_str(&format!("Install Reason: {reason}\n"));
-                                        }
-                                        if let Some(desc) = &d.package.desc {
-                                            info.push_str(&format!("Description: {desc}\n"));
-                                        }
-                                        deps.extend(d.depends);
-                                        deps.extend(d.opt_depends);
-                                        deps.extend(d.required_by);
-                                    }
-                                    let _ = tx_clone
-                                        .send(TuiEvent::BrowserInfoLoaded(pkg_name, info, deps))
-                                        .await;
-                                });
-                            }
-
-                            if app.browser_tab == BrowserTab::Files
-                                && cache.files.is_empty()
-                                && !cache.loading_files
-                            {
-                                cache.loading_files = true;
-                                let tx_clone = tx.clone();
-                                let pkg_name = new_pkg.clone();
-                                let backend = Arc::clone(&backend_pkg_mgr);
-                                tokio::spawn(async move {
-                                    let files = match backend.list_files(&pkg_name).await {
-                                        Ok(f) if !f.is_empty() => f,
-                                        _ => vec![
-                                            "no files available (package might not be installed)."
-                                                .to_string(),
-                                        ],
-                                    };
-                                    let _ = tx_clone
-                                        .send(TuiEvent::BrowserFilesLoaded(pkg_name, files))
-                                        .await;
-                                });
-                            }
-                        }
-                    }
+                    ensure_browser_details_loaded(app, &tx, &backend_pkg_mgr, &prev_pkg, prev_tab);
                 }
             }
         }

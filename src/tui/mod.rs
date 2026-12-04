@@ -188,21 +188,34 @@ pub struct CachedCatalog {
     pub orphan_count: usize,
 }
 
-fn catalog_cache_path() -> std::path::PathBuf {
+fn catalog_cache_path(scope_key: &str) -> std::path::PathBuf {
     let home = std::env::var("HOME")
         .map(std::path::PathBuf::from)
         .unwrap_or_default();
-    home.join(".cache/haj/catalog.json")
+    let filename = if matches!(scope_key, "pacman" | "apt" | "dnf") {
+        "catalog.json".to_string()
+    } else {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in scope_key.as_bytes() {
+            hash ^= u64::from(*b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("catalog-{hash:016x}.json")
+    };
+    home.join(".cache/haj").join(filename)
 }
 
-pub(crate) fn load_cached_catalog(expected_backend: &str) -> Option<CachedCatalog> {
-    let data = std::fs::read(catalog_cache_path()).ok()?;
+pub(crate) fn load_cached_catalog(
+    scope_key: &str,
+    expected_backend: &str,
+) -> Option<CachedCatalog> {
+    let data = std::fs::read(catalog_cache_path(scope_key)).ok()?;
     let cat: CachedCatalog = serde_json::from_slice(&data).ok()?;
     (cat.backend == expected_backend).then_some(cat)
 }
 
-pub(crate) fn save_cached_catalog(cat: &CachedCatalog) {
-    let path = catalog_cache_path();
+pub(crate) fn save_cached_catalog(scope_key: &str, cat: &CachedCatalog) {
+    let path = catalog_cache_path(scope_key);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -292,6 +305,7 @@ pub struct App {
     pub show_help: bool,
     pub active_widget: DashboardWidget,
     pub backend_name: &'static str,
+    pub cache_scope: String,
     pub supports_external: bool,
 
     pub filters: Vec<PackageFilter>,
@@ -334,6 +348,7 @@ pub struct App {
     pub history_search_query: String,
     pub history_filter: HistoryFilter,
     pub history_expanded: bool,
+    pub history_scroll: u16,
     pub history_input_mode: InputMode,
 
     pub group_state: ListState,
@@ -405,6 +420,7 @@ impl App {
             show_help: false,
             active_widget: DashboardWidget::Blahaj,
             backend_name,
+            cache_scope: backend_name.to_string(),
             supports_external,
 
             filters: dynamic_filters,
@@ -455,6 +471,7 @@ impl App {
             history_search_query: String::new(),
             history_filter: HistoryFilter::All,
             history_expanded: false,
+            history_scroll: 0,
             history_input_mode: InputMode::Normal,
 
             cache_size: "unknown".into(),
@@ -705,8 +722,21 @@ impl App {
         self.updates_count = snap.updates_count;
         self.transactions = snap.transactions;
         self.update_history_filter();
+        let prev_favs: HashSet<String> = self
+            .groups
+            .iter()
+            .filter(|g| g.is_favorite)
+            .map(|g| g.name.clone())
+            .collect();
         self.groups = snap.groups;
+        for g in &mut self.groups {
+            if prev_favs.contains(&g.name) {
+                g.is_favorite = true;
+            }
+        }
         self.cache_size = snap.cache_size;
+        self.browser_caches.clear();
+        self.browser_pkg_name.clear();
 
         if !self.transactions.is_empty() {
             self.history_state.select(Some(0));
@@ -730,6 +760,13 @@ impl App {
 
         self.update_search();
         self.update_group_filter();
+    }
+
+    pub fn reset_selection_if_all_visible(&mut self) {
+        if self.selection_mode == SelectionMode::AllVisible {
+            self.selection_mode = SelectionMode::Explicit;
+            self.deselected_packages.clear();
+        }
     }
 
     pub fn update_search(&mut self) {
