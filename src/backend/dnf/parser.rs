@@ -9,7 +9,21 @@ pub(crate) fn strip_rpm_arch(name_arch: &str) -> String {
     if let Some((name, arch)) = trimmed.rsplit_once('.')
         && matches!(
             arch,
-            "x86_64" | "aarch64" | "noarch" | "i686" | "i386" | "armv7hl" | "ppc64le" | "s390x"
+            "x86_64"
+                | "aarch64"
+                | "noarch"
+                | "i686"
+                | "i586"
+                | "i486"
+                | "i386"
+                | "armv7hl"
+                | "ppc64le"
+                | "ppc64"
+                | "s390x"
+                | "s390"
+                | "riscv64"
+                | "loongarch64"
+                | "src"
         )
     {
         return name.to_string();
@@ -18,7 +32,12 @@ pub(crate) fn strip_rpm_arch(name_arch: &str) -> String {
 }
 
 pub(crate) fn normalize_evr(evr: &str) -> String {
-    evr.trim().trim_start_matches("(none):").to_string()
+    let trimmed = evr.trim();
+    trimmed
+        .strip_prefix("(none):")
+        .or_else(|| trimmed.strip_prefix("0:"))
+        .unwrap_or(trimmed)
+        .to_string()
 }
 
 pub fn detect_dnf_flavor(has_dnf5_bin: bool, version_stdout: &str) -> (&'static str, bool) {
@@ -247,26 +266,60 @@ pub fn parse_dnf_transaction_preview(stdout: &str) -> (Vec<InstallSummary>, Vec<
     let mut summaries = Vec::new();
     let mut conflicts = Vec::new();
     let mut section: Option<TransactionAction> = None;
+    let mut in_conflicts_skip = false;
+    let mut in_summary = false;
 
     for line in stdout.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("Installing:") || trimmed.starts_with("Installing dependencies:") {
             section = Some(TransactionAction::Install);
+            in_conflicts_skip = false;
+            in_summary = false;
             continue;
         } else if trimmed.starts_with("Upgrading:") {
             section = Some(TransactionAction::Upgrade);
+            in_conflicts_skip = false;
+            in_summary = false;
+            continue;
+        } else if trimmed.starts_with("Downgrading:") {
+            section = Some(TransactionAction::Downgrade);
+            in_conflicts_skip = false;
+            in_summary = false;
             continue;
         } else if trimmed.starts_with("Removing:")
             || trimmed.starts_with("Removing dependent packages:")
             || trimmed.starts_with("Removing unused dependencies:")
         {
             section = Some(TransactionAction::Remove);
+            in_conflicts_skip = false;
+            in_summary = false;
             continue;
-        } else if trimmed.starts_with("Transaction Summary")
-            || trimmed.starts_with("====")
-            || trimmed.starts_with("Skipping packages with conflicts:")
-        {
+        } else if trimmed.starts_with("Skipping packages with conflicts:") {
             section = None;
+            in_conflicts_skip = true;
+            continue;
+        } else if trimmed.starts_with("Transaction Summary") {
+            section = None;
+            in_conflicts_skip = false;
+            in_summary = true;
+            continue;
+        } else if trimmed.starts_with("====") || trimmed.is_empty() {
+            in_conflicts_skip = false;
+            continue;
+        } else if in_summary {
+            continue;
+        }
+
+        if in_conflicts_skip {
+            if let Some(raw_pkg) = trimmed.split_whitespace().next() {
+                let name = strip_rpm_arch(raw_pkg);
+                conflicts.push(ConflictInfo {
+                    incoming_pkg: name.clone(),
+                    installed_pkg: name,
+                    constraint: Some("skipped due to conflict".to_string()),
+                });
+            }
+            continue;
         }
 
         if let Some(ref action) = section
@@ -307,6 +360,17 @@ pub fn parse_dnf_autoremove_preview(stdout: &str) -> Vec<String> {
         .collect()
 }
 
+fn is_iso_date_token(tok: &str) -> bool {
+    let bytes = tok.as_bytes();
+    bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+}
+
 pub fn parse_dnf_history_list(stdout: &str, limit: usize) -> Vec<HistoryEntry> {
     let mut entries = Vec::new();
     for line in stdout.lines() {
@@ -318,7 +382,7 @@ pub fn parse_dnf_history_list(stdout: &str, limit: usize) -> Vec<HistoryEntry> {
         {
             continue;
         }
-        // DNF4 uses pipe-separated columns; DNF5 whitespace/column separated
+        // DNF4 uses pipe-separated columns; DNF5 whitespace/column separated.
         let (ts, cmd) = if trimmed.contains('|') {
             let cols: Vec<&str> = trimmed.split('|').map(str::trim).collect();
             if cols.len() >= 4 {
@@ -328,24 +392,36 @@ pub fn parse_dnf_history_list(stdout: &str, limit: usize) -> Vec<HistoryEntry> {
             }
         } else {
             let cols: Vec<&str> = trimmed.split_whitespace().collect();
-            if cols.len() >= 5 && cols[0].chars().all(|c| c.is_ascii_digit()) {
-                let ts = format!("{} {}", cols[cols.len() - 2], cols[cols.len() - 1]);
-                let cmd = cols[1..cols.len() - 2].join(" ");
-                (ts, cmd)
+            if cols.len() >= 4 && cols[0].chars().all(|c| c.is_ascii_digit()) {
+                if let Some(date_idx) = cols.iter().position(|t| is_iso_date_token(t)) {
+                    let ts = if date_idx + 1 < cols.len() {
+                        format!("{} {}", cols[date_idx], cols[date_idx + 1])
+                    } else {
+                        cols[date_idx].to_string()
+                    };
+                    let cmd = cols[1..date_idx].join(" ");
+                    (ts, cmd)
+                } else {
+                    continue;
+                }
             } else {
                 continue;
             }
         };
 
         let lower = cmd.to_ascii_lowercase();
-        let action = if lower.contains("install") {
-            "installed"
-        } else if lower.contains("upgrade") || lower.contains("update") {
-            "upgraded"
-        } else if lower.contains("remove") || lower.contains("autoremove") {
+        let action = if lower.contains("uninstall")
+            || lower.contains("autoremove")
+            || lower.contains("remove")
+            || lower.contains("erase")
+        {
             "removed"
         } else if lower.contains("downgrade") {
             "downgraded"
+        } else if lower.contains("upgrade") || lower.contains("update") {
+            "upgraded"
+        } else if lower.contains("install") {
+            "installed"
         } else {
             "transaction"
         };
@@ -390,10 +466,11 @@ pub fn parse_dnf_group_info(stdout: &str, installed: &HashSet<String>) -> Vec<Pa
     let mut in_pkg_section = false;
     for line in stdout.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with("Mandatory Packages:")
-            || trimmed.starts_with("Default Packages:")
-            || trimmed.starts_with("Optional Packages:")
-            || trimmed.starts_with("Conditional Packages:")
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("mandatory packages:")
+            || lower.starts_with("default packages:")
+            || lower.starts_with("optional packages:")
+            || lower.starts_with("conditional packages:")
         {
             in_pkg_section = true;
             if let Some((_, rest)) = trimmed.split_once(':') {
@@ -442,7 +519,9 @@ pub fn parse_dnf_group_list(stdout: &str) -> Vec<(String, Vec<String>)> {
             || trimmed.starts_with("Available")
             || trimmed.starts_with("Installed")
             || trimmed.starts_with("Updating")
+            || trimmed.starts_with("Repositories loaded")
             || trimmed.starts_with("Last metadata")
+            || trimmed.starts_with("---")
         {
             continue;
         }
@@ -636,5 +715,43 @@ Summary         : Line oriented search tool
         assert_eq!(merged[0].version, "5.2.26-1.fc41");
         assert_eq!(merged[1].name, "ripgrep");
         assert!(!merged[1].is_installed);
+    }
+
+    #[test]
+    fn test_dnf5_parser_edge_cases() {
+        assert_eq!(normalize_evr("0:5.2.32-1.fc41"), "5.2.32-1.fc41");
+        assert_eq!(normalize_evr("2:9.1-1.fc41"), "2:9.1-1.fc41");
+        assert_eq!(strip_rpm_arch("ripgrep.riscv64"), "ripgrep");
+
+        let preview = "\
+Package Arch Version Repository Size
+Skipping packages with conflicts:
+  conflicting-pkg.x86_64 1.0-1 fedora 10 kB
+Downgrading:
+  oldpkg x86_64 1.0-1 fedora 50 kB
+
+Transaction Summary:
+  Downgrade 1 Package
+";
+        let (summaries, conflicts) = parse_dnf_transaction_preview(preview);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].installed_pkg, "conflicting-pkg");
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].action, TransactionAction::Downgrade);
+
+        let dnf5_hist = "\
+ID Command line                 Date and time       Action(s) Altered
+12 dnf remove htop              2026-10-02 09:15:00 Remove          1
+11 dnf uninstall vim            2026-10-01 18:00:00 Remove          1
+";
+        let hist = parse_dnf_history_list(dnf5_hist, 10);
+        assert_eq!(hist.len(), 2);
+        assert_eq!(hist[0].timestamp, "2026-10-02 09:15:00");
+        assert_eq!(hist[0].package, "dnf remove htop");
+        assert_eq!(hist[0].action, "removed");
+        assert_eq!(hist[1].action, "removed");
+
+        let grp5 = "Mandatory packages:\n  gcc\nDefault packages:\n  make\n";
+        assert_eq!(parse_dnf_group_info(grp5, &HashSet::new()).len(), 2);
     }
 }

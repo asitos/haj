@@ -34,6 +34,15 @@ fn split_dep_list(raw: &str) -> Vec<String> {
         .collect()
 }
 
+fn parse_deb_size_mb(prefix_kib: bool, val_str: &str) -> Option<f64> {
+    let v: f64 = val_str.trim().parse().ok()?;
+    Some(if prefix_kib {
+        v / 1024.0
+    } else {
+        v / 1_048_576.0
+    })
+}
+
 pub fn parse_apt_cache_show_details(stdout: &str, package: &str) -> Option<PackageDetails> {
     let mut version = String::new();
     let mut size_mb = 0.0;
@@ -54,13 +63,13 @@ pub fn parse_apt_cache_show_details(stdout: &str, package: &str) -> Option<Packa
                 version = v.trim().to_string();
             }
         } else if let Some(s) = line.strip_prefix("Size: ")
-            && let Ok(bytes) = s.trim().parse::<f64>()
+            && let Some(mb) = parse_deb_size_mb(false, s)
         {
-            size_mb = bytes / 1_048_576.0;
+            size_mb = mb;
         } else if let Some(s) = line.strip_prefix("Installed-Size: ")
-            && let Ok(kib) = s.trim().parse::<f64>()
+            && let Some(mb) = parse_deb_size_mb(true, s)
         {
-            installed_size_mb = kib / 1024.0;
+            installed_size_mb = mb;
         } else if let Some(d) = line.strip_prefix("Description: ") {
             if desc.is_none() {
                 desc = Some(d.trim().to_string());
@@ -190,14 +199,14 @@ pub fn parse_apt_dumpavail(
         } else if let Some(v) = line.strip_prefix("Version: ") {
             cur_ver = v.trim().to_string();
         } else if let Some(s) = line.strip_prefix("Installed-Size: ") {
-            if let Ok(kib) = s.trim().parse::<f64>() {
-                cur_size = kib / 1024.0;
+            if let Some(mb) = parse_deb_size_mb(true, s) {
+                cur_size = mb;
             }
         } else if let Some(s) = line.strip_prefix("Size: ") {
             if cur_size == 0.0
-                && let Ok(bytes) = s.trim().parse::<f64>()
+                && let Some(mb) = parse_deb_size_mb(false, s)
             {
-                cur_size = bytes / 1_048_576.0;
+                cur_size = mb;
             }
         } else if let Some(d) = line
             .strip_prefix("Description: ")
@@ -227,8 +236,26 @@ pub fn parse_apt_dumpavail(
 }
 
 fn parse_apt_human_size_mb(num_str: &str, unit_str: &str) -> Option<f64> {
-    let val: f64 = num_str.replace(',', ".").parse().ok()?;
-    let unit = unit_str.trim_end_matches(['.', ',', ')']);
+    let cleaned_num = if num_str.contains(',') {
+        // Distinguish thousands grouping (`1,024`) from decimal comma (`12,5`).
+        if !num_str.contains('.')
+            && num_str
+                .rsplit_once(',')
+                .is_some_and(|(_, tail)| tail.len() != 3)
+        {
+            num_str.replace(',', ".")
+        } else {
+            num_str.replace(',', "")
+        }
+    } else {
+        num_str.to_string()
+    };
+    let val: f64 = cleaned_num.parse().ok()?;
+    let unit = unit_str
+        .split('/')
+        .next()
+        .unwrap_or(unit_str)
+        .trim_end_matches(['.', ',', ')']);
     match unit {
         "B" => Some(val / 1_048_576.0),
         "kB" | "KiB" => Some(val / 1024.0),
@@ -236,6 +263,34 @@ fn parse_apt_human_size_mb(num_str: &str, unit_str: &str) -> Option<f64> {
         "GB" | "GiB" => Some(val * 1024.0),
         _ => None,
     }
+}
+
+fn parse_apt_pkg_list_line(line: &str) -> Vec<(String, String)> {
+    let mut items = Vec::new();
+    let mut rest = line.trim();
+    while !rest.is_empty() {
+        let token_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let raw_name = rest[..token_end].trim_end_matches('*');
+        rest = rest[token_end..].trim_start();
+
+        let version = if let Some(after_open) = rest.strip_prefix('(')
+            && let Some(close_idx) = after_open.find(')')
+        {
+            let inner = after_open[..close_idx].trim();
+            let ver = inner
+                .rsplit_once("=>")
+                .map_or(inner, |(_, new_ver)| new_ver.trim());
+            rest = after_open[close_idx + 1..].trim_start();
+            ver.to_string()
+        } else {
+            "Unknown".to_string()
+        };
+
+        if !raw_name.is_empty() {
+            items.push((strip_arch(raw_name), version));
+        }
+    }
+    items
 }
 
 fn is_apt_summary_line(line: &str) -> bool {
@@ -260,6 +315,9 @@ pub fn parse_apt_get_install_dry_run(stdout: &str) -> Vec<InstallSummary> {
             continue;
         } else if line.starts_with("The following packages will be upgraded:") {
             section = Some(TransactionAction::Upgrade);
+            continue;
+        } else if line.starts_with("The following packages will be DOWNGRADED:") {
+            section = Some(TransactionAction::Downgrade);
             continue;
         } else if line.starts_with("The following packages will be REMOVED:") {
             section = Some(TransactionAction::Remove);
@@ -287,23 +345,7 @@ pub fn parse_apt_get_install_dry_run(stdout: &str) -> Vec<InstallSummary> {
         if let Some(ref action) = section
             && line.starts_with("  ")
         {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            let mut i = 0;
-            while i < parts.len() {
-                let raw_name = parts[i].trim_end_matches('*');
-                let name = strip_arch(raw_name);
-                let mut version = "Unknown".to_string();
-                if i + 1 < parts.len()
-                    && parts[i + 1].starts_with('(')
-                    && parts[i + 1].ends_with(')')
-                {
-                    version = parts[i + 1]
-                        .trim_matches(|c| c == '(' || c == ')')
-                        .to_string();
-                    i += 2;
-                } else {
-                    i += 1;
-                }
+            for (name, version) in parse_apt_pkg_list_line(line) {
                 summaries.push(InstallSummary {
                     action: action.clone(),
                     name,
@@ -599,5 +641,43 @@ mod tests {
         assert!(rg.is_installed);
         assert!(rg.is_upgradable);
         assert_eq!(rg.version, "13.0.0-1");
+    }
+
+    #[test]
+    fn test_parse_apt_dry_run_verbose_upgrade_partial_cache_and_downgrade() {
+        let output = "\
+Reading package lists... Done
+The following packages will be upgraded:
+  bash (5.1-6 => 5.2-1) curl (7.88 => 8.5.0)
+The following packages will be DOWNGRADED:
+  nano (7.2-1 => 7.0-1)
+1 upgraded, 0 newly installed, 1 downgraded, 0 to remove and 0 not upgraded.
+Need to get 1,024 kB/2,048 kB of archives.
+After this operation, 1,024 kB of additional disk space will be used.
+";
+        let summaries = parse_apt_get_install_dry_run(output);
+        assert_eq!(summaries.len(), 3);
+        assert_eq!(summaries[0].name, "bash");
+        assert_eq!(summaries[0].version, "5.2-1");
+        assert_eq!(summaries[0].action, TransactionAction::Upgrade);
+        assert!((summaries[0].download_size_mb - 1.0).abs() < 0.01);
+        assert!((summaries[0].install_size_mb - 1.0).abs() < 0.01);
+        assert_eq!(summaries[1].name, "curl");
+        assert_eq!(summaries[1].version, "8.5.0");
+        assert_eq!(summaries[2].name, "nano");
+        assert_eq!(summaries[2].action, TransactionAction::Downgrade);
+        assert_eq!(summaries[2].version, "7.0-1");
+
+        let partial_zero = "\
+The following NEW packages will be installed:
+  fd (8.7.0)
+0 upgraded, 1 newly installed, 0 to remove.
+Need to get 0 B/1,536 kB of archives.
+After this operation, 4,096 kB of additional disk space will be used.
+";
+        let zero_dl = parse_apt_get_install_dry_run(partial_zero);
+        assert_eq!(zero_dl.len(), 1);
+        assert!(zero_dl[0].download_size_mb < 0.001);
+        assert!((zero_dl[0].install_size_mb - 4.0).abs() < 0.01);
     }
 }
