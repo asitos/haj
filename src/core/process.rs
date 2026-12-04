@@ -1,8 +1,44 @@
-#![allow(dead_code, clippy::collapsible_if)]
 use crate::backend::traits::{BackendError, CommandPlan};
 use crate::ui;
 use crossterm::style::Stylize;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+
+pub(crate) async fn stream_cr_lf_lines<R, F>(reader: R, mut on_line: F)
+where
+    R: AsyncRead + Unpin,
+    F: FnMut(&str),
+{
+    let mut buf_reader = BufReader::new(reader);
+    let mut line_bytes = Vec::new();
+    while let Ok(chunk) = buf_reader.fill_buf().await {
+        if chunk.is_empty() {
+            break;
+        }
+        let consumed = chunk.len();
+        for &b in chunk {
+            if b == b'\n' || b == b'\r' {
+                if !line_bytes.is_empty() {
+                    let text = String::from_utf8_lossy(&line_bytes);
+                    on_line(&text);
+                    line_bytes.clear();
+                }
+            } else {
+                line_bytes.push(b);
+            }
+        }
+        buf_reader.consume(consumed);
+    }
+    if !line_bytes.is_empty() {
+        let text = String::from_utf8_lossy(&line_bytes);
+        on_line(&text);
+    }
+}
+
+async fn read_to_string_lossy<R: AsyncRead + Unpin>(mut reader: R) -> String {
+    let mut bytes = Vec::new();
+    let _ = reader.read_to_end(&mut bytes).await;
+    String::from_utf8_lossy(&bytes).into_owned()
+}
 
 pub async fn execute_plan(
     plan: &CommandPlan,
@@ -24,44 +60,37 @@ pub async fn execute_plan(
     }
 
     let is_root = crate::core::is_root();
-
-    if plan.requires_root && !is_root {
-        if let Err(e) = crate::core::ensure_sudo().await {
-            println!("{} {}", "✗".red(), e);
-            return Err(BackendError::ExecutionError(
-                1,
-                format!("privilege authentication failed: {e}"),
-            ));
-        }
+    if plan.requires_root
+        && !is_root
+        && let Err(e) = crate::core::ensure_sudo().await
+    {
+        println!("{} {}", "✗".red(), e);
+        return Err(BackendError::ExecutionError(
+            1,
+            format!("privilege authentication failed: {e}"),
+        ));
     }
 
     let mut child_cmd = if plan.requires_root && !is_root {
         let priv_cmd = crate::core::resolve_privilege_cmd();
-        if crate::core::priv_bin_name(&priv_cmd) == "sudo" {
-            let mut c = tokio::process::Command::new(&priv_cmd);
-            for (k, v) in &plan.env {
-                c.arg(format!("{k}={v}"));
-            }
-            c.arg(&plan.executable);
-            c
-        } else {
-            let mut c = tokio::process::Command::new(&priv_cmd);
-            if !plan.env.is_empty() {
-                c.arg("env");
-                for (k, v) in &plan.env {
-                    c.arg(format!("{k}={v}"));
-                }
-            }
-            c.arg(&plan.executable);
-            c
-        }
+        let (prog, priv_args) = crate::core::build_privileged_invocation(
+            &priv_cmd,
+            &plan.executable,
+            &plan.args,
+            &plan.env,
+        );
+        let mut cmd = tokio::process::Command::new(prog);
+        cmd.args(priv_args);
+        cmd
     } else {
         let mut cmd = tokio::process::Command::new(&plan.executable);
         for (k, v) in &plan.env {
             cmd.env(k, v);
         }
+        cmd.args(&plan.args);
         cmd
     };
+    child_cmd.kill_on_drop(true);
 
     if is_verbose || plan.interactive {
         if is_verbose {
@@ -73,7 +102,6 @@ pub async fn execute_plan(
             );
         }
         let mut child = match child_cmd
-            .args(&plan.args)
             .stdin(std::process::Stdio::inherit())
             .stdout(std::process::Stdio::inherit())
             .stderr(std::process::Stdio::inherit())
@@ -87,27 +115,30 @@ pub async fn execute_plan(
             }
         };
 
-        let status = child
-            .wait()
-            .await
-            .unwrap_or_else(|_| std::process::ExitStatus::default());
-        if plan.is_success_code(status.code()) {
-            println!("{} {}", "✓".green(), success_msg);
-            return Ok(());
-        } else {
-            println!("{} operation failed.", "✗".red());
-            return Err(BackendError::ExecutionError(
-                status.code().unwrap_or(1),
-                "operation failed".to_string(),
-            ));
-        }
+        return match child.wait().await {
+            Ok(status) if plan.is_success_code(status.code()) => {
+                println!("{} {}", "✓".green(), success_msg);
+                Ok(())
+            }
+            Ok(status) => {
+                println!("{} operation failed.", "✗".red());
+                Err(BackendError::ExecutionError(
+                    status.code().unwrap_or(1),
+                    "operation failed".to_string(),
+                ))
+            }
+            Err(e) => {
+                let err = format!("failed waiting for process: {e}");
+                println!("{} {err}", "✗".red());
+                Err(BackendError::ExecutionError(1, err))
+            }
+        };
     }
 
     let spinner = ui::spinner(spinner_msg);
 
     let mut child = match child_cmd
-        .args(&plan.args)
-        .stdin(std::process::Stdio::piped())
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -121,66 +152,53 @@ pub async fn execute_plan(
         }
     };
 
-    let mut stdout = child.stdout.take().unwrap();
-    let mut stderr = child.stderr.take().unwrap();
+    let Some(stdout) = child.stdout.take() else {
+        spinner.finish_and_clear();
+        return Err(BackendError::ExecutionError(
+            1,
+            "failed to capture stdout".to_string(),
+        ));
+    };
+    let Some(stderr) = child.stderr.take() else {
+        spinner.finish_and_clear();
+        return Err(BackendError::ExecutionError(
+            1,
+            "failed to capture stderr".to_string(),
+        ));
+    };
 
-    let err_handle = tokio::spawn(async move {
-        let mut err_str = String::new();
-        let mut buf = [0u8; 1024];
-        while let Ok(n) = stderr.read(&mut buf).await {
-            if n == 0 {
-                break;
-            }
-            err_str.push_str(&String::from_utf8_lossy(&buf[..n]));
+    let err_handle = tokio::spawn(read_to_string_lossy(stderr));
+
+    stream_cr_lf_lines(stdout, |raw| {
+        let clean = raw.trim();
+        if clean.len() > 3 {
+            let last_status: String = clean.chars().take(60).collect();
+            spinner.set_message(format!("{last_status}..."));
         }
-        err_str
-    });
+    })
+    .await;
 
-    let mut buf = [0u8; 128];
-    let mut current_line = String::new();
-
-    while let Ok(n) = stdout.read(&mut buf).await {
-        if n == 0 {
-            break;
-        }
-        let chunk = String::from_utf8_lossy(&buf[..n]);
-
-        for c in chunk.chars() {
-            if c == '\n' || c == '\r' {
-                let clean = current_line.trim();
-                if clean.is_empty() {
-                    current_line.clear();
-                    continue;
-                }
-
-                // Keep spinner updated with the latest trimmed output line.
-                if clean.len() > 3 {
-                    let last_status: String = clean.chars().take(60).collect();
-                    spinner.set_message(format!("{}...", last_status));
-                }
-                current_line.clear();
-            } else {
-                current_line.push(c);
-            }
-        }
-    }
-
+    let wait_res = child.wait().await;
     spinner.finish_and_clear();
-    let status = child
-        .wait()
-        .await
-        .unwrap_or_else(|_| std::process::ExitStatus::default());
     let err_output = err_handle.await.unwrap_or_default();
 
-    if plan.is_success_code(status.code()) {
-        println!("{} {}", "✓".green(), success_msg);
-        Ok(())
-    } else {
-        println!("{} operation failed.\n{}", "✗".red(), err_output.trim());
-        Err(BackendError::ExecutionError(
-            status.code().unwrap_or(1),
-            err_output,
-        ))
+    match wait_res {
+        Ok(status) if plan.is_success_code(status.code()) => {
+            println!("{} {}", "✓".green(), success_msg);
+            Ok(())
+        }
+        Ok(status) => {
+            println!("{} operation failed.\n{}", "✗".red(), err_output.trim());
+            Err(BackendError::ExecutionError(
+                status.code().unwrap_or(1),
+                err_output,
+            ))
+        }
+        Err(e) => {
+            let msg = format!("failed waiting for process: {e}");
+            println!("{} {msg}", "✗".red());
+            Err(BackendError::ExecutionError(1, msg))
+        }
     }
 }
 
@@ -197,5 +215,37 @@ pub async fn execute_or_exit(
             std::process::exit(if code == 0 { 1 } else { code });
         }
         Err(_) => std::process::exit(1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_stream_cr_lf_lines_preserves_multibyte_utf8() {
+        let payload = "日本語テスト 📦\rnext line\r\nfinal".as_bytes();
+        let mut lines = Vec::new();
+        stream_cr_lf_lines(payload, |l| lines.push(l.to_string())).await;
+        assert_eq!(lines, vec!["日本語テスト 📦", "next line", "final"]);
+    }
+
+    #[tokio::test]
+    async fn test_execute_plan_reports_nonzero_status() {
+        let fail_plan = CommandPlan::new("sh", vec!["-c".into(), "exit 7".into()], false);
+        let err = execute_plan(&fail_plan, "running", "ok", false, false)
+            .await
+            .unwrap_err();
+        match err {
+            BackendError::ExecutionError(code, _) => assert_eq!(code, 7),
+            other => panic!("unexpected error: {other:?}"),
+        }
+
+        let ok_plan = CommandPlan::new("sh", vec!["-c".into(), "exit 0".into()], false);
+        assert!(
+            execute_plan(&ok_plan, "running", "ok", false, false)
+                .await
+                .is_ok()
+        );
     }
 }

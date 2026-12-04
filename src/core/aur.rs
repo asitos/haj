@@ -523,7 +523,7 @@ fn build_internal<'a>(
                 .kill_on_drop(true)
                 .spawn()?;
 
-            let mut stdout = child
+            let stdout = child
                 .stdout
                 .take()
                 .ok_or_else(|| anyhow::anyhow!("failed to capture stdout"))?;
@@ -533,44 +533,26 @@ fn build_internal<'a>(
                 .ok_or_else(|| anyhow::anyhow!("failed to capture stderr"))?;
 
             let err_handle = tokio::spawn(async move {
-                let mut err_str = String::new();
-                let mut buf = [0u8; 1024];
-                while let Ok(n) = stderr.read(&mut buf).await {
-                    if n == 0 {
-                        break;
-                    }
-                    err_str.push_str(&String::from_utf8_lossy(&buf[..n]));
-                }
-                err_str
+                let mut bytes = Vec::new();
+                let _ = stderr.read_to_end(&mut bytes).await;
+                String::from_utf8_lossy(&bytes).into_owned()
             });
 
-            let mut buf = [0u8; 128];
-            let mut current_line = String::new();
             let mut saw_build = false;
-
-            while let Ok(n) = stdout.read(&mut buf).await {
-                if n == 0 {
-                    break;
-                }
-                let chunk = String::from_utf8_lossy(&buf[..n]);
-
-                for c in chunk.chars() {
-                    if c == '\n' || c == '\r' {
-                        let clean = current_line.trim();
-                        if let Some((spinner_msg, tui_msg)) =
-                            classify_makepkg_phase(clean, pkg_name, &mut saw_build)
-                        {
-                            if let Some(ref sp) = build_spinner {
-                                sp.set_message(spinner_msg);
-                            }
-                            emit_progress(progress_tx, Some(tui_msg), None).await;
-                        }
-                        current_line.clear();
-                    } else {
-                        current_line.push(c);
+            crate::core::process::stream_cr_lf_lines(stdout, |raw| {
+                let clean = raw.trim();
+                if let Some((spinner_msg, tui_msg)) =
+                    classify_makepkg_phase(clean, pkg_name, &mut saw_build)
+                {
+                    if let Some(ref sp) = build_spinner {
+                        sp.set_message(spinner_msg);
+                    }
+                    if let Some(ch) = progress_tx {
+                        let _ = ch.try_send((Some(tui_msg), None));
                     }
                 }
-            }
+            })
+            .await;
 
             let status = child.wait().await?;
             if let Some(sp) = build_spinner {
