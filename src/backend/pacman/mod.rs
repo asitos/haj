@@ -80,6 +80,18 @@ impl PacmanBackend {
     fn merge_opts(&self, opts: Option<&TxOptions>) -> TxOptions {
         TxOptions::merged_with_paths(opts, self.root.as_deref(), self.config.as_deref())
     }
+
+    async fn run_blocking<T, F>(&self, op: F) -> Result<T, BackendError>
+    where
+        T: Send + 'static,
+        F: FnOnce(Option<&str>, Option<&str>) -> Result<T, BackendError> + Send + 'static,
+    {
+        let root = self.root.clone();
+        let config = self.config.clone();
+        tokio::task::spawn_blocking(move || op(root.as_deref(), config.as_deref()))
+            .await
+            .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?
+    }
 }
 
 fn has_paccache() -> bool {
@@ -211,9 +223,13 @@ impl PackageManager for PacmanBackend {
         aur_only: bool,
     ) -> Result<Vec<PackageModel>, BackendError> {
         let query_lower = query.to_lowercase();
-        let (root, config) = self.paths();
-        let (mut results, installed_pkgs) =
-            ops::search_native_and_installed(&query_lower, !aur_only || repo_only, root, config)?;
+        let query_bg = query_lower.clone();
+        let include_sync = !aur_only || repo_only;
+        let (mut results, installed_pkgs) = self
+            .run_blocking(move |root, config| {
+                ops::search_native_and_installed(&query_bg, include_sync, root, config)
+            })
+            .await?;
 
         if !repo_only {
             match crate::core::aur::search(query).await {
@@ -247,8 +263,13 @@ impl PackageManager for PacmanBackend {
     }
 
     async fn details(&self, package: &str) -> Result<Option<PackageDetails>, BackendError> {
-        let (root, config) = self.paths();
-        if let Some(details) = ops::native_or_local_details(package, root, config)? {
+        let pkg_owned = package.to_string();
+        if let Some(details) = self
+            .run_blocking(move |root, config| {
+                ops::native_or_local_details(&pkg_owned, root, config)
+            })
+            .await?
+        {
             return Ok(Some(details));
         }
 
@@ -288,46 +309,46 @@ impl PackageManager for PacmanBackend {
         deps: bool,
         foreign: bool,
     ) -> Result<Vec<PackageModel>, BackendError> {
-        let (root, config) = self.paths();
-        ops::list_installed_filtered(explicit, deps, foreign, root, config)
+        self.run_blocking(move |root, config| {
+            ops::list_installed_filtered(explicit, deps, foreign, root, config)
+        })
+        .await
     }
 
     async fn get_all_packages(&self) -> Result<(Vec<PackageModel>, usize, usize), BackendError> {
-        let root = self.root.clone();
-        let config = self.config.clone();
-        tokio::task::spawn_blocking(move || {
-            ops::get_all_packages(root.as_deref(), config.as_deref())
-        })
-        .await
-        .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?
+        self.run_blocking(ops::get_all_packages).await
     }
 
     async fn get_tui_local_snapshot(
         &self,
     ) -> Result<crate::backend::traits::TuiLocalSnapshot, BackendError> {
-        let root = self.root.clone();
-        let config = self.config.clone();
-        tokio::task::spawn_blocking(move || {
-            ops::get_tui_local_snapshot(root.as_deref(), config.as_deref())
-        })
-        .await
-        .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?
+        self.run_blocking(ops::get_tui_local_snapshot).await
     }
 
     async fn get_install_summaries(
         &self,
         packages: &[&str],
     ) -> Result<Vec<InstallSummary>, BackendError> {
-        let (root, config) = self.paths();
-        ops::get_install_summaries(packages, root, config)
+        let pkgs_owned: Vec<String> = packages.iter().map(|s| (*s).to_string()).collect();
+        self.run_blocking(move |root, config| {
+            let refs: Vec<&str> = pkgs_owned.iter().map(String::as_str).collect();
+            ops::get_install_summaries(&refs, root, config)
+        })
+        .await
     }
 
     async fn detect_conflicts(&self, packages: &[&str]) -> Result<Vec<ConflictInfo>, BackendError> {
         if packages.is_empty() {
             return Ok(Vec::new());
         }
-        let (root, config) = self.paths();
-        let non_repo = ops::filter_non_repo(packages, root, config);
+        let pkgs_owned: Vec<String> = packages.iter().map(|s| (*s).to_string()).collect();
+        let non_repo_in = pkgs_owned.clone();
+        let non_repo = self
+            .run_blocking(move |root, config| {
+                let refs: Vec<&str> = non_repo_in.iter().map(String::as_str).collect();
+                Ok(ops::filter_non_repo(&refs, root, config))
+            })
+            .await?;
         let mut aur_conflicts = HashMap::new();
         if !non_repo.is_empty() && !crate::config::load_config().general.repo_only {
             let refs: Vec<&str> = non_repo.iter().map(String::as_str).collect();
@@ -339,7 +360,11 @@ impl PackageManager for PacmanBackend {
                 }
             }
         }
-        ops::detect_conflicts(packages, &aur_conflicts, root, config)
+        self.run_blocking(move |root, config| {
+            let refs: Vec<&str> = pkgs_owned.iter().map(String::as_str).collect();
+            ops::detect_conflicts(&refs, &aur_conflicts, root, config)
+        })
+        .await
     }
 
     async fn resolve_external(
@@ -350,8 +375,13 @@ impl PackageManager for PacmanBackend {
             .await
             .map_err(|e| BackendError::NetworkError(e.to_string()))?;
 
-        let (root, config) = self.paths();
-        let local_versions = ops::local_versions(packages, root, config);
+        let pkgs_owned: Vec<String> = packages.iter().map(|s| (*s).to_string()).collect();
+        let local_versions = self
+            .run_blocking(move |root, config| {
+                let refs: Vec<&str> = pkgs_owned.iter().map(String::as_str).collect();
+                Ok(ops::local_versions(&refs, root, config))
+            })
+            .await?;
         let mut by_name: HashMap<String, crate::core::aur::AurPackage> = res
             .results
             .into_iter()
@@ -655,24 +685,25 @@ impl PackageManager for PacmanBackend {
     }
 
     async fn list_group_or_meta(&self, name: &str) -> Result<Vec<PackageModel>, BackendError> {
-        let (root, config) = self.paths();
-        ops::list_group_or_meta(name, root, config)
+        let name_owned = name.to_string();
+        self.run_blocking(move |root, config| ops::list_group_or_meta(&name_owned, root, config))
+            .await
     }
 
     async fn list_groups(&self) -> Result<Vec<(String, Vec<String>)>, BackendError> {
-        let (root, config) = self.paths();
-        ops::list_groups(root, config)
+        self.run_blocking(ops::list_groups).await
     }
 
     async fn get_history(&self, limit: usize) -> Result<Vec<HistoryEntry>, BackendError> {
         let log_path = Path::new(self.root.as_deref().unwrap_or("/")).join("var/log/pacman.log");
-        let Ok(file) = std::fs::File::open(log_path) else {
-            return Ok(Vec::new());
-        };
-        Ok(parse_pacman_history_lines(
-            BufReader::new(file).lines().map_while(Result::ok),
-            limit,
-        ))
+        tokio::task::spawn_blocking(move || {
+            let Ok(file) = std::fs::File::open(log_path) else {
+                return Vec::new();
+            };
+            parse_pacman_history_lines(BufReader::new(file).lines().map_while(Result::ok), limit)
+        })
+        .await
+        .map_err(|e| BackendError::ExecutionError(1, e.to_string()))
     }
 
     async fn get_log(&self, lines: usize) -> Result<Vec<LogEntry>, BackendError> {
@@ -717,8 +748,7 @@ impl PackageManager for PacmanBackend {
     }
 
     async fn get_stats(&self) -> Result<SystemStats, BackendError> {
-        let (root, config) = self.paths();
-        ops::get_stats(root, config)
+        self.run_blocking(ops::get_stats).await
     }
 
     fn cache_size(&self) -> Option<String> {
@@ -740,26 +770,23 @@ impl PackageManager for PacmanBackend {
     }
 
     async fn get_orphan_count(&self) -> Result<usize, BackendError> {
-        let (root, config) = self.paths();
-        ops::get_orphan_count(root, config)
+        self.run_blocking(ops::get_orphan_count).await
     }
 
     async fn list_orphans(&self) -> Result<Vec<PackageModel>, BackendError> {
-        let root = self.root.clone();
-        let config = self.config.clone();
-        tokio::task::spawn_blocking(move || ops::list_orphans(root.as_deref(), config.as_deref()))
-            .await
-            .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?
+        self.run_blocking(ops::list_orphans).await
     }
 
     async fn owns_file(&self, path: &str) -> Result<Option<PackageModel>, BackendError> {
-        let (root, config) = self.paths();
-        ops::owns_file(path, root, config)
+        let path_owned = path.to_string();
+        self.run_blocking(move |root, config| ops::owns_file(&path_owned, root, config))
+            .await
     }
 
     async fn list_files(&self, package: &str) -> Result<Vec<String>, BackendError> {
-        let (root, config) = self.paths();
-        ops::list_files(package, root, config)
+        let pkg_owned = package.to_string();
+        self.run_blocking(move |root, config| ops::list_files(&pkg_owned, root, config))
+            .await
     }
 
     async fn locate_file(&self, file: &str) -> Result<Vec<String>, BackendError> {
@@ -911,8 +938,15 @@ impl PackageManager for PacmanBackend {
         opts: &TxOptions,
     ) -> Result<(CommandPlan, &'static str), BackendError> {
         let merged = self.merge_opts(Some(opts));
-        if ops::is_explicitly_installed(package, merged.root.as_deref(), merged.config.as_deref())?
-        {
+        let pkg_owned = package.to_string();
+        let r = merged.root.clone();
+        let c = merged.config.clone();
+        let is_explicit = tokio::task::spawn_blocking(move || {
+            ops::is_explicitly_installed(&pkg_owned, r.as_deref(), c.as_deref())
+        })
+        .await
+        .map_err(|e| BackendError::ExecutionError(1, e.to_string()))??;
+        if is_explicit {
             Ok((
                 self.build_mark_dependency_with_opts(package, &merged)?,
                 "dependency",

@@ -465,12 +465,18 @@ pub fn owns_file(
         .canonicalize()
         .unwrap_or_else(|_| Path::new(path).to_path_buf());
     let clean_target = target.to_string_lossy();
-    let clean_rel = clean_target.trim_start_matches('/');
-    let raw_rel = path.trim_start_matches('/');
+    let clean_rel = clean_target.trim_start_matches('/').trim_end_matches('/');
+    let raw_rel = path.trim_start_matches('/').trim_end_matches('/');
+    let clean_dir = format!("{clean_rel}/");
+    let raw_dir = format!("{raw_rel}/");
 
     for pkg in alpm_handle.localdb().pkgs() {
         let files = pkg.files();
-        if files.contains(clean_rel).is_some() || files.contains(raw_rel).is_some() {
+        if files.contains(clean_rel).is_some()
+            || files.contains(raw_rel).is_some()
+            || files.contains(clean_dir.as_str()).is_some()
+            || files.contains(raw_dir.as_str()).is_some()
+        {
             return Ok(Some(PackageModel {
                 name: pkg.name().to_string(),
                 version: pkg.version().to_string(),
@@ -497,11 +503,12 @@ pub fn list_files(
         .pkg(package)
         .map_err(|_| BackendError::NotFound(package.to_string()))?;
 
+    let root_prefix = root.map_or("", |r| r.trim_end_matches('/'));
     Ok(pkg
         .files()
         .files()
         .iter()
-        .map(|f| format!("/{}", String::from_utf8_lossy(f.name())))
+        .map(|f| format!("{root_prefix}/{}", String::from_utf8_lossy(f.name())))
         .collect())
 }
 

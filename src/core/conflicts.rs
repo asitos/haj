@@ -1,6 +1,9 @@
+#[cfg(feature = "pacman")]
 use alpm::Alpm;
+#[cfg(feature = "pacman")]
 use std::collections::HashMap;
 
+#[cfg(feature = "pacman")]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ConflictInfo {
     pub incoming_pkg: String,
@@ -8,7 +11,7 @@ pub struct ConflictInfo {
     pub constraint: Option<String>,
 }
 
-fn strip_repo_prefix(target: &str) -> &str {
+pub fn strip_repo_prefix(target: &str) -> &str {
     target.split_once('/').map_or(target, |(_, name)| name)
 }
 
@@ -21,6 +24,7 @@ pub fn parse_aur_conflict(raw: &str) -> (&str, Option<String>) {
     (raw, None)
 }
 
+#[cfg(feature = "pacman")]
 fn find_matching_installed(local_db: &alpm::Db, c_name: &str) -> Vec<String> {
     let mut matches = Vec::new();
     if let Ok(installed) = local_db.pkg(c_name) {
@@ -39,6 +43,7 @@ fn find_matching_installed(local_db: &alpm::Db, c_name: &str) -> Vec<String> {
     matches
 }
 
+#[cfg(feature = "pacman")]
 fn format_dep_constraint(dep: &alpm::Dep) -> Option<String> {
     let mod_str = match dep.depmod() {
         alpm::DepMod::Any => "",
@@ -51,6 +56,7 @@ fn format_dep_constraint(dep: &alpm::Dep) -> Option<String> {
     dep.version().map(|v| format!("{mod_str}{}", v.as_str()))
 }
 
+#[cfg(feature = "pacman")]
 pub fn detect_conflicts(
     alpm_handle: &Alpm,
     native_pkgs: &[String],

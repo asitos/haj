@@ -137,7 +137,7 @@ pub struct InstallSummary {
     pub install_size_mb: f64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ConflictInfo {
     pub incoming_pkg: String,
     pub installed_pkg: String,

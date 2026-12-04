@@ -377,17 +377,36 @@ pub fn get_all_packages(
     root: Option<&str>,
     config: Option<&str>,
 ) -> Result<(Vec<PackageModel>, usize, usize), BackendError> {
-    let local_out = pacman_output(&["-Q"], root, config)?;
-    let mut local_versions = HashMap::new();
-    if local_out.status.success() {
-        for line in String::from_utf8_lossy(&local_out.stdout).lines() {
-            let mut parts = line.split_whitespace();
-            if let (Some(name), Some(ver)) = (parts.next(), parts.next()) {
-                local_versions.insert(name.to_string(), ver.to_string());
+    let mut local_models: HashMap<String, PackageModel> = HashMap::new();
+    let qi_out = pacman_output(&["-Qi"], root, config)?;
+    if qi_out.status.success() {
+        for stanza in parse_stanzas(&String::from_utf8_lossy(&qi_out.stdout)) {
+            if let Some(name) = field_str(&stanza, "Name") {
+                let model = model_from_stanza(&stanza, "local/aur".to_string(), true);
+                local_models.insert(name, model);
+            }
+        }
+    } else {
+        let local_out = pacman_output(&["-Q"], root, config)?;
+        if local_out.status.success() {
+            for line in String::from_utf8_lossy(&local_out.stdout).lines() {
+                let mut parts = line.split_whitespace();
+                if let (Some(name), Some(ver)) = (parts.next(), parts.next()) {
+                    local_models.insert(
+                        name.to_string(),
+                        PackageModel {
+                            name: name.to_string(),
+                            version: ver.to_string(),
+                            repo: "local/aur".to_string(),
+                            is_installed: true,
+                            ..Default::default()
+                        },
+                    );
+                }
             }
         }
     }
-    let local_count = local_versions.len();
+    let local_count = local_models.len();
 
     let sl_out = pacman_output(&["-Sl"], root, config)?;
     let mut packages = Vec::new();
@@ -405,8 +424,11 @@ pub fn get_all_packages(
             if !seen_names.insert(name.to_string()) {
                 continue;
             }
-            let is_installed = local_versions.contains_key(name);
-            let is_upgradable = line.contains("[installed: ");
+            let local_pkg = local_models.get(name);
+            let is_installed = local_pkg.is_some();
+            let is_upgradable = local_pkg.is_some_and(|lp| {
+                crate::core::pacman::vercmp(version, &lp.version) == std::cmp::Ordering::Greater
+            }) || line.contains("[installed: ");
             if is_upgradable {
                 updates_count += 1;
             }
@@ -414,25 +436,17 @@ pub fn get_all_packages(
                 name: name.to_string(),
                 version: version.to_string(),
                 repo: repo.to_string(),
-                desc: None,
+                desc: local_pkg.and_then(|lp| lp.desc.clone()),
                 is_installed,
                 is_upgradable,
-                size_mb: 0.0,
+                size_mb: local_pkg.map_or(0.0, |lp| lp.size_mb),
             });
         }
     }
 
-    for (name, version) in local_versions {
-        if seen_names.insert(name.clone()) {
-            packages.push(PackageModel {
-                name,
-                version,
-                repo: "aur".to_string(),
-                desc: None,
-                is_installed: true,
-                is_upgradable: false,
-                size_mb: 0.0,
-            });
+    for (name, model) in local_models {
+        if seen_names.insert(name) {
+            packages.push(model);
         }
     }
 
@@ -533,7 +547,7 @@ pub fn detect_conflicts(
 
     let mut conflicts = Vec::new();
     for &pkg in packages {
-        let lookup = pkg.split('/').next_back().unwrap_or(pkg);
+        let lookup = crate::core::conflicts::strip_repo_prefix(pkg);
         let Some(stanza) = stanzas.get(lookup) else {
             continue;
         };
@@ -544,12 +558,13 @@ pub fn detect_conflicts(
             .flat_map(|l| l.split_whitespace())
             .filter(|t| *t != "None")
         {
-            let target_name = strip_dep_constraint(raw_conflict);
-            if target_name != lookup && installed.contains(&target_name) {
+            let (target_name, constraint) =
+                crate::core::conflicts::parse_aur_conflict(raw_conflict);
+            if target_name != lookup && installed.contains(target_name) {
                 conflicts.push(ConflictInfo {
                     incoming_pkg: lookup.to_string(),
-                    installed_pkg: target_name,
-                    constraint: Some(raw_conflict.to_string()),
+                    installed_pkg: target_name.to_string(),
+                    constraint,
                 });
             }
         }
@@ -557,21 +572,52 @@ pub fn detect_conflicts(
 
     for (aur_pkg, aur_conflicts) in aur_conflicts_map {
         for raw_conflict in aur_conflicts {
-            let c_name = raw_conflict
-                .split(['<', '>', '='])
-                .next()
-                .unwrap_or(raw_conflict);
+            let (c_name, constraint) = crate::core::conflicts::parse_aur_conflict(raw_conflict);
             if c_name != aur_pkg && installed.contains(c_name) {
                 conflicts.push(ConflictInfo {
                     incoming_pkg: aur_pkg.clone(),
                     installed_pkg: c_name.to_string(),
-                    constraint: (c_name.len() < raw_conflict.len())
-                        .then(|| raw_conflict[c_name.len()..].to_string()),
+                    constraint,
                 });
             }
         }
     }
 
+    if let Ok(qi_out) = pacman_output(&["-Qi"], root, config)
+        && qi_out.status.success()
+    {
+        for stanza in parse_stanzas(&String::from_utf8_lossy(&qi_out.stdout)) {
+            let Some(inst_name) = field_str(&stanza, "Name") else {
+                continue;
+            };
+            for raw_conflict in stanza
+                .get("Conflicts With")
+                .into_iter()
+                .flatten()
+                .flat_map(|l| l.split_whitespace())
+                .filter(|t| *t != "None")
+            {
+                let (c_name, constraint) = crate::core::conflicts::parse_aur_conflict(raw_conflict);
+                let matching_incoming = packages
+                    .iter()
+                    .map(|p| crate::core::conflicts::strip_repo_prefix(p))
+                    .chain(aur_conflicts_map.keys().map(String::as_str))
+                    .find(|&p| p == c_name);
+                if let Some(incoming) = matching_incoming
+                    && incoming != inst_name
+                {
+                    conflicts.push(ConflictInfo {
+                        incoming_pkg: incoming.to_string(),
+                        installed_pkg: inst_name.clone(),
+                        constraint,
+                    });
+                }
+            }
+        }
+    }
+
+    conflicts.sort();
+    conflicts.dedup();
     Ok(conflicts)
 }
 
@@ -850,6 +896,34 @@ fn classify_checkupdates_failure(code: i32, stderr: &str) -> Option<BackendError
     Some(BackendError::ExecutionError(code, msg))
 }
 
+fn build_scratch_sync_cmd(
+    is_root: bool,
+    disable_sandbox: bool,
+    scratch_str: &str,
+    root: Option<&str>,
+    config: Option<&str>,
+) -> tokio::process::Command {
+    let mut sync_cmd = if is_root {
+        tokio::process::Command::new("pacman")
+    } else {
+        let mut cmd = tokio::process::Command::new("fakeroot");
+        cmd.args(["--", "pacman"]);
+        cmd
+    };
+    sync_cmd.env("LC_ALL", "C").arg("-Sy");
+    if disable_sandbox {
+        sync_cmd.arg("--disable-sandbox-filesystem");
+    }
+    sync_cmd.args(["--dbpath", scratch_str, "--logfile", "/dev/null"]);
+    if let Some(c) = config {
+        sync_cmd.args(["--config", c]);
+    }
+    if let Some(r) = root {
+        sync_cmd.args(["--root", r]);
+    }
+    sync_cmd
+}
+
 pub async fn check_synced_native_updates(
     root: Option<&str>,
     config: Option<&str>,
@@ -901,32 +975,19 @@ pub async fn check_synced_native_updates(
     })?;
     let scratch_str = scratch.path().to_string_lossy().into_owned();
 
-    let mut sync_cmd = if is_root {
-        tokio::process::Command::new("pacman")
-    } else {
-        let mut cmd = tokio::process::Command::new("fakeroot");
-        cmd.args(["--", "pacman"]);
-        cmd
-    };
-    sync_cmd.env("LC_ALL", "C").args([
-        "-Sy",
-        "--disable-sandbox-filesystem",
-        "--dbpath",
-        &scratch_str,
-        "--logfile",
-        "/dev/null",
-    ]);
-    if let Some(c) = config {
-        sync_cmd.args(["--config", c]);
-    }
-    if let Some(r) = root {
-        sync_cmd.args(["--root", r]);
-    }
-
-    let sync_out = sync_cmd
+    let mut sync_out = build_scratch_sync_cmd(is_root, true, &scratch_str, root, config)
         .output()
         .await
         .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+    if !sync_out.status.success() {
+        let stderr = String::from_utf8_lossy(&sync_out.stderr);
+        if stderr.contains("--disable-sandbox-filesystem") {
+            sync_out = build_scratch_sync_cmd(is_root, false, &scratch_str, root, config)
+                .output()
+                .await
+                .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+        }
+    }
     if !sync_out.status.success() {
         let stderr = String::from_utf8_lossy(&sync_out.stderr).trim().to_string();
         let msg = if stderr.is_empty() {
@@ -1079,5 +1140,21 @@ Install Reason  : Explicitly installed
             }
             other => panic!("unexpected result: {other:?}"),
         }
+
+        let with_sandbox = build_scratch_sync_cmd(false, true, "/tmp/sc", None, None);
+        let args_with: Vec<_> = with_sandbox
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args_with.contains(&"--disable-sandbox-filesystem".to_string()));
+
+        let without_sandbox = build_scratch_sync_cmd(true, false, "/tmp/sc", None, None);
+        let args_without: Vec<_> = without_sandbox
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(!args_without.contains(&"--disable-sandbox-filesystem".to_string()));
     }
 }

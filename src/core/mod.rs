@@ -1,7 +1,6 @@
 #[cfg(feature = "pacman")]
 pub mod alpm_init;
 pub mod aur;
-#[cfg(feature = "pacman")]
 pub mod conflicts;
 pub mod downgrade;
 pub mod package;
