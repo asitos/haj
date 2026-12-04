@@ -84,6 +84,14 @@ pub async fn process_installation_with_opts(
             {
                 native_pkgs.push(pkg.clone());
             }
+            Ok(_)
+                if !cli.aur
+                    && backend.capabilities().supports_groups
+                    && let Ok(group_pkgs) = backend.list_group_or_meta(pkg).await
+                    && !group_pkgs.is_empty() =>
+            {
+                native_pkgs.extend(group_pkgs.into_iter().map(|p| p.name));
+            }
             Ok(_) if !cli.repo && backend.capabilities().supports_external => {
                 aur_pkgs.push(pkg.clone());
             }
@@ -95,6 +103,21 @@ pub async fn process_installation_with_opts(
                 );
                 std::process::exit(1);
             }
+        }
+    }
+
+    if !local_archives.is_empty() {
+        println!("\n{}", "local packages:".bold().white());
+        for archive in &local_archives {
+            println!("  {}", archive.as_str().cyan().bold());
+        }
+        println!();
+        if !cli.noconfirm
+            && !cli.dry_run
+            && !prompt_confirm("proceed with local package installation? [Y/n]")
+        {
+            println!("{} aborted.", "✗".red());
+            return;
         }
     }
 
@@ -180,10 +203,13 @@ pub async fn process_installation_with_opts(
     for (pkg, _, _, _) in &resolved_aur_pkgs {
         all_targets.push(pkg.as_str());
     }
-    let conflicts = backend
-        .detect_conflicts(&all_targets)
-        .await
-        .unwrap_or_default();
+    let conflicts = match backend.detect_conflicts(&all_targets).await {
+        Ok(conflicts) => conflicts,
+        Err(e) => {
+            eprintln!("{} error: conflict check failed: {e}", "✗".red());
+            std::process::exit(1);
+        }
+    };
 
     let allow_conflict_removal = match handle_conflicts_ui(
         &conflicts,
@@ -492,14 +518,8 @@ pub async fn view_pkgbuilds(pkgs: &[String]) -> bool {
                         cmd.args(&parts[1..]);
                     }
 
-                    let exec_lower = exec.to_lowercase();
-                    if exec_lower.contains("nvim")
-                        || exec_lower.contains("vim")
-                        || exec_lower.contains("vi")
-                    {
-                        cmd.arg("-R");
-                    } else if exec_lower.contains("nano") {
-                        cmd.arg("-v");
+                    if let Some(flag) = editor_read_only_flag(exec) {
+                        cmd.arg(flag);
                     }
 
                     cmd.arg(&pkgbuild_path);
@@ -523,6 +543,19 @@ pub async fn view_pkgbuilds(pkgs: &[String]) -> bool {
         }
     }
     all_ok
+}
+
+fn editor_read_only_flag(exec: &str) -> Option<&'static str> {
+    let bin = std::path::Path::new(exec)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(exec)
+        .to_ascii_lowercase();
+    match bin.as_str() {
+        "vi" | "vim" | "nvim" | "view" | "vimdiff" | "nvimdiff" | "gvim" => Some("-R"),
+        "nano" => Some("-v"),
+        _ => None,
+    }
 }
 
 fn create_exclusive_view_dir() -> Option<std::path::PathBuf> {
@@ -576,5 +609,14 @@ mod tests {
         assert_eq!(needed[0].0, "paru");
         assert_eq!(needed[1].0, "newpkg");
         assert_eq!(skipped, vec![("yay-bin".into(), "12.0-1".into())]);
+    }
+
+    #[test]
+    fn test_editor_read_only_flag_uses_basename() {
+        assert_eq!(super::editor_read_only_flag("nvim"), Some("-R"));
+        assert_eq!(super::editor_read_only_flag("/usr/bin/VIM"), Some("-R"));
+        assert_eq!(super::editor_read_only_flag("/bin/nano"), Some("-v"));
+        assert_eq!(super::editor_read_only_flag("vivaldi"), None);
+        assert_eq!(super::editor_read_only_flag("helix"), None);
     }
 }

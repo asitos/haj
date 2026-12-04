@@ -219,24 +219,57 @@ fn classify_makepkg_phase(
     }
 }
 
+#[derive(Default)]
+struct BuildTracker {
+    active: HashSet<String>,
+    built: HashMap<String, PathBuf>,
+}
+
+enum VisitState {
+    Cached(PathBuf),
+    Proceed,
+}
+
+impl BuildTracker {
+    fn enter(&mut self, pkg_name: &str) -> anyhow::Result<VisitState> {
+        if let Some(path) = self.built.get(pkg_name) {
+            return Ok(VisitState::Cached(path.clone()));
+        }
+        if !self.active.insert(pkg_name.to_string()) {
+            anyhow::bail!("circular AUR dependency detected involving '{pkg_name}'");
+        }
+        Ok(VisitState::Proceed)
+    }
+
+    fn exit_ok(&mut self, pkg_name: &str, path: PathBuf) -> PathBuf {
+        self.active.remove(pkg_name);
+        self.built.insert(pkg_name.to_string(), path.clone());
+        path
+    }
+
+    fn exit_err(&mut self, pkg_name: &str) {
+        self.active.remove(pkg_name);
+    }
+}
+
 pub async fn build(pkg_name: &str, is_verbose: bool) -> anyhow::Result<PathBuf> {
-    let mut visited = HashSet::new();
-    build_internal(pkg_name, is_verbose, None, &mut visited).await
+    let mut tracker = BuildTracker::default();
+    build_internal(pkg_name, is_verbose, None, &mut tracker).await
 }
 
 pub async fn build_with_progress(
     pkg_name: &str,
     tx: Option<&AurProgressTx>,
 ) -> anyhow::Result<PathBuf> {
-    let mut visited = HashSet::new();
-    build_internal(pkg_name, false, tx, &mut visited).await
+    let mut tracker = BuildTracker::default();
+    build_internal(pkg_name, false, tx, &mut tracker).await
 }
 
 fn build_internal<'a>(
     pkg_name: &'a str,
     is_verbose: bool,
     progress_tx: Option<&'a AurProgressTx>,
-    visited: &'a mut HashSet<String>,
+    tracker: &'a mut BuildTracker,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<PathBuf>> + Send + 'a>> {
     Box::pin(async move {
         if crate::core::is_root() {
@@ -246,41 +279,73 @@ fn build_internal<'a>(
             );
         }
 
-        if !visited.insert(pkg_name.to_string()) {
-            anyhow::bail!("circular AUR dependency detected involving '{pkg_name}'");
+        if let VisitState::Cached(path) = tracker.enter(pkg_name)? {
+            return Ok(path);
         }
 
-        if progress_tx.is_none() {
-            crate::core::ensure_sudo().await?;
+        match build_internal_step(pkg_name, is_verbose, progress_tx, tracker).await {
+            Ok(path) => Ok(tracker.exit_ok(pkg_name, path)),
+            Err(e) => {
+                tracker.exit_err(pkg_name);
+                Err(e)
+            }
         }
+    })
+}
 
-        let aur_cache_dir = crate::config::resolve_aur_cache_dir();
-        tokio::fs::create_dir_all(&aur_cache_dir).await?;
+async fn build_internal_step(
+    pkg_name: &str,
+    is_verbose: bool,
+    progress_tx: Option<&AurProgressTx>,
+    tracker: &mut BuildTracker,
+) -> anyhow::Result<PathBuf> {
+    if progress_tx.is_none() {
+        crate::core::ensure_sudo().await?;
+    }
 
-        let clone_name = resolve_package_base(pkg_name).await;
-        if !is_safe_aur_segment(&clone_name) {
-            anyhow::bail!("unsafe package base name '{clone_name}'");
-        }
-        let pkg_dir = aur_cache_dir.join(&clone_name);
+    let aur_cache_dir = crate::config::resolve_aur_cache_dir();
+    tokio::fs::create_dir_all(&aur_cache_dir).await?;
 
-        let fetch_spinner = progress_tx
-            .is_none()
-            .then(|| crate::ui::spinner(&format!("fetching {} from aur...", pkg_name.bold())));
-        emit_progress(
-            progress_tx,
-            Some(format!("fetching {pkg_name} from aur...")),
-            Some(format!(":: fetching {pkg_name} from aur...")),
-        )
-        .await;
+    let clone_name = resolve_package_base(pkg_name).await;
+    if !is_safe_aur_segment(&clone_name) {
+        anyhow::bail!("unsafe package base name '{clone_name}'");
+    }
+    let pkg_dir = aur_cache_dir.join(&clone_name);
 
-        if pkg_dir.exists() {
-            let fetch_ok = Command::new("git")
+    let fetch_spinner = progress_tx
+        .is_none()
+        .then(|| crate::ui::spinner(&format!("fetching {} from aur...", pkg_name.bold())));
+    emit_progress(
+        progress_tx,
+        Some(format!("fetching {pkg_name} from aur...")),
+        Some(format!(":: fetching {pkg_name} from aur...")),
+    )
+    .await;
+
+    if pkg_dir.exists() {
+        let fetch_ok = Command::new("git")
+            .args([
+                "-C",
+                &pkg_dir.to_string_lossy(),
+                "fetch",
+                "--quiet",
+                "origin",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .status()
+            .await?
+            .success();
+        let reset_ok = if fetch_ok {
+            Command::new("git")
                 .args([
                     "-C",
                     &pkg_dir.to_string_lossy(),
-                    "fetch",
-                    "--quiet",
-                    "origin",
+                    "reset",
+                    "--hard",
+                    "FETCH_HEAD",
                 ])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -288,304 +353,288 @@ fn build_internal<'a>(
                 .kill_on_drop(true)
                 .status()
                 .await?
-                .success();
-            let reset_ok = if fetch_ok {
-                Command::new("git")
-                    .args([
-                        "-C",
-                        &pkg_dir.to_string_lossy(),
-                        "reset",
-                        "--hard",
-                        "FETCH_HEAD",
-                    ])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .kill_on_drop(true)
-                    .status()
-                    .await?
-                    .success()
-            } else {
-                false
-            };
-
-            if !reset_ok {
-                if let Some(sp) = fetch_spinner {
-                    sp.finish_and_clear();
-                }
-                anyhow::bail!("failed to update cached repository for {pkg_name}");
-            }
+                .success()
         } else {
-            let aur_url = format!("https://aur.archlinux.org/{clone_name}.git");
-            let status = Command::new("git")
-                .args(["clone", "--", &aur_url])
-                .arg(&pkg_dir)
+            false
+        };
+
+        if !reset_ok {
+            if let Some(sp) = fetch_spinner {
+                sp.finish_and_clear();
+            }
+            anyhow::bail!("failed to update cached repository for {pkg_name}");
+        }
+    } else {
+        let aur_url = format!("https://aur.archlinux.org/{clone_name}.git");
+        let status = Command::new("git")
+            .args(["clone", "--", &aur_url])
+            .arg(&pkg_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .status()
+            .await?;
+
+        if !status.success() {
+            if let Some(sp) = fetch_spinner {
+                sp.finish_and_clear();
+            }
+            let _ = tokio::fs::remove_dir_all(&pkg_dir).await;
+            anyhow::bail!("failed to clone {pkg_name}. does it exist?");
+        }
+    }
+    if let Some(sp) = fetch_spinner {
+        sp.finish_and_clear();
+    }
+
+    let dep_spinner = progress_tx
+        .is_none()
+        .then(|| crate::ui::spinner("resolving dependencies..."));
+    emit_progress(
+        progress_tx,
+        Some("resolving aur dependencies...".into()),
+        None,
+    )
+    .await;
+
+    let srcinfo_out = Command::new("makepkg")
+        .arg("--printsrcinfo")
+        .current_dir(&pkg_dir)
+        .kill_on_drop(true)
+        .output()
+        .await?;
+
+    if !srcinfo_out.status.success() {
+        if let Some(sp) = dep_spinner {
+            sp.finish_and_clear();
+        }
+        anyhow::bail!("failed to read PKGBUILD for {pkg_name}");
+    }
+
+    let srcinfo_str = String::from_utf8_lossy(&srcinfo_out.stdout);
+    let all_deps = parse_srcinfo_depends(&srcinfo_str, std::env::consts::ARCH);
+    if let Some(bad) = all_deps.iter().find(|d| d.starts_with('-')) {
+        anyhow::bail!("unsafe dependency name in .SRCINFO: '{bad}'");
+    }
+
+    let mut missing_deps = Vec::new();
+    if !all_deps.is_empty() {
+        let pacman_t = Command::new("pacman")
+            .args(["-T", "--"])
+            .args(&all_deps)
+            .kill_on_drop(true)
+            .output()
+            .await?;
+
+        let missing_str = String::from_utf8_lossy(&pacman_t.stdout);
+        for dep in missing_str.lines() {
+            let dep = dep.trim();
+            if !dep.is_empty() && !dep.starts_with('-') {
+                missing_deps.push(dep.to_string());
+            }
+        }
+    }
+    if let Some(sp) = dep_spinner {
+        sp.finish_and_clear();
+    }
+
+    if !missing_deps.is_empty() {
+        let mut repo_deps = Vec::new();
+        let mut aur_deps = Vec::new();
+
+        for dep in &missing_deps {
+            let is_repo = Command::new("pacman")
+                .args(["-Sp", "--print-format", "%n", "--", dep])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .kill_on_drop(true)
                 .status()
-                .await?;
-
-            if !status.success() {
-                if let Some(sp) = fetch_spinner {
-                    sp.finish_and_clear();
-                }
-                anyhow::bail!("failed to clone {pkg_name}. does it exist?");
-            }
-        }
-        if let Some(sp) = fetch_spinner {
-            sp.finish_and_clear();
-        }
-
-        let dep_spinner = progress_tx
-            .is_none()
-            .then(|| crate::ui::spinner("resolving dependencies..."));
-        emit_progress(
-            progress_tx,
-            Some("resolving aur dependencies...".into()),
-            None,
-        )
-        .await;
-
-        let srcinfo_out = Command::new("makepkg")
-            .arg("--printsrcinfo")
-            .current_dir(&pkg_dir)
-            .kill_on_drop(true)
-            .output()
-            .await?;
-
-        if !srcinfo_out.status.success() {
-            if let Some(sp) = dep_spinner {
-                sp.finish_and_clear();
-            }
-            anyhow::bail!("failed to read PKGBUILD for {pkg_name}");
-        }
-
-        let srcinfo_str = String::from_utf8_lossy(&srcinfo_out.stdout);
-        let all_deps = parse_srcinfo_depends(&srcinfo_str, std::env::consts::ARCH);
-        if let Some(bad) = all_deps.iter().find(|d| d.starts_with('-')) {
-            anyhow::bail!("unsafe dependency name in .SRCINFO: '{bad}'");
-        }
-
-        let mut missing_deps = Vec::new();
-        if !all_deps.is_empty() {
-            let pacman_t = Command::new("pacman")
-                .args(["-T", "--"])
-                .args(&all_deps)
-                .kill_on_drop(true)
-                .output()
-                .await?;
-
-            let missing_str = String::from_utf8_lossy(&pacman_t.stdout);
-            for dep in missing_str.lines() {
-                let dep = dep.trim();
-                if !dep.is_empty() && !dep.starts_with('-') {
-                    missing_deps.push(dep.to_string());
-                }
-            }
-        }
-        if let Some(sp) = dep_spinner {
-            sp.finish_and_clear();
-        }
-
-        if !missing_deps.is_empty() {
-            let mut repo_deps = Vec::new();
-            let mut aur_deps = Vec::new();
-
-            for dep in &missing_deps {
-                let is_repo = Command::new("pacman")
-                    .args(["-Sp", "--print-format", "%n", "--", dep])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .kill_on_drop(true)
-                    .status()
-                    .await
-                    .is_ok_and(|s| s.success());
-                if is_repo {
-                    repo_deps.push(dep.clone());
-                } else {
-                    aur_deps.push(strip_dep_constraint(dep).to_string());
-                }
-            }
-
-            if !repo_deps.is_empty() {
-                let install_spinner = progress_tx.is_none().then(|| {
-                    crate::ui::spinner(&format!(
-                        "installing {} missing repo dependencies...",
-                        repo_deps.len()
-                    ))
-                });
-                emit_progress(
-                    progress_tx,
-                    Some(format!(
-                        "installing {} build dependencies...",
-                        repo_deps.len()
-                    )),
-                    Some(format!(":: installing repo deps: {}", repo_deps.join(" "))),
-                )
-                .await;
-
-                let mut pac_args = vec![
-                    "-S".to_string(),
-                    "--asdeps".to_string(),
-                    "--noconfirm".to_string(),
-                    "--color=never".to_string(),
-                    "--".to_string(),
-                ];
-                pac_args.extend(repo_deps.iter().cloned());
-
-                let res = run_priv_pacman(&pac_args, progress_tx.is_some()).await;
-                if let Some(sp) = install_spinner {
-                    sp.finish_and_clear();
-                }
-                if let Err(e) = res {
-                    anyhow::bail!(
-                        "failed to install missing build dependencies ({}): {e}",
-                        repo_deps.join(" ")
-                    );
-                }
-            }
-
-            for aur_dep in aur_deps {
-                if !is_safe_aur_segment(&aur_dep) {
-                    anyhow::bail!("unsafe AUR dependency name '{aur_dep}'");
-                }
-                let still_missing = Command::new("pacman")
-                    .args(["-T", "--", &aur_dep])
-                    .kill_on_drop(true)
-                    .status()
-                    .await
-                    .is_ok_and(|s| !s.success());
-                if !still_missing {
-                    continue;
-                }
-
-                let dep_archive =
-                    build_internal(&aur_dep, is_verbose, progress_tx, visited).await?;
-                emit_progress(
-                    progress_tx,
-                    Some(format!("installing aur dependency {aur_dep}...")),
-                    Some(format!(":: installing aur dep {aur_dep}")),
-                )
-                .await;
-
-                let u_args = vec![
-                    "-U".to_string(),
-                    "--asdeps".to_string(),
-                    "--noconfirm".to_string(),
-                    "--color=never".to_string(),
-                    dep_archive.to_string_lossy().to_string(),
-                ];
-                if let Err(e) = run_priv_pacman(&u_args, progress_tx.is_some()).await {
-                    anyhow::bail!("failed to install built AUR dependency '{aur_dep}': {e}");
-                }
+                .await
+                .is_ok_and(|s| s.success());
+            if is_repo {
+                repo_deps.push(dep.clone());
+            } else {
+                aur_deps.push(strip_dep_constraint(dep).to_string());
             }
         }
 
-        if is_verbose && progress_tx.is_none() {
-            println!(
-                "{} [verbose] building {} with native output...",
-                "::".blue(),
-                pkg_name.bold()
-            );
-            let mut child = Command::new("makepkg")
-                .current_dir(&pkg_dir)
-                .args(["-cf", "--noconfirm", "--nocheck"])
-                .stdin(Stdio::inherit())
-                .stdout(Stdio::inherit())
-                .stderr(Stdio::inherit())
-                .kill_on_drop(true)
-                .spawn()?;
-
-            let status = child.wait().await?;
-            if !status.success() {
-                anyhow::bail!("makepkg failed with code {}", status.code().unwrap_or(1));
-            }
-        } else {
-            let build_spinner = progress_tx
-                .is_none()
-                .then(|| crate::ui::spinner(&format!("preparing to build {}...", pkg_name.bold())));
+        if !repo_deps.is_empty() {
+            let install_spinner = progress_tx.is_none().then(|| {
+                crate::ui::spinner(&format!(
+                    "installing {} missing repo dependencies...",
+                    repo_deps.len()
+                ))
+            });
             emit_progress(
                 progress_tx,
-                Some(format!("building {pkg_name}...")),
-                Some(format!(":: building {pkg_name} with makepkg")),
+                Some(format!(
+                    "installing {} build dependencies...",
+                    repo_deps.len()
+                )),
+                Some(format!(":: installing repo deps: {}", repo_deps.join(" "))),
             )
             .await;
 
-            let mut child = Command::new("makepkg")
-                .current_dir(&pkg_dir)
-                .args(["-cf", "--noconfirm", "--nocheck"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()?;
+            let mut pac_args = vec![
+                "-S".to_string(),
+                "--asdeps".to_string(),
+                "--noconfirm".to_string(),
+                "--color=never".to_string(),
+                "--".to_string(),
+            ];
+            pac_args.extend(repo_deps.iter().cloned());
 
-            let stdout = child
-                .stdout
-                .take()
-                .ok_or_else(|| anyhow::anyhow!("failed to capture stdout"))?;
-            let mut stderr = child
-                .stderr
-                .take()
-                .ok_or_else(|| anyhow::anyhow!("failed to capture stderr"))?;
-
-            let err_handle = tokio::spawn(async move {
-                let mut bytes = Vec::new();
-                let _ = stderr.read_to_end(&mut bytes).await;
-                String::from_utf8_lossy(&bytes).into_owned()
-            });
-
-            let mut saw_build = false;
-            crate::core::process::stream_cr_lf_lines(stdout, |raw| {
-                let clean = raw.trim();
-                if let Some((spinner_msg, tui_msg)) =
-                    classify_makepkg_phase(clean, pkg_name, &mut saw_build)
-                {
-                    if let Some(ref sp) = build_spinner {
-                        sp.set_message(spinner_msg);
-                    }
-                    if let Some(ch) = progress_tx {
-                        let _ = ch.try_send((Some(tui_msg), None));
-                    }
-                }
-            })
-            .await;
-
-            let status = child.wait().await?;
-            if let Some(sp) = build_spinner {
+            let res = run_priv_pacman(&pac_args, progress_tx.is_some()).await;
+            if let Some(sp) = install_spinner {
                 sp.finish_and_clear();
             }
-
-            let err_output = err_handle.await.unwrap_or_default();
-
-            if !status.success() {
+            if let Err(e) = res {
                 anyhow::bail!(
-                    "makepkg failed (code {}):\n{}",
-                    status.code().unwrap_or(1),
-                    err_output.trim().red()
+                    "failed to install missing build dependencies ({}): {e}",
+                    repo_deps.join(" ")
                 );
             }
         }
 
-        let pkglist_out = Command::new("makepkg")
-            .arg("--packagelist")
-            .current_dir(&pkg_dir)
-            .kill_on_drop(true)
-            .output()
-            .await?;
+        for aur_dep in aur_deps {
+            if !is_safe_aur_segment(&aur_dep) {
+                anyhow::bail!("unsafe AUR dependency name '{aur_dep}'");
+            }
+            let still_missing = Command::new("pacman")
+                .args(["-T", "--", &aur_dep])
+                .kill_on_drop(true)
+                .status()
+                .await
+                .is_ok_and(|s| !s.success());
+            if !still_missing {
+                continue;
+            }
 
-        if pkglist_out.status.success()
-            && let Some(path) =
-                select_built_archive(&String::from_utf8_lossy(&pkglist_out.stdout), pkg_name)
-        {
-            return Ok(path);
+            let dep_archive = build_internal(&aur_dep, is_verbose, progress_tx, tracker).await?;
+            emit_progress(
+                progress_tx,
+                Some(format!("installing aur dependency {aur_dep}...")),
+                Some(format!(":: installing aur dep {aur_dep}")),
+            )
+            .await;
+
+            let u_args = vec![
+                "-U".to_string(),
+                "--asdeps".to_string(),
+                "--noconfirm".to_string(),
+                "--color=never".to_string(),
+                "--".to_string(),
+                dep_archive.to_string_lossy().to_string(),
+            ];
+            if let Err(e) = run_priv_pacman(&u_args, progress_tx.is_some()).await {
+                anyhow::bail!("failed to install built AUR dependency '{aur_dep}': {e}");
+            }
+        }
+    }
+
+    if is_verbose && progress_tx.is_none() {
+        println!(
+            "{} [verbose] building {} with native output...",
+            "::".blue(),
+            pkg_name.bold()
+        );
+        let mut child = Command::new("makepkg")
+            .current_dir(&pkg_dir)
+            .args(["-cf", "--noconfirm", "--nocheck"])
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true)
+            .spawn()?;
+
+        let status = child.wait().await?;
+        if !status.success() {
+            anyhow::bail!("makepkg failed with code {}", status.code().unwrap_or(1));
+        }
+    } else {
+        let build_spinner = progress_tx
+            .is_none()
+            .then(|| crate::ui::spinner(&format!("preparing to build {}...", pkg_name.bold())));
+        emit_progress(
+            progress_tx,
+            Some(format!("building {pkg_name}...")),
+            Some(format!(":: building {pkg_name} with makepkg")),
+        )
+        .await;
+
+        let mut child = Command::new("makepkg")
+            .current_dir(&pkg_dir)
+            .args(["-cf", "--noconfirm", "--nocheck"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("failed to capture stdout"))?;
+        let mut stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("failed to capture stderr"))?;
+
+        let err_handle = tokio::spawn(async move {
+            let mut bytes = Vec::new();
+            let _ = stderr.read_to_end(&mut bytes).await;
+            String::from_utf8_lossy(&bytes).into_owned()
+        });
+
+        let mut saw_build = false;
+        crate::core::process::stream_cr_lf_lines(stdout, |raw| {
+            let clean = raw.trim();
+            if let Some((spinner_msg, tui_msg)) =
+                classify_makepkg_phase(clean, pkg_name, &mut saw_build)
+            {
+                if let Some(ref sp) = build_spinner {
+                    sp.set_message(spinner_msg);
+                }
+                if let Some(ch) = progress_tx {
+                    let _ = ch.try_send((Some(tui_msg), None));
+                }
+            }
+        })
+        .await;
+
+        let status = child.wait().await?;
+        if let Some(sp) = build_spinner {
+            sp.finish_and_clear();
         }
 
-        anyhow::bail!("build succeeded but could not locate the .pkg.tar archive")
-    })
+        let err_output = err_handle.await.unwrap_or_default();
+
+        if !status.success() {
+            anyhow::bail!(
+                "makepkg failed (code {}):\n{}",
+                status.code().unwrap_or(1),
+                err_output.trim().red()
+            );
+        }
+    }
+
+    let pkglist_out = Command::new("makepkg")
+        .arg("--packagelist")
+        .current_dir(&pkg_dir)
+        .kill_on_drop(true)
+        .output()
+        .await?;
+
+    if pkglist_out.status.success()
+        && let Some(path) =
+            select_built_archive(&String::from_utf8_lossy(&pkglist_out.stdout), pkg_name)
+    {
+        return Ok(path);
+    }
+
+    anyhow::bail!("build succeeded but could not locate the .pkg.tar archive")
 }
 
 fn aur_client() -> anyhow::Result<reqwest::Client> {
@@ -1235,5 +1284,25 @@ source = valid::git+https://example.com/valid.git#branch=main
             devel_state_path_from_env(None, Some("/home/alice")),
             Some(PathBuf::from("/home/alice/.local/share/haj/devel.json"))
         );
+    }
+
+    #[test]
+    fn test_build_tracker_allows_diamonds_and_rejects_cycles() {
+        let mut tracker = BuildTracker::default();
+        assert!(matches!(tracker.enter("a"), Ok(VisitState::Proceed)));
+        assert!(matches!(tracker.enter("b"), Ok(VisitState::Proceed)));
+        // Cycle: a -> b -> a
+        assert!(tracker.enter("a").is_err());
+
+        // Diamond: b finishes cleanly; a depends on c which also depends on b.
+        let b_path = PathBuf::from("/tmp/b-1.0.pkg.tar.zst");
+        tracker.exit_ok("b", b_path.clone());
+        assert!(matches!(tracker.enter("c"), Ok(VisitState::Proceed)));
+        match tracker.enter("b").unwrap() {
+            VisitState::Cached(p) => assert_eq!(p, b_path),
+            VisitState::Proceed => panic!("expected cached build for diamond dependency"),
+        }
+        tracker.exit_ok("c", PathBuf::from("/tmp/c-1.0.pkg.tar.zst"));
+        tracker.exit_ok("a", PathBuf::from("/tmp/a-1.0.pkg.tar.zst"));
     }
 }
