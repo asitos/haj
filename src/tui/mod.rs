@@ -3,9 +3,23 @@ use crossterm::{
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use ratatui::{Terminal, backend::CrosstermBackend, text::Text, widgets::ListState};
+use ratatui::{
+    Terminal,
+    backend::CrosstermBackend,
+    layout::{Constraint, Direction, Layout, Rect},
+    text::Text,
+    widgets::ListState,
+};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, io, sync::Arc, time::Instant};
+use std::{
+    collections::HashSet,
+    io,
+    sync::{
+        Arc, Once,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 use tokio::sync::mpsc;
 
@@ -81,8 +95,6 @@ pub enum PackageFilter {
     Updates,
     Aur,
     Repositories,
-    #[allow(dead_code)]
-    Repo(String),
     Group(String),
 }
 
@@ -110,7 +122,6 @@ impl std::fmt::Display for PackageFilter {
             Self::Updates => write!(f, "updates"),
             Self::Aur => write!(f, "aur"),
             Self::Repositories => write!(f, "repositories"),
-            Self::Repo(name) => write!(f, "repo:{name}"),
             Self::Group(name) => write!(f, "group:{name}"),
         }
     }
@@ -210,7 +221,6 @@ pub struct RefreshSnapshot {
     pub updates_count: usize,
     pub transactions: Vec<Transaction>,
     pub groups: Vec<GroupInfo>,
-    pub group_items: Vec<String>,
     pub cache_size: String,
     pub explicit_count: usize,
     pub kernel: String,
@@ -287,7 +297,6 @@ pub struct App {
     pub filters: Vec<PackageFilter>,
     pub filter_idx: usize,
     pub sort_mode: SortMode,
-    pub pending_g: bool,
     pub package_list: Vec<crate::core::package::PackageModel>,
     pub remote_aur_packages: Vec<crate::core::package::PackageModel>,
     pub aur_last_query: String,
@@ -327,7 +336,6 @@ pub struct App {
     pub history_expanded: bool,
     pub history_input_mode: InputMode,
 
-    pub group_items: Vec<String>,
     pub group_state: ListState,
     pub cache_size: String,
 
@@ -354,6 +362,7 @@ pub struct App {
     pub selection_mode: SelectionMode,
     pub needs_refresh: bool,
     pub is_refreshing: bool,
+    pub tx_failed: bool,
     pub pending_external_updates: Option<Vec<(String, String, String)>>,
     pub theme: theme::Theme,
 }
@@ -384,13 +393,8 @@ impl App {
             .and_then(|data| serde_json::from_str(&data).ok())
             .unwrap_or_default();
 
-        let (saved_idx, saved_scroll) = std::fs::read_to_string(cache_dir.join("news_state.json"))
-            .ok()
-            .and_then(|data| serde_json::from_str::<(usize, u16)>(&data).ok())
-            .unwrap_or((0, 0));
-
         let mut list_state = ListState::default();
-        list_state.select(Some(saved_idx));
+        list_state.select(Some(0));
 
         let mut app = Self {
             should_quit: false,
@@ -406,7 +410,6 @@ impl App {
             filters: dynamic_filters,
             filter_idx: 0,
             sort_mode: SortMode::Relevance,
-            pending_g: false,
             orphan_count: 0,
             package_list: Vec::new(),
             remote_aur_packages: Vec::new(),
@@ -429,7 +432,7 @@ impl App {
             filtered_news: Vec::new(),
             read_news,
             news_list_state: list_state,
-            news_scroll: saved_scroll,
+            news_scroll: 0,
             news_search_query: String::new(),
             news_focus: NewsFocus::List,
             is_fetching_news: is_arch_news,
@@ -454,7 +457,6 @@ impl App {
             history_expanded: false,
             history_input_mode: InputMode::Normal,
 
-            group_items: Vec::new(),
             cache_size: "unknown".into(),
             explicit_count: 0,
             kernel: "unknown".into(),
@@ -483,12 +485,31 @@ impl App {
             selection_mode: SelectionMode::Explicit,
             needs_refresh: true,
             is_refreshing: false,
+            tx_failed: false,
             pending_external_updates: None,
             theme: theme::Theme::from_config(&crate::config::load_config().colors),
         };
 
         app.refresh_state();
         app
+    }
+
+    pub fn is_text_input_active(&self) -> bool {
+        matches!(
+            (
+                &self.screen,
+                &self.input_mode,
+                &self.history_input_mode,
+                &self.group_input_mode,
+            ),
+            (
+                CurrentScreen::Browser | CurrentScreen::News,
+                InputMode::Editing,
+                _,
+                _
+            ) | (CurrentScreen::History, _, InputMode::Editing, _)
+                | (CurrentScreen::Groups, _, _, InputMode::Editing)
+        )
     }
 
     pub fn get_selected_count(&self) -> usize {
@@ -685,7 +706,6 @@ impl App {
         self.transactions = snap.transactions;
         self.update_history_filter();
         self.groups = snap.groups;
-        self.group_items = snap.group_items;
         self.cache_size = snap.cache_size;
 
         if !self.transactions.is_empty() {
@@ -736,7 +756,6 @@ impl App {
                     PackageFilter::Updates => p.is_upgradable,
                     PackageFilter::Aur => p.is_external(),
                     PackageFilter::Repositories => !p.is_external(),
-                    PackageFilter::Repo(name) => &p.repo == name,
 
                     PackageFilter::Group(gname) => {
                         if let Some(g) = self.groups.iter().find(|x| &x.name == gname) {
@@ -1082,7 +1101,6 @@ pub(crate) async fn fetch_refresh_snapshot(
     }
 
     let (cache_size_opt, last_sync_ts) = meta_res.unwrap_or((None, None));
-    let group_items = groups.iter().map(|g| g.name.clone()).collect();
     let cache_size = cache_size_opt.unwrap_or_else(|| "unknown".to_string());
     let kernel = uname_res
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -1111,7 +1129,6 @@ pub(crate) async fn fetch_refresh_snapshot(
         updates_count,
         transactions,
         groups,
-        group_items,
         cache_size,
         explicit_count,
         kernel,
@@ -1122,7 +1139,67 @@ pub(crate) async fn fetch_refresh_snapshot(
     }
 }
 
+static TUI_ACTIVE: AtomicBool = AtomicBool::new(false);
+static TUI_PANIC_HOOK: Once = Once::new();
+
+pub fn restore_terminal() {
+    if TUI_ACTIVE.swap(false, Ordering::SeqCst) {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
+    }
+}
+
+struct TerminalGuard;
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        restore_terminal();
+    }
+}
+
+pub(crate) fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
+    let popup_layout = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(
+            [
+                Constraint::Percentage((100 - percent_y) / 2),
+                Constraint::Percentage(percent_y),
+                Constraint::Percentage((100 - percent_y) / 2),
+            ]
+            .as_ref(),
+        )
+        .split(r);
+
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints(
+            [
+                Constraint::Percentage((100 - percent_x) / 2),
+                Constraint::Percentage(percent_x),
+                Constraint::Percentage((100 - percent_x) / 2),
+            ]
+            .as_ref(),
+        )
+        .split(popup_layout[1])[1]
+}
+
+pub(crate) fn draw_bar(pct: f64, width: usize) -> String {
+    let filled = ((pct / 100.0) * width as f64).round() as usize;
+    let filled = filled.min(width);
+    let empty = width.saturating_sub(filled);
+    format!("{}{}", "█".repeat(filled), "░".repeat(empty))
+}
+
 pub async fn run(backend_pkg_mgr: Arc<dyn crate::backend::traits::PackageManager>) -> Result<()> {
+    TUI_PANIC_HOOK.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            restore_terminal();
+            prev(info);
+        }));
+    });
+    TUI_ACTIVE.store(true, Ordering::SeqCst);
+    let _guard = TerminalGuard;
+
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
@@ -1133,9 +1210,7 @@ pub async fn run(backend_pkg_mgr: Arc<dyn crate::backend::traits::PackageManager
         backend_pkg_mgr.capabilities().supports_external,
     );
     let res = run_app(&mut terminal, &mut app, backend_pkg_mgr).await;
-    disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
+    drop(_guard);
     res
 }
 
@@ -1293,5 +1368,21 @@ mod tests {
         app.apply_cached_catalog(stale);
         assert_eq!(app.package_list.len(), 1);
         assert_eq!(app.installed_count, 1);
+    }
+
+    #[test]
+    fn test_is_text_input_active_and_draw_bar() {
+        let mut app = App::new("pacman", true);
+        assert!(!app.is_text_input_active());
+        app.screen = CurrentScreen::Browser;
+        app.input_mode = InputMode::Editing;
+        assert!(app.is_text_input_active());
+        app.screen = CurrentScreen::History;
+        assert!(!app.is_text_input_active());
+        app.history_input_mode = InputMode::Editing;
+        assert!(app.is_text_input_active());
+
+        assert_eq!(draw_bar(50.0, 10), "█████░░░░░");
+        assert_eq!(draw_bar(150.0, 4), "████");
     }
 }

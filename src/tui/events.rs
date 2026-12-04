@@ -327,6 +327,65 @@ where
     auth_res
 }
 
+fn prompt_gerund(verb: &str) -> &'static str {
+    match verb {
+        "install" => "installing",
+        "remove" => "removing",
+        "upgrade" => "upgrading",
+        _ => "processing",
+    }
+}
+
+fn show_tx_error(app: &mut App, action: String, msg: impl Into<String>) {
+    app.is_installing = true;
+    app.tx_failed = true;
+    app.abort_tx = None;
+    app.current_action = action;
+    app.transaction_logs = vec![msg.into()];
+    app.progress = 0;
+}
+
+fn maybe_fetch_selected_article_body(app: &App, tx: &mpsc::Sender<TuiEvent>) {
+    if let Some(idx) = app.news_list_state.selected() {
+        let actual_idx = app.news_page.saturating_sub(1) * NEWS_PAGE_SIZE + idx;
+        if let Some(item) = app.filtered_news.get(actual_idx)
+            && (item.description == "loading article content..." || item.description.is_empty())
+        {
+            fetch_article_body(tx.clone(), item.link.clone());
+        }
+    }
+}
+
+fn spawn_clipboard_copy(text: String) {
+    tokio::spawn(async move {
+        let wl = tokio::process::Command::new("wl-copy")
+            .arg(&text)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .status()
+            .await;
+        if wl.is_ok_and(|s| s.success()) {
+            return;
+        }
+        if let Ok(mut child) = tokio::process::Command::new("xclip")
+            .args(["-selection", "clipboard"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                use tokio::io::AsyncWriteExt;
+                let _ = stdin.write_all(text.as_bytes()).await;
+            }
+            let _ = child.wait().await;
+        }
+    });
+}
+
 struct TuiTxWork {
     action_title: String,
     plans: Vec<crate::backend::traits::CommandPlan>,
@@ -338,26 +397,32 @@ async fn launch_tui_sequence<B: Backend>(
     app: &mut App,
     tx: &mpsc::Sender<TuiEvent>,
     gate: &TuiPrivilegeGate,
+    backend_pkg_mgr: &Arc<dyn crate::backend::traits::PackageManager>,
     work: TuiTxWork,
 ) where
     <B as Backend>::Error: Send + Sync + 'static,
 {
     app.is_installing = true;
-    app.current_action = work.action_title;
+    app.tx_failed = false;
+    app.current_action = work.action_title.clone();
     app.transaction_logs.clear();
     app.progress = 0;
 
     let requires_root = work.plans.iter().any(|p| p.requires_root) || !work.aur_targets.is_empty();
     if requires_root && let Err(e) = ensure_tui_plan_privilege(terminal, gate).await {
-        app.transaction_logs.push(format!("error: {e}"));
-        let _ = tx.try_send(TuiEvent::TransactionFailed);
-        let _ = tx.try_send(TuiEvent::CloseTransaction);
+        show_tx_error(app, work.action_title, format!("error: {e}"));
         return;
     }
 
     let (abort_tx, abort_rx) = mpsc::channel(1);
     app.abort_tx = Some(abort_tx);
-    spawn_transaction_sequence(tx.clone(), work.plans, work.aur_targets, abort_rx);
+    spawn_transaction_sequence(
+        tx.clone(),
+        Arc::clone(backend_pkg_mgr),
+        work.plans,
+        work.aur_targets,
+        abort_rx,
+    );
 }
 
 async fn launch_tui_plan<B: Backend>(
@@ -365,6 +430,7 @@ async fn launch_tui_plan<B: Backend>(
     app: &mut App,
     tx: &mpsc::Sender<TuiEvent>,
     gate: &TuiPrivilegeGate,
+    backend_pkg_mgr: &Arc<dyn crate::backend::traits::PackageManager>,
     action_title: String,
     plan_res: Result<crate::backend::traits::CommandPlan, crate::backend::traits::BackendError>,
 ) where
@@ -377,6 +443,7 @@ async fn launch_tui_plan<B: Backend>(
                 app,
                 tx,
                 gate,
+                backend_pkg_mgr,
                 TuiTxWork {
                     action_title,
                     plans: vec![plan],
@@ -386,12 +453,7 @@ async fn launch_tui_plan<B: Backend>(
             .await;
         }
         Err(e) => {
-            app.is_installing = true;
-            app.current_action = action_title;
-            app.transaction_logs = vec![format!("error: {e}")];
-            app.progress = 0;
-            let _ = tx.try_send(TuiEvent::TransactionFailed);
-            let _ = tx.try_send(TuiEvent::CloseTransaction);
+            show_tx_error(app, action_title, format!("error: {e}"));
         }
     }
 }
@@ -524,6 +586,7 @@ async fn run_streamed_plan(
 
 fn spawn_transaction_sequence(
     tx_channel: mpsc::Sender<TuiEvent>,
+    backend: Arc<dyn crate::backend::traits::PackageManager>,
     plans: Vec<crate::backend::traits::CommandPlan>,
     aur_targets: Vec<String>,
     mut abort_rx: mpsc::Receiver<()>,
@@ -533,26 +596,11 @@ fn spawn_transaction_sequence(
             if let Err(err) = run_streamed_plan(&tx_channel, plan, &mut abort_rx).await {
                 let _ = tx_channel.send(TuiEvent::PacmanLog(err)).await;
                 let _ = tx_channel.send(TuiEvent::TransactionFailed).await;
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                let _ = tx_channel.send(TuiEvent::CloseTransaction).await;
                 return;
             }
         }
 
         if !aur_targets.is_empty() {
-            let backend = match crate::backend::detect_backend() {
-                Ok(b) => b,
-                Err(e) => {
-                    let _ = tx_channel
-                        .send(TuiEvent::PacmanLog(format!("error: {e}")))
-                        .await;
-                    let _ = tx_channel.send(TuiEvent::TransactionFailed).await;
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    let _ = tx_channel.send(TuiEvent::CloseTransaction).await;
-                    return;
-                }
-            };
-
             let (aur_tx, mut aur_rx) = mpsc::channel::<(Option<String>, Option<String>)>(32);
             let tx_fwd = tx_channel.clone();
             tokio::spawn(async move {
@@ -584,8 +632,6 @@ fn spawn_transaction_sequence(
                             {
                                 let _ = tx_channel.send(TuiEvent::PacmanLog(err)).await;
                                 let _ = tx_channel.send(TuiEvent::TransactionFailed).await;
-                                tokio::time::sleep(Duration::from_secs(2)).await;
-                                let _ = tx_channel.send(TuiEvent::CloseTransaction).await;
                                 return;
                             }
                             crate::core::aur::record_devel_installed(&pkg, &pkg_path).await;
@@ -595,8 +641,6 @@ fn spawn_transaction_sequence(
                                 .send(TuiEvent::PacmanLog(format!("error: {e}")))
                                 .await;
                             let _ = tx_channel.send(TuiEvent::TransactionFailed).await;
-                            tokio::time::sleep(Duration::from_secs(2)).await;
-                            let _ = tx_channel.send(TuiEvent::CloseTransaction).await;
                             return;
                         }
                     },
@@ -605,8 +649,6 @@ fn spawn_transaction_sequence(
                             .send(TuiEvent::PacmanLog(format!("error: {e}")))
                             .await;
                         let _ = tx_channel.send(TuiEvent::TransactionFailed).await;
-                        tokio::time::sleep(Duration::from_secs(2)).await;
-                        let _ = tx_channel.send(TuiEvent::CloseTransaction).await;
                         return;
                     }
                 }
@@ -902,6 +944,7 @@ where
                             app,
                             &tx,
                             &priv_gate,
+                            &backend_pkg_mgr,
                             format!("sweeping {} orphans...", orphans.len()),
                             backend_pkg_mgr.build_clean_orphans(),
                         )
@@ -936,9 +979,14 @@ where
                 TuiEvent::TransactionComplete => {
                     app.current_action = "changes complete".to_string();
                 }
-                TuiEvent::TransactionFailed => app.current_action = "changes failed X".to_string(),
+                TuiEvent::TransactionFailed => {
+                    app.tx_failed = true;
+                    app.abort_tx = None;
+                    app.current_action = "changes failed X".to_string();
+                }
                 TuiEvent::CloseTransaction => {
                     app.is_installing = false;
+                    app.tx_failed = false;
                     app.progress = 0;
                     app.refresh_state();
                 }
@@ -949,17 +997,7 @@ where
                     app.news_items = items;
                     app.news_last_updated = time;
                     app.update_news_search(false);
-
-                    if let Some(idx) = app.news_list_state.selected() {
-                        let page_size = NEWS_PAGE_SIZE;
-                        let actual_idx = (app.news_page.saturating_sub(1)) * page_size + idx;
-                        if let Some(item) = app.filtered_news.get(actual_idx)
-                            && (item.description == "loading article content..."
-                                || item.description.is_empty())
-                        {
-                            fetch_article_body(tx.clone(), item.link.clone());
-                        }
-                    }
+                    maybe_fetch_selected_article_body(app, &tx);
                 }
                 TuiEvent::NewsFetchFailed(err) => {
                     app.is_fetching_news = false;
@@ -1027,13 +1065,18 @@ where
                         continue;
                     }
 
-                    if let KeyCode::Char('?') = key.code {
-                        app.show_help = true;
-                        continue;
-                    }
-
                     if app.is_installing {
-                        if let KeyCode::Char('q') = key.code
+                        if app.tx_failed {
+                            if matches!(
+                                key.code,
+                                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')
+                            ) {
+                                app.is_installing = false;
+                                app.tx_failed = false;
+                                app.progress = 0;
+                                app.refresh_state();
+                            }
+                        } else if let KeyCode::Char('q') = key.code
                             && let Some(tx_abort) = app.abort_tx.take()
                         {
                             let _ = tx_abort.try_send(());
@@ -1049,14 +1092,11 @@ where
                         match key.code {
                             KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
                                 app.show_prompt = false;
+                                let verb = prompt_gerund(&app.prompt_type);
                                 let action_title = if app.prompt_targets.len() > 1 {
-                                    format!(
-                                        "{}ing {} packages...",
-                                        app.prompt_type,
-                                        app.prompt_targets.len()
-                                    )
+                                    format!("{verb} {} packages...", app.prompt_targets.len())
                                 } else {
-                                    format!("{}ing {}...", app.prompt_type, app.prompt_targets[0])
+                                    format!("{verb} {}...", app.prompt_targets[0])
                                 };
 
                                 if app.prompt_type == "install" {
@@ -1074,12 +1114,11 @@ where
                                         match backend_pkg_mgr.build_install(&native_targets) {
                                             Ok(p) => plans.push(p),
                                             Err(e) => {
-                                                app.is_installing = true;
-                                                app.current_action = action_title;
-                                                app.transaction_logs = vec![format!("error: {e}")];
-                                                app.progress = 0;
-                                                let _ = tx.try_send(TuiEvent::TransactionFailed);
-                                                let _ = tx.try_send(TuiEvent::CloseTransaction);
+                                                show_tx_error(
+                                                    app,
+                                                    action_title,
+                                                    format!("error: {e}"),
+                                                );
                                                 app.selected_packages.clear();
                                                 app.prompt_targets.clear();
                                                 continue;
@@ -1091,6 +1130,7 @@ where
                                         app,
                                         &tx,
                                         &priv_gate,
+                                        &backend_pkg_mgr,
                                         TuiTxWork {
                                             action_title,
                                             plans,
@@ -1106,6 +1146,7 @@ where
                                         app,
                                         &tx,
                                         &priv_gate,
+                                        &backend_pkg_mgr,
                                         action_title,
                                         backend_pkg_mgr.build_remove(&target_refs),
                                     )
@@ -1121,6 +1162,11 @@ where
                             }
                             _ => {}
                         }
+                        continue;
+                    }
+
+                    if matches!(key.code, KeyCode::Char('?')) && !app.is_text_input_active() {
+                        app.show_help = true;
                         continue;
                     }
 
@@ -1152,6 +1198,7 @@ where
                                             app,
                                             &tx,
                                             &priv_gate,
+                                            &backend_pkg_mgr,
                                             TuiTxWork {
                                                 action_title: "upgrading system...".to_string(),
                                                 plans,
@@ -1161,12 +1208,11 @@ where
                                         .await;
                                     }
                                     Err(e) => {
-                                        app.is_installing = true;
-                                        app.current_action = "upgrading system...".to_string();
-                                        app.transaction_logs = vec![format!("error: {e}")];
-                                        app.progress = 0;
-                                        let _ = tx.try_send(TuiEvent::TransactionFailed);
-                                        let _ = tx.try_send(TuiEvent::CloseTransaction);
+                                        show_tx_error(
+                                            app,
+                                            "upgrading system...".to_string(),
+                                            format!("error: {e}"),
+                                        );
                                     }
                                 }
                             }
@@ -1193,6 +1239,7 @@ where
                                     app,
                                     &tx,
                                     &priv_gate,
+                                    &backend_pkg_mgr,
                                     "cleaning package cache...".to_string(),
                                     backend_pkg_mgr.build_clean(),
                                 )
@@ -1201,17 +1248,7 @@ where
 
                             KeyCode::Char('n') => {
                                 app.screen = CurrentScreen::News;
-                                if let Some(idx) = app.news_list_state.selected() {
-                                    let page_size = NEWS_PAGE_SIZE;
-                                    let actual_idx =
-                                        (app.news_page.saturating_sub(1)) * page_size + idx;
-                                    if let Some(item) = app.filtered_news.get(actual_idx)
-                                        && (item.description == "loading article content..."
-                                            || item.description.is_empty())
-                                    {
-                                        fetch_article_body(tx.clone(), item.link.clone());
-                                    }
-                                }
+                                maybe_fetch_selected_article_body(app, &tx);
                             }
                             KeyCode::Char('t') => app.screen = CurrentScreen::Stats,
                             KeyCode::Char('h') => app.screen = CurrentScreen::History,
@@ -1226,17 +1263,7 @@ where
                             KeyCode::Enter => match app.active_widget {
                                 DashboardWidget::News => {
                                     app.screen = CurrentScreen::News;
-                                    if let Some(idx) = app.news_list_state.selected() {
-                                        let page_size = NEWS_PAGE_SIZE;
-                                        let actual_idx =
-                                            (app.news_page.saturating_sub(1)) * page_size + idx;
-                                        if let Some(item) = app.filtered_news.get(actual_idx)
-                                            && (item.description == "loading article content..."
-                                                || item.description.is_empty())
-                                        {
-                                            fetch_article_body(tx.clone(), item.link.clone());
-                                        }
-                                    }
+                                    maybe_fetch_selected_article_body(app, &tx);
                                 }
                                 DashboardWidget::Blahaj => app.screen = CurrentScreen::Browser,
                             },
@@ -1297,15 +1324,8 @@ where
                                             let next_web_page = (app.news_items.len() / 50) + 1;
                                             app.is_fetching_news = true;
                                             fetch_arch_news(tx.clone(), next_web_page);
-                                        } else if let Some(idx) = app.news_list_state.selected() {
-                                            let actual_idx = (app.news_page - 1) * page_size + idx;
-                                            if let Some(item) = app.filtered_news.get(actual_idx)
-                                                && (item.description
-                                                    == "loading article content..."
-                                                    || item.description.is_empty())
-                                            {
-                                                fetch_article_body(tx.clone(), item.link.clone());
-                                            }
+                                        } else {
+                                            maybe_fetch_selected_article_body(app, &tx);
                                         }
                                     }
                                 }
@@ -1349,26 +1369,7 @@ where
                                         let actual_idx = (app.news_page - 1) * page_size + idx;
                                         if let Some(item) = app.filtered_news.get(actual_idx) {
                                             let link = item.link.clone();
-                                            let link_clone = link.clone();
-                                            tokio::spawn(async move {
-                                                if std::process::Command::new("wl-copy")
-                                                    .arg(&link_clone)
-                                                    .output()
-                                                    .is_err()
-                                                    && let Ok(mut child) =
-                                                        std::process::Command::new("xclip")
-                                                            .args(["-selection", "clipboard"])
-                                                            .stdin(std::process::Stdio::piped())
-                                                            .spawn()
-                                                {
-                                                    if let Some(mut stdin) = child.stdin.take() {
-                                                        use std::io::Write;
-                                                        let _ =
-                                                            stdin.write_all(link_clone.as_bytes());
-                                                    }
-                                                    let _ = child.wait();
-                                                }
-                                            });
+                                            spawn_clipboard_copy(link.clone());
                                             app.current_action =
                                                 format!("copied \"{link}\" to clipboard");
                                         }
@@ -1406,27 +1407,7 @@ where
                                                 app.current_action =
                                                     "no command found to copy".to_string();
                                             } else {
-                                                let cmd_clone = cmd_to_copy.clone();
-                                                tokio::spawn(async move {
-                                                    if std::process::Command::new("wl-copy")
-                                                        .arg(&cmd_clone)
-                                                        .output()
-                                                        .is_err()
-                                                        && let Ok(mut child) =
-                                                            std::process::Command::new("xclip")
-                                                                .args(["-selection", "clipboard"])
-                                                                .stdin(std::process::Stdio::piped())
-                                                                .spawn()
-                                                    {
-                                                        if let Some(mut stdin) = child.stdin.take()
-                                                        {
-                                                            use std::io::Write;
-                                                            let _ = stdin
-                                                                .write_all(cmd_clone.as_bytes());
-                                                        }
-                                                        let _ = child.wait();
-                                                    }
-                                                });
+                                                spawn_clipboard_copy(cmd_to_copy.clone());
                                                 if cmds.len() > 1 {
                                                     app.current_action = format!(
                                                         "copied {} commands to clipboard",
@@ -1861,22 +1842,10 @@ where
                                     app.input_mode = InputMode::Editing;
                                 }
 
-                                KeyCode::Down | KeyCode::Char('j') => {
-                                    app.next_item();
-                                    app.pending_g = false;
-                                }
-                                KeyCode::Up | KeyCode::Char('k') => {
-                                    app.previous_item();
-                                    app.pending_g = false;
-                                }
-                                KeyCode::Char('g') => {
-                                    app.go_to_top();
-                                    app.pending_g = false;
-                                }
-                                KeyCode::Char('G') => {
-                                    app.go_to_bottom();
-                                    app.pending_g = false;
-                                }
+                                KeyCode::Down | KeyCode::Char('j') => app.next_item(),
+                                KeyCode::Up | KeyCode::Char('k') => app.previous_item(),
+                                KeyCode::Char('g') => app.go_to_top(),
+                                KeyCode::Char('G') => app.go_to_bottom(),
 
                                 KeyCode::Char(' ') => {
                                     if let Some(idx) = app.list_state.selected()
@@ -1957,9 +1926,7 @@ where
                                         app.show_prompt = true;
                                     }
                                 }
-                                _ => {
-                                    app.pending_g = false;
-                                }
+                                _ => {}
                             },
 
                             InputMode::Editing => match key.code {
@@ -2016,12 +1983,11 @@ where
                                 cache.loading_info = true;
                                 let tx_clone = tx.clone();
                                 let pkg_name = new_pkg.clone();
+                                let backend = Arc::clone(&backend_pkg_mgr);
                                 tokio::spawn(async move {
                                     let mut info = String::new();
                                     let mut deps = Vec::new();
-                                    if let Ok(b) = crate::backend::detect_backend()
-                                        && let Ok(Some(d)) = b.details(&pkg_name).await
-                                    {
+                                    if let Ok(Some(d)) = backend.details(&pkg_name).await {
                                         info.push_str(&format!(
                                             "Name: {}\nVersion: {}\nRepository: {}\n",
                                             d.package.name, d.package.version, d.package.repo
@@ -2055,13 +2021,14 @@ where
                                 cache.loading_files = true;
                                 let tx_clone = tx.clone();
                                 let pkg_name = new_pkg.clone();
+                                let backend = Arc::clone(&backend_pkg_mgr);
                                 tokio::spawn(async move {
-                                    let files = match crate::backend::detect_backend() {
-                                        Ok(b) => match b.list_files(&pkg_name).await {
-                                            Ok(f) if !f.is_empty() => f,
-                                            _ => vec!["no files available (package might not be installed).".to_string()],
-                                        },
-                                        Err(_) => vec!["backend unavailable.".to_string()],
+                                    let files = match backend.list_files(&pkg_name).await {
+                                        Ok(f) if !f.is_empty() => f,
+                                        _ => vec![
+                                            "no files available (package might not be installed)."
+                                                .to_string(),
+                                        ],
                                     };
                                     let _ = tx_clone
                                         .send(TuiEvent::BrowserFilesLoaded(pkg_name, files))
@@ -2150,5 +2117,17 @@ mod tests {
                 .add_modifier
                 .contains(Modifier::BOLD)
         );
+    }
+
+    #[test]
+    fn test_prompt_gerund_and_tx_error_state() {
+        assert_eq!(prompt_gerund("install"), "installing");
+        assert_eq!(prompt_gerund("remove"), "removing");
+        assert_eq!(prompt_gerund("upgrade"), "upgrading");
+        let mut app = App::new("pacman", true);
+        show_tx_error(&mut app, "installing...".into(), "error: failed");
+        assert!(app.is_installing);
+        assert!(app.tx_failed);
+        assert_eq!(app.transaction_logs, vec!["error: failed"]);
     }
 }

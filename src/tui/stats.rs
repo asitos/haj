@@ -145,7 +145,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         )]),
         Line::from(vec![
             Span::styled(
-                draw_bar(f64::from(health), 20),
+                super::draw_bar(f64::from(health), 20),
                 Style::default().fg(health_color),
             ),
             Span::styled(format!(" {health}%"), Style::default().fg(t.text)),
@@ -162,7 +162,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
             ),
         ]),
         Line::from(vec![
-            Span::styled(draw_bar(exp_pct, 20), Style::default().fg(t.accent)),
+            Span::styled(super::draw_bar(exp_pct, 20), Style::default().fg(t.accent)),
             Span::styled(format!(" {exp_pct:.0}%"), Style::default().fg(t.text)),
         ]),
     ];
@@ -261,11 +261,4 @@ fn format_stat(theme: &Theme, label: &str, value: &str, val_color: Color) -> Lin
             Style::default().fg(val_color).add_modifier(Modifier::BOLD),
         ),
     ])
-}
-
-fn draw_bar(pct: f64, width: usize) -> String {
-    let filled = ((pct / 100.0) * width as f64).round() as usize;
-    let filled = filled.min(width);
-    let empty = width.saturating_sub(filled);
-    format!("{}{}", "█".repeat(filled), "░".repeat(empty))
 }

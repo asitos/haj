@@ -1,7 +1,7 @@
-use super::App;
+use super::{App, centered_rect};
 use ratatui::{
     Frame,
-    layout::{Constraint, Direction, Layout, Rect},
+    layout::{Constraint, Direction, Layout},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, LineGauge, Paragraph, Wrap},
@@ -15,10 +15,15 @@ pub fn render_popup(f: &mut Frame, app: &App) {
     let area = centered_rect(55, 35, f.area());
     f.render_widget(Clear, area);
 
+    let (title, border_color) = if app.tx_failed {
+        (" command failed [esc/enter/q to close] ", app.theme.error)
+    } else {
+        (" active command [q to abort] ", app.theme.accent)
+    };
     let block = Block::default()
-        .title(" active command [q to abort] ")
+        .title(title)
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(app.theme.accent));
+        .border_style(Style::default().fg(border_color));
 
     let inner_area = block.inner(area);
     f.render_widget(block, area);
@@ -53,7 +58,13 @@ pub fn render_popup(f: &mut Frame, app: &App) {
     ]));
     f.render_widget(action_text, chunks[0]);
 
-    if app.progress == 0 {
+    if app.tx_failed {
+        let err_bar = Paragraph::new(Line::from(Span::styled(
+            " ✗ command failed — review log below and press esc, enter, or q to close",
+            Style::default().fg(app.theme.error),
+        )));
+        f.render_widget(err_bar, chunks[2]);
+    } else if app.progress == 0 {
         let width = (chunks[2].width as usize).max(4);
         let pos = ((time_ms / 60) % width as u128) as usize;
         let mut chars = vec!['─'; width];
@@ -139,30 +150,4 @@ pub fn render_confirm_popup(f: &mut Frame, app: &App) {
         .alignment(ratatui::layout::Alignment::Center);
 
     f.render_widget(paragraph, area);
-}
-
-fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-    let popup_layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints(
-            [
-                Constraint::Percentage((100 - percent_y) / 2),
-                Constraint::Percentage(percent_y),
-                Constraint::Percentage((100 - percent_y) / 2),
-            ]
-            .as_ref(),
-        )
-        .split(r);
-
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints(
-            [
-                Constraint::Percentage((100 - percent_x) / 2),
-                Constraint::Percentage(percent_x),
-                Constraint::Percentage((100 - percent_x) / 2),
-            ]
-            .as_ref(),
-        )
-        .split(popup_layout[1])[1]
 }

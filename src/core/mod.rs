@@ -9,8 +9,6 @@ pub mod pacman;
 pub mod process;
 pub mod ui;
 
-#[allow(unused_imports)]
-use anyhow::Result;
 use crossterm::style::Stylize;
 use std::process::Stdio;
 use tokio::process::Command;

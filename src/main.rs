@@ -244,6 +244,7 @@ fn apply_config_defaults(
 async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move {
         if let Ok(()) = tokio::signal::ctrl_c().await {
+            tui::restore_terminal();
             println!(
                 "\n\n{} received SIGINT (Ctrl+C). exiting...",
                 "✗".red().bold()

@@ -228,7 +228,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
                 Line::from(format!("  packages   : {total}")),
                 Line::from(format!("  installed  : {installed} / {total}")),
                 Line::from(format!("  completion : {pct:.0}%")),
-                Line::from(format!("  progress   : {}", draw_bar(pct, 25))),
+                Line::from(format!("  progress   : {}", super::draw_bar(pct, 25))),
                 Line::from(""),
                 Line::from(Span::styled(
                     "description",
@@ -276,11 +276,4 @@ pub fn render(f: &mut Frame, app: &mut App) {
     ))
     .alignment(Alignment::Center);
     f.render_widget(footer, main_chunks[3]);
-}
-
-fn draw_bar(pct: f64, width: usize) -> String {
-    let filled = ((pct / 100.0) * width as f64).round() as usize;
-    let filled = filled.min(width);
-    let empty = width.saturating_sub(filled);
-    format!("{}{}", "█".repeat(filled), "░".repeat(empty))
 }
