@@ -180,9 +180,14 @@ fn render_article(f: &mut Frame, app: &mut App, area: Rect) {
 
             let query = app.news_search_query.clone();
             let article_lines = format_article(t, article, &query);
+            let inner_width = usize::from(area.width.saturating_sub(2).max(1));
+            let wrapped_len: usize = article_lines
+                .iter()
+                .map(|line| line.width().max(1).div_ceil(inner_width))
+                .sum();
 
             let visible_height = area.height.saturating_sub(2) as usize;
-            let max_scroll = article_lines.len().saturating_sub(visible_height);
+            let max_scroll = wrapped_len.saturating_sub(visible_height);
             app.news_scroll = app.news_scroll.min(max_scroll as u16);
 
             let scroll_pct = if max_scroll == 0 {
@@ -327,23 +332,66 @@ fn highlight_search<'a>(t: &Theme, text: &str, query: &str, base_style: Style) -
     if query.is_empty() {
         return vec![Span::styled(text.to_string(), base_style)];
     }
-    let mut spans = Vec::new();
-    let query_lower = query.to_lowercase();
-    let text_lower = text.to_lowercase();
-    let mut last_idx = 0;
 
-    for (idx, _) in text_lower.match_indices(&query_lower) {
-        if idx > last_idx {
-            spans.push(Span::styled(text[last_idx..idx].to_string(), base_style));
+    let query_lower = query.to_lowercase();
+    if query_lower.is_empty() {
+        return vec![Span::styled(text.to_string(), base_style)];
+    }
+
+    let mut text_lower = String::with_capacity(text.len());
+    let mut char_map: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for (orig_start, ch) in text.char_indices() {
+        let orig_end = orig_start + ch.len_utf8();
+        let lower_start = text_lower.len();
+        for lc in ch.to_lowercase() {
+            text_lower.push(lc);
+        }
+        char_map.push((lower_start, text_lower.len(), orig_start, orig_end));
+    }
+
+    let mut match_ranges: Vec<(usize, usize)> = Vec::new();
+    for (m_start, m_str) in text_lower.match_indices(&query_lower) {
+        let m_end = m_start + m_str.len();
+        let first = char_map
+            .iter()
+            .find(|(_, l_end, _, _)| *l_end > m_start)
+            .map(|(_, _, o_start, _)| *o_start);
+        let last = char_map
+            .iter()
+            .rev()
+            .find(|(l_start, _, _, _)| *l_start < m_end)
+            .map(|(_, _, _, o_end)| *o_end);
+        if let (Some(os), Some(oe)) = (first, last)
+            && os < oe
+        {
+            if let Some(prev) = match_ranges.last_mut()
+                && os <= prev.1
+            {
+                prev.1 = prev.1.max(oe);
+            } else {
+                match_ranges.push((os, oe));
+            }
+        }
+    }
+
+    if match_ranges.is_empty() {
+        return vec![Span::styled(text.to_string(), base_style)];
+    }
+
+    let mut spans = Vec::new();
+    let mut cursor = 0;
+    for (os, oe) in match_ranges {
+        if os > cursor {
+            spans.push(Span::styled(text[cursor..os].to_string(), base_style));
         }
         spans.push(Span::styled(
-            text[idx..idx + query.len()].to_string(),
+            text[os..oe].to_string(),
             Style::default().fg(Color::Black).bg(t.warning),
         ));
-        last_idx = idx + query.len();
+        cursor = oe;
     }
-    if last_idx < text.len() {
-        spans.push(Span::styled(text[last_idx..].to_string(), base_style));
+    if cursor < text.len() {
+        spans.push(Span::styled(text[cursor..].to_string(), base_style));
     }
     spans
 }
@@ -425,7 +473,7 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
     let top_line = Line::from(footer_spans);
 
     let divider = Line::from(Span::styled(
-        "───────────────────────────────────────────────────────────────────────────────────────────────────",
+        "─".repeat(area.width.saturating_sub(2).min(99) as usize),
         Style::default().fg(t.muted),
     ));
 
@@ -443,13 +491,9 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
     };
     let max_pages = total_count.div_ceil(page_size);
     let start_idx = (app.news_page.saturating_sub(1)) * page_size + 1;
-    let end_idx = if app.news_search_query.is_empty() {
-        (start_idx + page_size - 1).min(app.news_total_count)
-    } else {
-        (start_idx + page_size - 1).min(app.filtered_news.len())
-    };
+    let end_idx = (start_idx + page_size - 1).min(total_count);
 
-    let page_info = if app.filtered_news.is_empty() && !app.news_search_query.is_empty() {
+    let page_info = if total_count == 0 {
         "0 articles".to_string()
     } else {
         format!(
@@ -475,4 +519,27 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
     let paragraph =
         Paragraph::new(vec![top_line, divider, bottom_line]).alignment(Alignment::Center);
     f.render_widget(paragraph, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_highlight_search_unicode_case_expansion_no_panic() {
+        let t = Theme::from_config(&crate::config::ColorConfig::default());
+        // 'İ' lowercases from 2 UTF-8 bytes to 3 UTF-8 bytes ("i\u{307}"); 'ß' stays 2 -> 2.
+        let spans = highlight_search(
+            &t,
+            "İstanbul pacman Straße upgrade",
+            "pacman",
+            Style::default(),
+        );
+        let rebuilt: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(rebuilt, "İstanbul pacman Straße upgrade");
+
+        let hit_upper = highlight_search(&t, "İstanbul info", "i", Style::default());
+        let rebuilt_hit: String = hit_upper.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(rebuilt_hit, "İstanbul info");
+    }
 }
