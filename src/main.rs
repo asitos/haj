@@ -240,8 +240,22 @@ fn apply_config_defaults(
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let mut quick_shutdown = false;
+    let res = rt.block_on(async_main(&mut quick_shutdown));
+    if quick_shutdown {
+        // Do not block TUI exit waiting on background read-only refresh queries (e.g. pacman -Qi).
+        rt.shutdown_timeout(std::time::Duration::from_millis(50));
+    } else {
+        drop(rt);
+    }
+    res
+}
+
+async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
     tokio::spawn(async move {
         if let Ok(()) = tokio::signal::ctrl_c().await {
             tui::restore_terminal();
@@ -293,6 +307,7 @@ async fn main() -> anyhow::Result<()> {
         };
 
     if matches!(active_command, Commands::Tui) {
+        *quick_shutdown = true;
         tui::run(std::sync::Arc::from(backend)).await?;
         return Ok(());
     }

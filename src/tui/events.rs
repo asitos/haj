@@ -922,8 +922,17 @@ where
         }
     });
 
+    struct ArtTaskGuard(Option<tokio::task::JoinHandle<()>>);
+    impl Drop for ArtTaskGuard {
+        fn drop(&mut self) {
+            if let Some(h) = self.0.take() {
+                h.abort();
+            }
+        }
+    }
+
     let tx_art = tx.clone();
-    tokio::spawn(async move {
+    let mut art_guard = ArtTaskGuard(Some(tokio::spawn(async move {
         struct ArtDirCleanup(Option<std::path::PathBuf>);
         impl Drop for ArtDirCleanup {
             fn drop(&mut self) {
@@ -1009,7 +1018,7 @@ where
         let text =
             Text::raw(fallback_str).style(ratatui::style::Style::default().fg(fallback_color));
         let _ = tx_art.send(TuiEvent::DashboardArtFrame(text)).await;
-    });
+    })));
 
     let tx_cache = tx.clone();
     let cache_scope = app.cache_scope.clone();
@@ -2123,6 +2132,10 @@ where
             }
         }
         if app.should_quit {
+            if let Some(handle) = art_guard.0.take() {
+                handle.abort();
+                let _ = tokio::time::timeout(Duration::from_millis(50), handle).await;
+            }
             return Ok(());
         }
     }

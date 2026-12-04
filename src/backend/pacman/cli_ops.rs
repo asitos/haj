@@ -14,7 +14,9 @@ fn pacman_output(
     config: Option<&str>,
 ) -> Result<Output, BackendError> {
     let mut cmd = Command::new("pacman");
-    cmd.env("LC_ALL", "C").args(args);
+    cmd.env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .args(args);
     if let Some(c) = config {
         cmd.args(["--config", c]);
     }
@@ -377,38 +379,47 @@ pub fn get_all_packages(
     root: Option<&str>,
     config: Option<&str>,
 ) -> Result<(Vec<PackageModel>, usize, usize), BackendError> {
-    let mut local_models: HashMap<String, PackageModel> = HashMap::new();
-    let qi_out = pacman_output(&["-Qi"], root, config)?;
-    if qi_out.status.success() {
-        for stanza in parse_stanzas(&String::from_utf8_lossy(&qi_out.stdout)) {
-            if let Some(name) = field_str(&stanza, "Name") {
-                let model = model_from_stanza(&stanza, "local/aur".to_string(), true);
-                local_models.insert(name, model);
-            }
-        }
-    } else {
-        let local_out = pacman_output(&["-Q"], root, config)?;
-        if local_out.status.success() {
-            for line in String::from_utf8_lossy(&local_out.stdout).lines() {
-                let mut parts = line.split_whitespace();
-                if let (Some(name), Some(ver)) = (parts.next(), parts.next()) {
-                    local_models.insert(
-                        name.to_string(),
-                        PackageModel {
-                            name: name.to_string(),
-                            version: ver.to_string(),
-                            repo: "local/aur".to_string(),
-                            is_installed: true,
-                            ..Default::default()
-                        },
-                    );
+    let (local_res, sl_res) = std::thread::scope(|s| {
+        let local_handle = s.spawn(|| -> Result<HashMap<String, PackageModel>, BackendError> {
+            let mut local_models: HashMap<String, PackageModel> = HashMap::new();
+            let qi_out = pacman_output(&["-Qi"], root, config)?;
+            if qi_out.status.success() {
+                for stanza in parse_stanzas(&String::from_utf8_lossy(&qi_out.stdout)) {
+                    if let Some(name) = field_str(&stanza, "Name") {
+                        let model = model_from_stanza(&stanza, "local/aur".to_string(), true);
+                        local_models.insert(name, model);
+                    }
+                }
+            } else {
+                let local_out = pacman_output(&["-Q"], root, config)?;
+                if local_out.status.success() {
+                    for line in String::from_utf8_lossy(&local_out.stdout).lines() {
+                        let mut parts = line.split_whitespace();
+                        if let (Some(name), Some(ver)) = (parts.next(), parts.next()) {
+                            local_models.insert(
+                                name.to_string(),
+                                PackageModel {
+                                    name: name.to_string(),
+                                    version: ver.to_string(),
+                                    repo: "local/aur".to_string(),
+                                    is_installed: true,
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                    }
                 }
             }
-        }
-    }
-    let local_count = local_models.len();
+            Ok(local_models)
+        });
+        let sl_out = pacman_output(&["-Sl"], root, config);
+        let local_models = local_handle.join().unwrap_or_else(|_| Ok(HashMap::new()));
+        (local_models, sl_out)
+    });
 
-    let sl_out = pacman_output(&["-Sl"], root, config)?;
+    let local_models = local_res?;
+    let local_count = local_models.len();
+    let sl_out = sl_res?;
     let mut packages = Vec::new();
     let mut seen_names = HashSet::new();
     let mut updates_count = 0usize;
@@ -722,8 +733,19 @@ pub fn list_groups(
 }
 
 pub fn get_stats(root: Option<&str>, config: Option<&str>) -> Result<SystemStats, BackendError> {
-    let explicit = pacman_lines(&["-Qeq"], root, config)?.len();
-    let dependencies = pacman_lines(&["-Qdq"], root, config)?.len();
+    let (explicit_res, deps_res) = std::thread::scope(|s| {
+        let eq = s.spawn(|| pacman_lines(&["-Qeq"], root, config));
+        let dq = pacman_lines(&["-Qdq"], root, config);
+        let eq_res = eq.join().unwrap_or_else(|_| {
+            Err(BackendError::ExecutionError(
+                1,
+                "stats worker panicked".into(),
+            ))
+        });
+        (eq_res, dq)
+    });
+    let explicit = explicit_res?.len();
+    let dependencies = deps_res?.len();
     Ok(SystemStats {
         explicit,
         dependencies,
@@ -739,11 +761,19 @@ pub fn get_tui_local_snapshot(
     root: Option<&str>,
     config: Option<&str>,
 ) -> Result<crate::backend::traits::TuiLocalSnapshot, BackendError> {
-    let (packages, installed_count, updates_count) =
-        get_all_packages(root, config).unwrap_or_default();
-    let groups = list_groups(root, config).unwrap_or_default();
-    let explicit_count = get_stats(root, config).map_or(0, |s| s.explicit);
-    let orphan_count = get_orphan_count(root, config).unwrap_or(0);
+    let ((packages, installed_count, updates_count), groups, explicit_count, orphan_count) =
+        std::thread::scope(|s| {
+            let pkgs_h = s.spawn(|| get_all_packages(root, config).unwrap_or_default());
+            let groups_h = s.spawn(|| list_groups(root, config).unwrap_or_default());
+            let exp_h = s.spawn(|| pacman_lines(&["-Qeq"], root, config).map_or(0, |v| v.len()));
+            let orphan_count = get_orphan_count(root, config).unwrap_or(0);
+            (
+                pkgs_h.join().unwrap_or_default(),
+                groups_h.join().unwrap_or_default(),
+                exp_h.join().unwrap_or(0),
+                orphan_count,
+            )
+        });
     Ok(crate::backend::traits::TuiLocalSnapshot {
         packages,
         installed_count,
