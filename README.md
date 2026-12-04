@@ -15,6 +15,8 @@
 
 supports:
 - **`pacman` + aur** (arch, artix, endeavourOS, garuda, manjaro, cachyOS, blahArch, etc.) — optional native `libalpm` bindings or pure-cli fallback (`--no-default-features`). *(primary, tested backend)*
+
+todo / working on:
 - **`apt` / `dpkg`** (debian, ubuntu, pop!_OS, linux mint, etc.) — **work in progress** *(experimental / incomplete, not yet tested end-to-end)*.
 - **`dnf5` / `dnf4` / `rpm`** (fedora, rhel-alikes, nobara, etc.) — **work in progress** *(experimental / incomplete, not yet tested end-to-end)*.
 
@@ -398,5 +400,7 @@ GPL-3.0-or-later license. see `LICENSE` for more information.
 ---
 
 made with rust, libalpm, and an unreasonable amount of love for the ikea shark.
+
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/asitos)
 
 **haj loves you all :3**
