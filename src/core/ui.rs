@@ -1,34 +1,43 @@
 use crate::ui;
 use crossterm::style::Stylize;
 use std::io::Write;
-pub fn prompt_confirm(msg: &str) -> bool {
+use std::time::Duration;
+
+fn prompt_confirm_with_default(msg: &str, default_yes: bool) -> bool {
     print!("{} {} ", "?".magenta().bold(), msg.bold());
     let _ = std::io::stdout().flush();
 
     if crossterm::terminal::enable_raw_mode().is_ok() {
-        let result;
+        let mut result = false;
         loop {
-            if let Ok(crossterm::event::Event::Key(key)) = crossterm::event::read() {
-                if key
-                    .modifiers
-                    .contains(crossterm::event::KeyModifiers::CONTROL)
-                    && key.code == crossterm::event::KeyCode::Char('c')
-                {
-                    result = false;
-                    break;
-                }
-                match key.code {
-                    crossterm::event::KeyCode::Char('y' | 'Y')
-                    | crossterm::event::KeyCode::Enter => {
-                        result = true;
-                        break;
-                    }
-                    crossterm::event::KeyCode::Char('n' | 'N') => {
+            match crossterm::event::read() {
+                Ok(crossterm::event::Event::Key(key)) => {
+                    if key
+                        .modifiers
+                        .contains(crossterm::event::KeyModifiers::CONTROL)
+                        && key.code == crossterm::event::KeyCode::Char('c')
+                    {
                         result = false;
                         break;
                     }
-                    _ => continue,
+                    match key.code {
+                        crossterm::event::KeyCode::Char('y' | 'Y') => {
+                            result = true;
+                            break;
+                        }
+                        crossterm::event::KeyCode::Char('n' | 'N') => {
+                            result = false;
+                            break;
+                        }
+                        crossterm::event::KeyCode::Enter => {
+                            result = default_yes;
+                            break;
+                        }
+                        _ => continue,
+                    }
                 }
+                Ok(_) => continue,
+                Err(_) => break,
             }
         }
         let _ = crossterm::terminal::disable_raw_mode();
@@ -37,16 +46,28 @@ pub fn prompt_confirm(msg: &str) -> bool {
     } else {
         let mut input = String::new();
         let bytes = std::io::stdin().read_line(&mut input).unwrap_or(0);
-        parse_confirm_fallback(bytes, &input)
+        parse_confirm_fallback(bytes, &input, default_yes)
     }
 }
 
-fn parse_confirm_fallback(bytes_read: usize, line: &str) -> bool {
+pub fn prompt_confirm(msg: &str) -> bool {
+    prompt_confirm_with_default(msg, true)
+}
+
+pub fn prompt_confirm_default_no(msg: &str) -> bool {
+    prompt_confirm_with_default(msg, false)
+}
+
+fn parse_confirm_fallback(bytes_read: usize, line: &str, default_yes: bool) -> bool {
     if bytes_read == 0 {
         return false;
     }
     let input = line.trim().to_lowercase();
-    input.is_empty() || input == "y"
+    if input.is_empty() {
+        default_yes
+    } else {
+        input == "y"
+    }
 }
 
 fn parse_install_choice_fallback(bytes_read: usize, line: &str) -> InstallChoice {
@@ -75,33 +96,37 @@ pub fn prompt_install(msg: &str) -> InstallChoice {
     let _ = std::io::stdout().flush();
 
     if crossterm::terminal::enable_raw_mode().is_ok() {
-        let result;
+        let mut result = InstallChoice::No;
         loop {
-            if let Ok(crossterm::event::Event::Key(key)) = crossterm::event::read() {
-                if key
-                    .modifiers
-                    .contains(crossterm::event::KeyModifiers::CONTROL)
-                    && key.code == crossterm::event::KeyCode::Char('c')
-                {
-                    result = InstallChoice::No;
-                    break;
-                }
-                match key.code {
-                    crossterm::event::KeyCode::Char('y' | 'Y')
-                    | crossterm::event::KeyCode::Enter => {
-                        result = InstallChoice::Yes;
-                        break;
-                    }
-                    crossterm::event::KeyCode::Char('n' | 'N') => {
+            match crossterm::event::read() {
+                Ok(crossterm::event::Event::Key(key)) => {
+                    if key
+                        .modifiers
+                        .contains(crossterm::event::KeyModifiers::CONTROL)
+                        && key.code == crossterm::event::KeyCode::Char('c')
+                    {
                         result = InstallChoice::No;
                         break;
                     }
-                    crossterm::event::KeyCode::Char('v' | 'V') => {
-                        result = InstallChoice::View;
-                        break;
+                    match key.code {
+                        crossterm::event::KeyCode::Char('y' | 'Y')
+                        | crossterm::event::KeyCode::Enter => {
+                            result = InstallChoice::Yes;
+                            break;
+                        }
+                        crossterm::event::KeyCode::Char('n' | 'N') => {
+                            result = InstallChoice::No;
+                            break;
+                        }
+                        crossterm::event::KeyCode::Char('v' | 'V') => {
+                            result = InstallChoice::View;
+                            break;
+                        }
+                        _ => continue,
                     }
-                    _ => continue,
                 }
+                Ok(_) => continue,
+                Err(_) => break,
             }
         }
         let _ = crossterm::terminal::disable_raw_mode();
@@ -119,49 +144,55 @@ pub fn prompt_install(msg: &str) -> InstallChoice {
     }
 }
 
+fn extract_xml_tag<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)? + open.len();
+    let rest = &xml[start..];
+    let end = rest.find(&close)?;
+    Some(rest[..end].trim())
+}
+
 pub async fn display_arch_news() {
     let spinner = ui::spinner("checking arch linux news...");
     let url = "https://archlinux.org/feeds/news/";
 
-    if let Ok(response) = reqwest::get(url).await {
-        if let Ok(xml) = response.text().await {
-            spinner.finish_and_clear();
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+    else {
+        spinner.finish_and_clear();
+        return;
+    };
 
-            if let Some(item_start) = xml.find("<item>") {
-                let item_str = &xml[item_start..];
+    if let Ok(response) = client.get(url).send().await
+        && let Ok(xml) = response.text().await
+    {
+        spinner.finish_and_clear();
 
-                if let (Some(t_start), Some(t_end)) =
-                    (item_str.find("<title>"), item_str.find("</title>"))
+        if let Some(item_start) = xml.find("<item>") {
+            let item_str = &xml[item_start..];
+            if let (Some(title), Some(date_str)) = (
+                extract_xml_tag(item_str, "title"),
+                extract_xml_tag(item_str, "pubDate"),
+            ) && let Ok(pub_date) = chrono::DateTime::parse_from_rfc2822(date_str)
+            {
+                let now = chrono::Utc::now();
+                if now
+                    .signed_duration_since(pub_date.with_timezone(&chrono::Utc))
+                    .num_days()
+                    <= 7
                 {
-                    let title = &item_str[t_start + 7..t_end];
-
-                    if let (Some(d_start), Some(d_end)) =
-                        (item_str.find("<pubDate>"), item_str.find("</pubDate>"))
-                    {
-                        let date_str = &item_str[d_start + 9..d_end];
-
-                        if let Ok(pub_date) = chrono::DateTime::parse_from_rfc2822(date_str) {
-                            let now = chrono::Utc::now();
-                            if now
-                                .signed_duration_since(pub_date.with_timezone(&chrono::Utc))
-                                .num_days()
-                                <= 7
-                            {
-                                println!(
-                                    "\n{} {}\n  {} {}\n  {}\n",
-                                    "!!!".red().bold(),
-                                    "action required: recent arch linux news".red().bold(),
-                                    "headline:".dim(),
-                                    title.yellow().bold(),
-                                    "haj requests you to read the news before upgrading.".dim()
-                                );
-                            }
-                        }
-                    }
+                    println!(
+                        "\n{} {}\n  {} {}\n  {}\n",
+                        "!!!".red().bold(),
+                        "action required: recent arch linux news".red().bold(),
+                        "headline:".dim(),
+                        title.yellow().bold(),
+                        "haj requests you to read the news before upgrading.".dim()
+                    );
                 }
             }
-        } else {
-            spinner.finish_and_clear();
         }
     } else {
         spinner.finish_and_clear();
@@ -222,14 +253,24 @@ mod tests {
 
     #[test]
     fn test_eof_stdin_defaults_to_abort() {
-        assert!(!parse_confirm_fallback(0, ""));
-        assert!(parse_confirm_fallback(1, "\n"));
-        assert!(parse_confirm_fallback(2, "y\n"));
-        assert!(!parse_confirm_fallback(2, "n\n"));
+        assert!(!parse_confirm_fallback(0, "", true));
+        assert!(parse_confirm_fallback(1, "\n", true));
+        assert!(!parse_confirm_fallback(1, "\n", false));
+        assert!(parse_confirm_fallback(2, "y\n", false));
+        assert!(!parse_confirm_fallback(2, "n\n", true));
 
         assert_eq!(parse_install_choice_fallback(0, ""), InstallChoice::No);
         assert_eq!(parse_install_choice_fallback(1, "\n"), InstallChoice::Yes);
         assert_eq!(parse_install_choice_fallback(2, "v\n"), InstallChoice::View);
         assert_eq!(parse_install_choice_fallback(2, "n\n"), InstallChoice::No);
+    }
+
+    #[test]
+    fn test_extract_xml_tag_handles_reversed_tags() {
+        assert_eq!(
+            extract_xml_tag("</title><title>ok</title>", "title"),
+            Some("ok")
+        );
+        assert_eq!(extract_xml_tag("</title><title>unclosed", "title"), None);
     }
 }

@@ -185,14 +185,18 @@ pub async fn process_installation_with_opts(
         .await
         .unwrap_or_default();
 
-    let allow_conflict_removal =
-        match handle_conflicts_ui(&conflicts, cli.dry_run, cli.noconfirm, prompt_confirm) {
-            Ok(allowed) => allowed,
-            Err(e) => {
-                println!("{} {}", "✗".red(), e);
-                std::process::exit(1);
-            }
-        };
+    let allow_conflict_removal = match handle_conflicts_ui(
+        &conflicts,
+        cli.dry_run,
+        cli.noconfirm,
+        crate::core::ui::prompt_confirm_default_no,
+    ) {
+        Ok(allowed) => allowed,
+        Err(e) => {
+            println!("{} {}", "✗".red(), e);
+            std::process::exit(1);
+        }
+    };
 
     if native_summaries.is_empty() && resolved_aur_pkgs.is_empty() {
         println!("{} nothing to do.", "✓".green());
