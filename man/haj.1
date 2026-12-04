@@ -49,7 +49,7 @@ List installed packages or pending updates.
 Print explicit, dependency, total, and orphan package counts.
 .TP
 \fBload\fR (\fBl\fR) \fIarchive_path\fR
-Install a local package archive (\fI.pkg.tar.zst\fR, \fI.deb\fR, \fI.rpm\fR).
+Install a local package archive (\fI.pkg.tar.zst\fR, \fI.pkg.tar.xz\fR, \fI.pkg.tar.gz\fR, \fI.pkg.tar.bz2\fR, \fI.pkg.tar.lz4\fR, \fI.pkg.tar.lzo\fR, \fI.pkg.tar\fR, \fI.deb\fR, \fI.rpm\fR).
 .TP
 \fBfetch\fR (\fBf\fR, \fBdownload\fR, \fBget\fR) \fIpkg\fR...
 Download package archives without installing them.
@@ -79,13 +79,13 @@ Clean cached packages (keeping \fIn\fR versions when supported) or sweep orphans
 Set or toggle whether a package is marked explicitly installed or as a dependency.
 .TP
 \fBdiff\fR (\fBpn\fR, \fBpacnew\fR, \fBmerge\fR)
-Launch configuration merge tool (\fBpacdiff\fR on pacman backends).
+Launch configuration merge tool (\fBpacdiff\fR on pacman backends, honoring \fBDIFFPROG\fR or \fBgeneral.diff_prog\fR).
 .TP
 \fBpkgbuild\fR (\fBpb\fR) \fIpkg\fR
 Fetch and open an AUR package's \fIPKGBUILD\fR in your configured editor.
 .TP
 \fBcompletions\fR \fIshell\fR
-Print shell completion script (\fBbash\fR, \fBzsh\fR, \fBfish\fR, etc.).
+Print shell completion script (\fBbash\fR, \fBzsh\fR, \fBfish\fR).
 .TP
 \fBhelp\fR [\fIcommand\fR]
 Print general help or help for a specific subcommand.

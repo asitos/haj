@@ -205,7 +205,7 @@ docker run --rm -it \
 | `group <name>` | `g` | browse and install package groups / meta-packages |
 | `list [filter]` | `ls` | list installed packages (`explicit`, `deps`, `aur`, `foreign`, `orphans`, `updates`) |
 | `stats` | `st` | show system health and package statistics |
-| `load <file>` | `l` | install a local package archive (`.pkg.tar.zst`) |
+| `load <file>` | `l` | install a local package archive (`.pkg.tar.*`, `.deb`, `.rpm`) |
 | `fetch <pkg>` | `f`, `download`, `get` | download packages without installing |
 | `downgrade <pkg> [to <ver>]` | `sink`, `rollback` | downgrade an installed package |
 | `owns <file>` | `ow`, `owner`, `which` | find which installed package owns a file (`who owns <path>`) |
@@ -293,9 +293,9 @@ haj completions bash > haj.bash
 haj completions zsh > _haj
 haj completions fish > haj.fish
 
-# or download tarball from latest release
-cd ~/.config/haj
-curl -sSL https://github.com/asitos/haj/releases/latest/download/completions.tar.gz | tar -xz
+# or download tarball (bash.sh, fish.sh, zsh.sh) from latest release
+mkdir -p /tmp/haj-completions
+curl -sSL https://github.com/asitos/haj/releases/latest/download/completions.tar.gz | tar -xz -C /tmp/haj-completions
 ```
 
 ---
@@ -351,7 +351,7 @@ animations = true
 aur_only = false
 repo_only = false
 build_dir = "~/.cache/haj/aur"
-diff_prog = "vimdiff"
+diff_prog = "vimdiff" # diff tool for `haj diff` (`DIFFPROG` env takes precedence)
 # privilege_cmd = "doas" # leave unset (or omit) to auto-detect sudo/doas/run0/pkexec
 verbose = false
 
