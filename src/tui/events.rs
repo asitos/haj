@@ -16,7 +16,7 @@ use ratatui::backend::Backend;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, mpsc};
 
@@ -293,6 +293,7 @@ pub(crate) fn parse_tui_stream_line(line: &str, in_hook_phase: &mut bool) -> Tui
 
 struct TuiPrivilegeGate {
     paused: AtomicBool,
+    ticket_armed: AtomicBool,
     lock: Mutex<()>,
 }
 
@@ -304,6 +305,7 @@ where
     <B as Backend>::Error: Send + Sync + 'static,
 {
     if crate::core::has_cached_privilege_ticket().await {
+        gate.ticket_armed.store(true, Ordering::Release);
         return Ok(());
     }
     gate.paused.store(true, Ordering::Release);
@@ -324,6 +326,9 @@ where
     terminal.clear()?;
 
     gate.paused.store(false, Ordering::Release);
+    if auth_res.is_ok() {
+        gate.ticket_armed.store(true, Ordering::Release);
+    }
     auth_res
 }
 
@@ -532,6 +537,32 @@ async fn run_streamed_plan(
         }
     });
 
+    async fn send_child_signal(pid: u32, sig: &str, use_priv: bool) {
+        let pid_str = pid.to_string();
+        let mut cmd = if use_priv {
+            let priv_cmd = crate::core::resolve_privilege_cmd();
+            let priv_bin = crate::core::priv_bin_name(&priv_cmd);
+            let mut c = tokio::process::Command::new(&priv_cmd);
+            if matches!(priv_bin, "sudo" | "doas") {
+                c.arg("-n");
+            }
+            c.args(["kill", sig, &pid_str]);
+            c
+        } else {
+            let mut c = tokio::process::Command::new("kill");
+            c.args([sig, &pid_str]);
+            c
+        };
+        let _ = cmd
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .status()
+            .await;
+    }
+
+    let use_priv_abort = plan.requires_root && !crate::core::is_root();
     let mut status = None;
     let mut aborted = false;
 
@@ -544,24 +575,14 @@ async fn run_streamed_plan(
         Some(()) = abort_rx.recv() => {
             aborted = true;
             if let Some(p) = pid {
-                let priv_cmd = crate::core::resolve_privilege_cmd();
-                let priv_bin = crate::core::priv_bin_name(&priv_cmd);
-                let mut int_cmd = tokio::process::Command::new(&priv_cmd);
-                if matches!(priv_bin, "sudo" | "doas") {
-                    int_cmd.arg("-n");
-                }
-                let _ = int_cmd.args(["kill", "-INT", &p.to_string()]).status().await;
+                send_child_signal(p, "-INT", use_priv_abort).await;
 
                 tokio::select! {
                     s = child.wait() => {
                         status = s.ok();
                     }
                     () = tokio::time::sleep(Duration::from_millis(500)) => {
-                        let mut kill_cmd = tokio::process::Command::new(&priv_cmd);
-                        if matches!(priv_bin, "sudo" | "doas") {
-                            kill_cmd.arg("-n");
-                        }
-                        let _ = kill_cmd.args(["kill", "-KILL", &p.to_string()]).status().await;
+                        send_child_signal(p, "-KILL", use_priv_abort).await;
                         tokio::select! {
                             s = child.wait() => {
                                 status = s.ok();
@@ -662,12 +683,15 @@ fn spawn_transaction_sequence(
     });
 }
 
+static AUR_SEARCH_SEQ: AtomicU64 = AtomicU64::new(0);
+
 fn maybe_trigger_aur_search(app: &mut App, tx: &mpsc::Sender<TuiEvent>, force: bool) {
     if !app.supports_external {
         return;
     }
     let query = app.search_query.trim().to_string();
     if query.is_empty() {
+        AUR_SEARCH_SEQ.fetch_add(1, Ordering::Relaxed);
         app.remote_aur_packages.clear();
         app.aur_last_query.clear();
         app.update_search();
@@ -676,10 +700,22 @@ fn maybe_trigger_aur_search(app: &mut App, tx: &mpsc::Sender<TuiEvent>, force: b
     if query == app.aur_last_query || (!force && query.len() < 3) {
         return;
     }
-    app.aur_last_query = query.clone();
+    let seq = AUR_SEARCH_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    if force {
+        app.aur_last_query = query.clone();
+    }
     let tx_clone = tx.clone();
     tokio::spawn(async move {
+        if !force {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if AUR_SEARCH_SEQ.load(Ordering::Relaxed) != seq {
+                return;
+            }
+        }
         if let Ok(res) = crate::core::aur::search(&query).await {
+            if AUR_SEARCH_SEQ.load(Ordering::Relaxed) != seq {
+                return;
+            }
             let pkgs = res
                 .results
                 .into_iter()
@@ -745,37 +781,45 @@ where
         fetch_arch_news(tx.clone(), 1);
     }
 
-    // Keep privilege escalation ticket alive in background to prevent credential expiry
+    let priv_gate = Arc::new(TuiPrivilegeGate {
+        paused: AtomicBool::new(false),
+        ticket_armed: AtomicBool::new(false),
+        lock: Mutex::new(()),
+    });
+    let tx_keepalive = tx.clone();
+    let gate_keepalive = Arc::clone(&priv_gate);
+    // Refresh privilege ticket only after a privileged TUI action authenticated.
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(45)).await;
-            crate::core::refresh_privilege_ticket().await;
+            if tx_keepalive.is_closed() {
+                break;
+            }
+            if gate_keepalive.ticket_armed.load(Ordering::Acquire) {
+                crate::core::refresh_privilege_ticket().await;
+            }
         }
     });
 
-    let priv_gate = Arc::new(TuiPrivilegeGate {
-        paused: AtomicBool::new(false),
-        lock: Mutex::new(()),
-    });
     let tx_input = tx.clone();
     let gate_task = Arc::clone(&priv_gate);
-    tokio::spawn(async move {
+    std::thread::spawn(move || {
         loop {
             if tx_input.is_closed() {
                 break;
             }
             if gate_task.paused.load(Ordering::Acquire) {
-                tokio::time::sleep(Duration::from_millis(25)).await;
+                std::thread::sleep(Duration::from_millis(25));
                 continue;
             }
-            let guard = gate_task.lock.lock().await;
+            let guard = gate_task.lock.blocking_lock();
             if gate_task.paused.load(Ordering::Acquire) {
                 continue;
             }
             if event::poll(Duration::from_millis(50)).unwrap_or(false) {
                 if let Ok(Event::Key(key)) = event::read() {
                     drop(guard);
-                    let _ = tx_input.send(TuiEvent::Key(key)).await;
+                    let _ = tx_input.blocking_send(TuiEvent::Key(key));
                 }
             } else {
                 drop(guard);
@@ -786,17 +830,26 @@ where
 
     let tx_art = tx.clone();
     tokio::spawn(async move {
+        struct ArtDirCleanup(Option<std::path::PathBuf>);
+        impl Drop for ArtDirCleanup {
+            fn drop(&mut self) {
+                if let Some(dir) = self.0.take() {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }
+        }
         if animations_enabled {
-            let temp_dir = std::env::temp_dir();
-            let obj_path = temp_dir.join("blahaj.obj");
-            let mtl_path = temp_dir.join("blahaj.mtl");
+            let art_dir = std::env::temp_dir().join(format!("haj-art-{}", std::process::id()));
+            let _cleanup = if std::fs::create_dir(&art_dir).is_ok() {
+                ArtDirCleanup(Some(art_dir.clone()))
+            } else {
+                ArtDirCleanup(None)
+            };
+            let obj_path = art_dir.join("blahaj.obj");
+            let mtl_path = art_dir.join("blahaj.mtl");
 
-            if !obj_path.exists() {
-                let _ = std::fs::write(&obj_path, include_bytes!("../../resources/blahaj.obj"));
-            }
-            if !mtl_path.exists() {
-                let _ = std::fs::write(&mtl_path, include_bytes!("../../resources/blahaj.mtl"));
-            }
+            let _ = tokio::fs::write(&obj_path, include_bytes!("../../resources/blahaj.obj")).await;
+            let _ = tokio::fs::write(&mtl_path, include_bytes!("../../resources/blahaj.mtl")).await;
 
             let child = tokio::process::Command::new("display3d")
                 .args([&obj_path.to_string_lossy(), "-t", "0,0.5,7.5"])
@@ -1015,7 +1068,16 @@ where
                         .unwrap_or_default();
                     let cache_path = home.join(".cache/haj/news.json");
                     if let Ok(cache_data) = serde_json::to_string(&app.news_items) {
-                        let _ = std::fs::write(cache_path, cache_data);
+                        tokio::spawn(async move {
+                            if let Some(parent) = cache_path.parent() {
+                                let _ = tokio::fs::create_dir_all(parent).await;
+                            }
+                            let tmp = cache_path
+                                .with_extension(format!("json.tmp-{}", std::process::id()));
+                            if tokio::fs::write(&tmp, cache_data).await.is_ok() {
+                                let _ = tokio::fs::rename(tmp, &cache_path).await;
+                            }
+                        });
                     }
                 }
                 TuiEvent::NewsTotalCount(total) => {
@@ -1037,6 +1099,7 @@ where
                 }
                 TuiEvent::AurResultsLoaded(query, pkgs) => {
                     if app.search_query.trim() == query {
+                        app.aur_last_query = query;
                         app.remote_aur_packages = pkgs;
                         app.update_search();
                     }
