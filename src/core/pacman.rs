@@ -1,13 +1,28 @@
 use crossterm::style::Stylize;
 
-pub fn check_sync_freshness(root: Option<&str>, dry_run: bool) {
+pub fn check_sync_freshness(root: Option<&str>, config: Option<&str>, dry_run: bool) {
     if dry_run {
         return;
     }
 
     let mut missing = true;
     let mut newest_mtime: Option<std::time::SystemTime> = None;
-    let sync_dir = std::path::Path::new(root.unwrap_or("/")).join("var/lib/pacman/sync");
+    let db_root = {
+        #[cfg(feature = "pacman")]
+        {
+            crate::core::alpm_init::load_pacman_config(root, config)
+                .map(|c| std::path::PathBuf::from(c.db_path))
+                .unwrap_or_else(|_| {
+                    std::path::Path::new(root.unwrap_or("/")).join("var/lib/pacman")
+                })
+        }
+        #[cfg(not(feature = "pacman"))]
+        {
+            let _ = config;
+            std::path::Path::new(root.unwrap_or("/")).join("var/lib/pacman")
+        }
+    };
+    let sync_dir = db_root.join("sync");
 
     if let Ok(entries) = std::fs::read_dir(&sync_dir) {
         for entry in entries.flatten() {

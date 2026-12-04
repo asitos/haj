@@ -10,6 +10,9 @@ pub(crate) fn parse_package_filename(filename: &str) -> Option<(&str, &str)> {
         .strip_suffix(".pkg.tar.zst")
         .or_else(|| filename.strip_suffix(".pkg.tar.xz"))
         .or_else(|| filename.strip_suffix(".pkg.tar.gz"))
+        .or_else(|| filename.strip_suffix(".pkg.tar.bz2"))
+        .or_else(|| filename.strip_suffix(".pkg.tar.lz4"))
+        .or_else(|| filename.strip_suffix(".pkg.tar.lzo"))
         .or_else(|| filename.strip_suffix(".pkg.tar"))?;
 
     let parts: Vec<&str> = clean.split('-').collect();
@@ -29,28 +32,39 @@ pub(crate) fn parse_package_filename(filename: &str) -> Option<(&str, &str)> {
     Some((pkg_name, version_str))
 }
 
-/// Lists cached package archives for `package`, sorted newest-first.
-pub fn list_candidates_with_root(root: Option<&str>, package: &str) -> Vec<(PathBuf, String)> {
-    let mut candidate_entries: Vec<(PathBuf, String)> = Vec::new();
-
-    let scan_dir = |dir: &Path, entries_out: &mut Vec<(PathBuf, String)>| {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.filter_map(Result::ok) {
-                let file_name = entry.file_name().to_string_lossy().to_string();
-                if let Some((parsed_name, version)) = parse_package_filename(&file_name)
-                    && parsed_name == package
-                {
-                    entries_out.push((entry.path(), version.to_string()));
-                }
+fn scan_cache_dir_into(dir: &Path, package: &str, entries_out: &mut Vec<(PathBuf, String)>) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            if let Some((parsed_name, version)) = parse_package_filename(&file_name)
+                && parsed_name == package
+            {
+                entries_out.push((path, version.to_string()));
             }
         }
-    };
+    }
+}
 
-    let pacman_cache = Path::new(root.unwrap_or("/")).join("var/cache/pacman/pkg");
-    scan_dir(&pacman_cache, &mut candidate_entries);
+pub(crate) fn list_candidates_in_dirs(
+    pacman_cache: &Path,
+    aur_cache: &Path,
+    package: &str,
+) -> Vec<(PathBuf, String)> {
+    let mut candidate_entries: Vec<(PathBuf, String)> = Vec::new();
+    scan_cache_dir_into(pacman_cache, package, &mut candidate_entries);
 
-    let aur_cache = crate::config::resolve_aur_cache_dir().join(package);
-    scan_dir(&aur_cache, &mut candidate_entries);
+    if let Ok(entries) = std::fs::read_dir(aur_cache) {
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.is_dir() {
+                scan_cache_dir_into(&path, package, &mut candidate_entries);
+            }
+        }
+    }
 
     candidate_entries.sort_by(|a, b| {
         match crate::core::pacman::vercmp(a.1.as_str(), b.1.as_str()) {
@@ -61,6 +75,13 @@ pub fn list_candidates_with_root(root: Option<&str>, package: &str) -> Vec<(Path
     });
 
     candidate_entries
+}
+
+/// Lists cached package archives for `package`, sorted newest-first.
+pub fn list_candidates_with_root(root: Option<&str>, package: &str) -> Vec<(PathBuf, String)> {
+    let pacman_cache = Path::new(root.unwrap_or("/")).join("var/cache/pacman/pkg");
+    let aur_cache = crate::config::resolve_aur_cache_dir();
+    list_candidates_in_dirs(&pacman_cache, &aur_cache, package)
 }
 
 /// Finds a cached archive matching an exact package version.
@@ -179,7 +200,8 @@ pub fn select_downgrade_target_with_paths(
 
 #[cfg(test)]
 mod tests {
-    use super::parse_package_filename;
+    use super::{list_candidates_in_dirs, parse_package_filename};
+    use std::fs;
 
     #[test]
     fn test_parse_package_filename_extensions() {
@@ -196,9 +218,42 @@ mod tests {
             Some(("old-pkg", "1.0-1"))
         );
         assert_eq!(
+            parse_package_filename("bzip-1.0-1-x86_64.pkg.tar.bz2"),
+            Some(("bzip", "1.0-1"))
+        );
+        assert_eq!(
+            parse_package_filename("lz4pkg-2.0-1-any.pkg.tar.lz4"),
+            Some(("lz4pkg", "2.0-1"))
+        );
+        assert_eq!(
+            parse_package_filename("lzopkg-3.0-1-any.pkg.tar.lzo"),
+            Some(("lzopkg", "3.0-1"))
+        );
+        assert_eq!(
             parse_package_filename("plain-2.0-1-x86_64.pkg.tar"),
             Some(("plain", "2.0-1"))
         );
         assert_eq!(parse_package_filename("not-a-pkg.txt"), None);
+    }
+
+    #[test]
+    fn test_list_candidates_scans_split_aur_pkgbase_and_skips_dirs() {
+        let base = std::env::temp_dir().join(format!("haj_downgrade_unit_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let pac = base.join("pac");
+        let aur = base.join("aur");
+        let split_dir = aur.join("splitbase");
+        fs::create_dir_all(&pac).unwrap();
+        fs::create_dir_all(&split_dir).unwrap();
+        // Directory with package-like name should be ignored.
+        fs::create_dir_all(pac.join("demo-1.0-1-any.pkg.tar.zst")).unwrap();
+        fs::write(pac.join("demo-1.1-1-any.pkg.tar.zst"), "").unwrap();
+        fs::write(split_dir.join("demo-1.2-1-any.pkg.tar.bz2"), "").unwrap();
+
+        let found = list_candidates_in_dirs(&pac, &aur, "demo");
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].1, "1.2-1");
+        assert_eq!(found[1].1, "1.1-1");
+        let _ = fs::remove_dir_all(&base);
     }
 }

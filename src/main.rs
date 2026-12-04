@@ -678,7 +678,7 @@ async fn main() -> anyhow::Result<()> {
         Commands::Downgrade { package, version } => {
             let down_opts = tx_options_from_cli(&cli, true);
             if let Some(v) = version {
-                match backend_ref.build_downgrade(&package, &v) {
+                match backend_ref.build_downgrade_with_opts(&package, &v, &down_opts) {
                     Ok(plan) => {
                         crate::core::process::execute_or_exit(
                             &plan,

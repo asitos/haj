@@ -8,6 +8,10 @@ pub struct ConflictInfo {
     pub constraint: Option<String>,
 }
 
+fn strip_repo_prefix(target: &str) -> &str {
+    target.split_once('/').map_or(target, |(_, name)| name)
+}
+
 pub fn parse_aur_conflict(raw: &str) -> (&str, Option<String>) {
     for op in ["<=", ">=", "==", "<", ">", "="] {
         if let Some(idx) = raw.find(op) {
@@ -60,6 +64,7 @@ pub fn detect_conflicts(
             Some((repo, name)) => (Some(repo), name),
             None => (None, raw_target.as_str()),
         };
+        let mut resolved_pkg = None;
         for db in alpm_handle.syncdbs() {
             if let Some(repo) = repo_filter
                 && db.name() != repo
@@ -67,19 +72,39 @@ pub fn detect_conflicts(
                 continue;
             }
             if let Ok(pkg) = db.pkg(lookup) {
-                for conflict in pkg.conflicts() {
-                    let constraint = format_dep_constraint(conflict);
-                    for installed_name in find_matching_installed(local_db, conflict.name()) {
-                        if installed_name != lookup {
-                            conflicts.push(ConflictInfo {
-                                incoming_pkg: lookup.to_string(),
-                                installed_pkg: installed_name,
-                                constraint: constraint.clone(),
-                            });
-                        }
+                resolved_pkg = Some(pkg);
+                break;
+            }
+        }
+        if resolved_pkg.is_none() {
+            for db in alpm_handle.syncdbs() {
+                if let Some(repo) = repo_filter
+                    && db.name() != repo
+                {
+                    continue;
+                }
+                if let Some(pkg) = db
+                    .pkgs()
+                    .iter()
+                    .find(|p| p.provides().iter().any(|prov| prov.name() == lookup))
+                {
+                    resolved_pkg = Some(pkg);
+                    break;
+                }
+            }
+        }
+        if let Some(pkg) = resolved_pkg {
+            for conflict in pkg.conflicts() {
+                let constraint = format_dep_constraint(conflict);
+                for installed_name in find_matching_installed(local_db, conflict.name()) {
+                    if installed_name != pkg.name() {
+                        conflicts.push(ConflictInfo {
+                            incoming_pkg: pkg.name().to_string(),
+                            installed_pkg: installed_name,
+                            constraint: constraint.clone(),
+                        });
                     }
                 }
-                break;
             }
         }
     }
@@ -104,13 +129,14 @@ pub fn detect_conflicts(
             let c_name = conflict.name();
             let matching_incoming = native_pkgs
                 .iter()
-                .chain(aur_conflicts_map.keys())
-                .find(|p| p.as_str() == c_name);
+                .map(|p| strip_repo_prefix(p))
+                .chain(aur_conflicts_map.keys().map(String::as_str))
+                .find(|&p| p == c_name);
             if let Some(incoming) = matching_incoming
                 && incoming != installed.name()
             {
                 conflicts.push(ConflictInfo {
-                    incoming_pkg: incoming.clone(),
+                    incoming_pkg: incoming.to_string(),
                     installed_pkg: installed.name().to_string(),
                     constraint: format_dep_constraint(conflict),
                 });
@@ -125,7 +151,7 @@ pub fn detect_conflicts(
 
 #[cfg(test)]
 mod tests {
-    use super::parse_aur_conflict;
+    use super::{parse_aur_conflict, strip_repo_prefix};
 
     #[test]
     fn test_parse_aur_conflict_ops() {
@@ -135,5 +161,7 @@ mod tests {
             ("nvidia", Some(">=550".into()))
         );
         assert_eq!(parse_aur_conflict("foo=1.0"), ("foo", Some("=1.0".into())));
+        assert_eq!(strip_repo_prefix("extra/wayland"), "wayland");
+        assert_eq!(strip_repo_prefix("wayland"), "wayland");
     }
 }

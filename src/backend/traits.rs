@@ -276,6 +276,14 @@ pub trait PackageManager: Send + Sync {
     }
 
     fn build_downgrade(&self, package: &str, version: &str) -> Result<CommandPlan, BackendError>;
+    fn build_downgrade_with_opts(
+        &self,
+        package: &str,
+        version: &str,
+        _opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
+        self.build_downgrade(package, version)
+    }
     fn build_interactive_downgrade(&self, package: &str) -> Result<CommandPlan, BackendError>;
 
     async fn pre_query_check(&self, _root: Option<&str>, _dry_run: bool) {}

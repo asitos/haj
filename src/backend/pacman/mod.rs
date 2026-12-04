@@ -526,16 +526,33 @@ impl PackageManager for PacmanBackend {
         path: &Path,
         opts: &TxOptions,
     ) -> Result<CommandPlan, BackendError> {
-        let args = vec![
-            "-U".to_string(),
-            path.to_string_lossy().to_string(),
-            "--noconfirm".to_string(),
-        ];
+        let mut args = vec!["-U".to_string()];
+        if opts.noconfirm {
+            args.push("--noconfirm".to_string());
+        }
+        args.push("--".to_string());
+        args.push(path.to_string_lossy().to_string());
         let merged = self.merge_opts(Some(opts));
         Ok(pacman_plan(args, Some(&merged), true))
     }
 
     fn build_downgrade(&self, package: &str, version: &str) -> Result<CommandPlan, BackendError> {
+        self.build_downgrade_with_opts(
+            package,
+            version,
+            &TxOptions {
+                noconfirm: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn build_downgrade_with_opts(
+        &self,
+        package: &str,
+        version: &str,
+        opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
         let Some(archive_path) = crate::core::downgrade::find_cached_version_with_root(
             self.root.as_deref(),
             package,
@@ -545,7 +562,7 @@ impl PackageManager for PacmanBackend {
                 "cached archive for '{package}' version '{version}' not found"
             )));
         };
-        self.build_install_local(&archive_path)
+        self.build_install_local_with_opts(&archive_path, opts)
     }
 
     fn build_interactive_downgrade(&self, package: &str) -> Result<CommandPlan, BackendError> {
@@ -564,7 +581,11 @@ impl PackageManager for PacmanBackend {
     }
 
     async fn pre_query_check(&self, root: Option<&str>, dry_run: bool) {
-        crate::core::pacman::check_sync_freshness(root.or(self.root.as_deref()), dry_run);
+        crate::core::pacman::check_sync_freshness(
+            root.or(self.root.as_deref()),
+            self.config.as_deref(),
+            dry_run,
+        );
     }
 
     fn list_downgrade_candidates(&self, package: &str) -> Vec<(std::path::PathBuf, String)> {
@@ -1053,8 +1074,9 @@ mod tests {
             local_plan.args,
             vec![
                 "-U",
-                "/tmp/demo-1.0-1-x86_64.pkg.tar.zst",
                 "--noconfirm",
+                "--",
+                "/tmp/demo-1.0-1-x86_64.pkg.tar.zst",
                 "--color=never",
                 "--needed",
                 "--ignore",
