@@ -1,52 +1,56 @@
-# haj v0.3.6
+# haj v0.3.7
 
-focuses on TUI startup responsiveness & fixed dashboard layout (#17), native repo sync in `haj upgrade` (#18), configurable `haj.toml` themes & colors (#15), accurate AUR build progress labels (#16), and regression test coverage.
+hardening, reliability, cli/tui correctness, backend parity, and documentation release following the `v0.3.6` codebase audit.
 
 ## highlights & fixes
 
-### tui responsiveness & fixed shark layout (#17)
-- **single-pass alpm catalog loading:** consolidated installed, upgradable, explicit, orphan, and group collection into one `libalpm` snapshot pass (`collect_alpm_catalog` / `get_tui_local_snapshot`), removing redundant multi-second full database walks when opening `haj tui`.
-- **cached startup & non-blocking background updates:** preloads cached catalog state from `~/.cache/haj/catalog.json` immediately on startup, moves blocking metadata/cache reads off the UI runtime, and decouples slow external AUR checks via incremental `apply_external_updates`.
-- **non-blocking `display3d` streaming:** reads 3D shark frames with `try_send` and a 2-second first-frame timeout that falls back cleanly to static ASCII shark art instead of stalling the dashboard.
-- **fixed dashboard coordinates:** pinned the shark viewport height (`shark_height_fixed = 28` with vertical centering inside the chunk) so `stats_text` and action hints never jump or get pushed down as shark art heights change.
-- **regression coverage:** added `test_tui_dashboard_keeps_stats_and_display3d_fixed_in_pty` (`tests/tui_tests.rs`) and `test_dashboard_stats_and_shark_positions_stay_fixed_across_art_heights` (`src/tui/dashboard.rs`).
+### aur, core & privilege hardening
+- **path & git arg validation:** hardened AUR build directory/clone checks, git URL/flag guards, archive selection, and split package/SRCINFO parsing (`1e0ff2a`, `982e9c2`).
+- **aur dependency graph & pkgbuild editor checks:** fixed diamond dependency handling so shared dependencies build without false cycle errors, handled group installs properly, and guarded editor resolution before launching PKGBUILD inspection (`982e9c2`).
+- **conflict prompts, input loop & streaming:** made EOF/invalid conflict prompts default safely to abort, fixed raw input loop edge cases, bounded Arch news XML parsing, handled process wait errors, preserved multibyte UTF-8 across `\r`/`\n` streams, and reused shared privilege helpers (`4b23501`, `5b545a8`).
+- **downgrades, conflicts & alpm config:** improved cached split-package downgrade scanning, Arch vercmp/conflict matching, and `alpm.conf` `SigLevel`/`Usage` handling (`84e22d0`).
 
-### `haj upgrade` repo sync without `checkupdates` (#18)
-- **in-process `libalpm` scratch sync:** default `pacman` builds now sync remote repo databases into an isolated temporary scratch directory (with read-only symlinked `local` db, honoring `SigLevel`, `Usage`, `IgnorePkg`/`IgnoreGroup`, `--root`, and `--config`) — eliminating the hidden runtime dependency on `pacman-contrib` (`checkupdates`) and `fakeroot` without mutating `/var/lib/pacman/sync` prior to confirmation.
-- **honest fallback in `--no-default-features` mode:** tries `checkupdates --nocolor`, falls back to scratch `fakeroot -- pacman -Sy --disable-sandbox-filesystem` (or direct `pacman -Sy` when root), and never silently falls back to unsynced `pacman -Qu` or falsely claims `system is fully up to date!` on sync failure.
-- **clear CLI diagnostics:** added a sync progress spinner in `haj upgrade`, exits non-zero on mirror/db sync errors, and prints a notice when proceeding directly via atomic `pacman -Syu` if no non-root preview helper exists in minimal builds.
+### cli flags, completions & config safety
+- **flag precedence & dry-run safety:** CLI flags (`--repo`, `--aur`, `--from`) properly override `haj.toml` defaults while rejecting conflicting combinations; `--dry-run` no longer writes a default `haj.toml` side-effect; command errors surface accurately (`cc2c1fb`).
+- **argument normalization & shell completions:** improved natural-language phrase normalization, 80-column help formatting, and `bash`/`zsh`/`fish` completion scripts (`2c6aac6`).
 
-### `haj.toml` config, color options & preset themes (#15)
-- **xdg config support:** generates `~/.config/haj/haj.toml` on first run (honoring `$XDG_CONFIG_HOME/haj/haj.toml` with legacy `config.toml` fallback and cached loading).
-- **18 preset TUI themes + custom palette:** adds `[colors]` with `theme` presets (`default`, `custom`, `catppuccin-latte`, `catppuccin-frappe`, `catppuccin-macchiato`, `catppuccin-mocha`, `tokyo-night`, `tokyo-storm`, `dracula`, `nord`, `gruvbox-dark`, `gruvbox-material`, `onedark`, `everforest-dark`, `kanagawa-wave`, `kanagawa-dragon`, `solarized-dark`, `monokai`, `ayu`, `flexoki-dark`) plus commented custom color keys unlocked when `theme = "custom"`.
-- **full UI & docs integration:** applies resolved theme colors across every TUI panel and documents options in `README.md` and `man/haj.1`.
+### tui responsiveness, safety & polish
+- **utf-8 panic & html/xml parsing fixes:** prevented UTF-8 slice panics during news search highlighting and improved nested `div`/entity decoding in Arch news fetching (`769acf5`).
+- **modal popups, root preservation & terminal cleanup:** removed dead command palette code, deduplicated popup/clipboard/news helpers, preserved `--root`/`--config` across TUI actions, fixed global `?` help, fixed gerund prompts (`removing`/`upgrading`), prevented auto-closing transaction failure popups, and guaranteed raw terminal teardown on exit, Drop, panic, or `SIGINT` (`983f161`).
+- **runtime polling, signal escalation & debouncing:** moved blocking crossterm event polling off Tokio worker threads, only armed 45s privilege keepalive after authenticated privileged actions, scoped child signal escalation properly, debounced AUR searches, isolated temp art dirs (`haj-art-{pid}`), and persisted fetched news bodies asynchronously (`9effa11`).
+- **stats height, browser cache, groups & fast exit:** fixed stats panel geometry, cached per-package TUI browser state cleanly, scoped catalog cache keys by `--root`/`--config`, aborted `display3d` child cleanup cleanly on quit, parallelized `pacman` CLI snapshot queries, and avoided blocking TUI quit shutdown on background read-only queries (`5d8fbe2`, `a4e8ac1`).
 
-### `makepkg` build phase detection (#16)
-- **accurate phase labels:** distinguishes `PKGBUILD` scripts that run `build()` from those compiling inside `package()` via `classify_makepkg_phase`, showing `building & packaging <pkg>...` instead of `packaging binary...` while compilation is running.
+### pacman cli fallback & wip apt/dnf parity
+- **pacman `cli_ops` & `alpm` parity:** brought `--no-default-features` CLI fallback into closer parity with `libalpm` queries (`owns_file`, `list_files`, `get_all_packages`), fixed `alpm_ops` file query behavior, and kept blocking queries off the async executor (`6579c4e`).
+- **experimental `apt` & `dnf` hardening (still wip):** fixed `--root`/`--config`/option propagation, installed package counting, error checks, and `dpkg`/`apt`/`dnf4`/`dnf5` parser edge cases (`72cc0d2`, `7dfdf45`). Note: `apt` and `dnf` backends remain work-in-progress / experimental (`b4ae357`).
 
-### contributor docs & tests
-- added `CONTRIBUTING.md` with coding conventions and verification commands.
-- expanded test suites across `tests/tui_tests.rs`, `tests/config_tests.rs`, `tests/freshness_and_safety_tests.rs`, and backend unit tests.
+### ci, docker, release scripts, docs & assets
+- **build & release infra:** fixed `Dockerfile`, GitHub Actions (`ci.yml`, `release.yml`, `publish-repo.yml`), and release bundling scripts (`0d723cb`).
+- **docs & assets:** updated demo GIFs in `assets/`, documented supported archive extensions, `diff_prog`/`DIFFPROG`, and completion tarball extraction in `README.md` and `man/haj.1`, and clarified that `apt`/`dnf` backends are still wip (`3b155b7`, `c93124f`, `36d5714`, `9bea489`, `b4ae357`).
 
-## commits included
+## commits included (since `v0.3.6`)
 
-- `8220e06` fix makepkg phase label when PKGBUILD omits build() (#16)
-- `7d823f0` speed up tui package loading and keep shark layout fixed (#17)
-- `b1e4507` add contributing.md
-- `faa08de` add tests for tui responsiveness (#17)
-- `61a6113` display3d art fix (#17)
-- `8a1964f` use haj.toml path with xdg fallbacks and config cache (#15)
-- `4d0ac4f` add color options to haj config parser (#15)
-- `e1b5299` add tui theme resolver and apply colors on dashboard (#15)
-- `ada02e6` apply configurable theme colors across tui screens (#15)
-- `a323e20` update config and tui integration tests for haj.toml (#15)
-- `c71b998` document haj.toml path and color options in readme and manpage (#15)
-- `b101efe` add theme option and commented custom hint to config (#15)
-- `ab7c4ae` add btop and catppuccin preset themes to tui (#15)
-- `248a7d7` update config and tui tests for theme presets (#15)
-- `6a1b050` document theme presets and custom colors in readme and manpage (#15)
-- `f5f5aaf` fix upgrade repo sync without checkupdates (#18)
-- `10663fd` add regression tests for upgrade repo sync (#18)
+- `3b155b7` update assets (tui demo gif)
+- `c93124f` use haj v0.3.6 for assets (tui gif)
+- `36d5714` use haj v0.3.6 for assets (cli gif)
+- `1e0ff2a` harden aur path and git argument validation
+- `4b23501` fix conflict prompt default, raw input loop, and news parser bounds
+- `5b545a8` fix process wait failure handling, utf8 streaming, and priv helper reuse
+- `769acf5` fix utf8 panic and parsing bugs in news view and fetcher
+- `cc2c1fb` fix cli flag precedence, dry-run config, and error surfacing
+- `982e9c2` fix aur diamond dependencies, group installs, and pkgbuild editor check
+- `84e22d0` fix downgrade cache handling, conflicts matching, and alpm config
+- `2c6aac6` fix cli arg normalization, help text, and shell completions
+- `983f161` clean dead tui code and fix modal popups, root preservation, and terminal teardown
+- `9effa11` fix tui runtime polling, signal escalation, debounce, and temp files
+- `5d8fbe2` fix tui stats height, browser cache, group favorites, and root catalog key
+- `72cc0d2` fix apt and dnf root propagation, opts, installed counts, and error checks
+- `7dfdf45` fix apt and dnf parser edge cases and format handling
+- `6579c4e` fix pacman cli_ops parity, alpm file queries, and blocking async calls
+- `0d723cb` fix dockerfile, ci workflows, and release scripts
+- `9bea489` update docs and man page for archive formats, diff_prog, and completions
+- `a4e8ac1` fix tui exit delay and parallelize pacman cli snapshot queries
+- `b4ae357` mark apt and dnf backends as wip in readme
 
 ## license
 
