@@ -33,7 +33,7 @@ _haj_groups() {
 _haj_downgrade_pkgs() {
     (
         if [ -d /var/cache/pacman/pkg ]; then
-            ls /var/cache/pacman/pkg/ 2>/dev/null | grep -E '\.pkg\.tar\.(zst|xz|gz)$' | sed -E 's/-[^-]+-[^-]+-[^-]+\.pkg\.tar\..*$//'
+            ls /var/cache/pacman/pkg/ 2>/dev/null | grep -E '\.pkg\.tar\.(zst|xz|gz|bz2|lz4|lzo)$' | sed -E 's/-[^-]+-[^-]+-[^-]+\.pkg\.tar\..*$//'
         fi
         if [ -d ~/.cache/haj/aur ]; then
             ls ~/.cache/haj/aur/ 2>/dev/null
@@ -72,7 +72,15 @@ _haj_completions() {
             return 0
             ;;
         load|l)
-            COMPREPLY=( $(compgen -d -- "$cur"; compgen -f -- "$cur" | grep -E '\.(pkg\.tar\.(zst|xz|gz)|deb|rpm)$') )
+            COMPREPLY=( $(compgen -d -- "$cur"; compgen -f -- "$cur" | grep -E '\.(pkg\.tar\.(zst|xz|gz|bz2|lz4|lzo)|deb|rpm)$') )
+            return 0
+            ;;
+        --from)
+            COMPREPLY=( $(compgen -W "aur repo" -- "$cur") )
+            return 0
+            ;;
+        -c|--config|--root)
+            COMPREPLY=( $(compgen -f -- "$cur") )
             return 0
             ;;
         owns|ow)
@@ -106,7 +114,7 @@ _haj_completions() {
 
     # Complete commands
     if [ $COMP_CWORD -eq 1 ]; then
-        opts="tui update refresh upgrade install add remove uninstall drop search find show about group list stats load fetch download downgrade rollback owns which files locate where history orphan orphans prune clean mark diff pacnew pkgbuild"
+        opts="tui update refresh upgrade install add remove uninstall drop search find show about group list stats load fetch download downgrade sink rollback owns which files locate where history orphan orphans prune clean mark diff pacnew pkgbuild pb"
         COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
         return 0
     fi

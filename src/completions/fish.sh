@@ -34,7 +34,7 @@ end
 
 function __fish_haj_downgrades
     begin
-        ls /var/cache/pacman/pkg/ 2>/dev/null | string match -r '\.pkg\.tar\.(zst|xz|gz)$' | string replace -r -- '-[^-]+-[^-]+-[^-]+\.pkg\.tar\..*$' '\tcached'
+        ls /var/cache/pacman/pkg/ 2>/dev/null | string match -r '\.pkg\.tar\.(zst|xz|gz|bz2|lz4|lzo)$' | string replace -r -- '-[^-]+-[^-]+-[^-]+\.pkg\.tar\..*$' '\tcached'
         ls ~/.cache/haj/aur/ 2>/dev/null | string replace -r -- '$' '\tAUR cache'
         find /var/cache/apt/archives -maxdepth 1 -type f -name '*.deb' 2>/dev/null | xargs -r -n1 basename | string replace -r -- '_[^_]+_[^_]+\.deb$' '\tapt cache'
         find /var/cache/libdnf5 /var/cache/dnf -type f -name '*.rpm' 2>/dev/null | xargs -r -n1 basename | string replace -r -- '-[^-]+-[^-]+\.[^.]+\.rpm$' '\tdnf cache'
@@ -105,7 +105,7 @@ complete -c haj -n '__fish_seen_subcommand_from install add i a fetch f download
 complete -c haj -n '__fish_seen_subcommand_from remove rm toss uninstall delete drop mark m show info about describe files lf' -f -a '(__fish_haj_installed_packages)'
 complete -c haj -n '__fish_seen_subcommand_from downgrade sink rollback' -f -a '(__fish_haj_downgrades)'
 complete -c haj -n '__fish_seen_subcommand_from group g' -f -a '(__fish_haj_groups)'
-complete -c haj -n '__fish_seen_subcommand_from load l' -f -a '(__fish_complete_suffix pkg.tar.zst; __fish_complete_suffix pkg.tar.xz; __fish_complete_suffix pkg.tar.gz; __fish_complete_suffix pkg.tar; __fish_complete_suffix deb; __fish_complete_suffix rpm)'
+complete -c haj -n '__fish_seen_subcommand_from load l' -f -a '(__fish_complete_suffix pkg.tar.zst; __fish_complete_suffix pkg.tar.xz; __fish_complete_suffix pkg.tar.gz; __fish_complete_suffix pkg.tar.bz2; __fish_complete_suffix pkg.tar.lz4; __fish_complete_suffix pkg.tar.lzo; __fish_complete_suffix pkg.tar; __fish_complete_suffix deb; __fish_complete_suffix rpm)'
 complete -c haj -n '__fish_seen_subcommand_from owns ow' -F
 
 

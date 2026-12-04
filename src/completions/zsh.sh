@@ -35,7 +35,7 @@ _haj_groups() {
 _haj_downgrades() {
     local -a pkgs
     if [[ -d /var/cache/pacman/pkg ]]; then
-        pkgs+=($(ls /var/cache/pacman/pkg/ 2>/dev/null | grep -E '\.pkg\.tar\.(zst|xz|gz)$' | sed -E 's/-[^-]+-[^-]+-[^-]+\.pkg\.tar\..*$//'))
+        pkgs+=($(ls /var/cache/pacman/pkg/ 2>/dev/null | grep -E '\.pkg\.tar\.(zst|xz|gz|bz2|lz4|lzo)$' | sed -E 's/-[^-]+-[^-]+-[^-]+\.pkg\.tar\..*$//'))
     fi
     if [[ -d ~/.cache/haj/aur ]]; then
         pkgs+=($(ls ~/.cache/haj/aur/ 2>/dev/null))
@@ -96,6 +96,7 @@ _haj() {
                 'mark:change a package install reason'
                 'diff:interactively manage and merge .pacnew files'
                 'pkgbuild:read and print the PKGBUILD file of a package from the AUR'
+                'pb:read and print the PKGBUILD file of a package from the AUR'
             )
             _describe -t commands 'haj commands' subcmds
             ;;
@@ -114,7 +115,7 @@ _haj() {
                     _haj_groups
                     ;;
                 load|l)
-                    _files -g "*.(pkg.tar.zst|pkg.tar.xz|pkg.tar.gz|deb|rpm)"
+                    _files -g "*.(pkg.tar.zst|pkg.tar.xz|pkg.tar.gz|pkg.tar.bz2|pkg.tar.lz4|pkg.tar.lzo|pkg.tar|deb|rpm)"
                     ;;
                 owns|ow)
                     _files

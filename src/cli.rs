@@ -735,7 +735,10 @@ const KNOWN_VERBS: &[&str] = &[
 ];
 
 fn takes_flag_value(arg: &str) -> bool {
-    matches!(
+    if arg.contains('=') {
+        return false;
+    }
+    if matches!(
         arg,
         "-i" | "--ignore"
             | "-c"
@@ -746,7 +749,13 @@ fn takes_flag_value(arg: &str) -> bool {
             | "--limit"
             | "-k"
             | "--keep"
-    )
+    ) {
+        return true;
+    }
+    !arg.starts_with("--")
+        && arg.starts_with('-')
+        && arg.len() > 2
+        && matches!(arg.as_bytes().last(), Some(b'i' | b'c' | b'l' | b'k'))
 }
 
 /// Rewrites natural English command phrases into canonical CLI tokens before Clap parsing,
@@ -761,6 +770,10 @@ pub fn normalize_args(raw: Vec<String>) -> Vec<String> {
     let mut i = 1;
     while i < raw.len() {
         let arg = &raw[i];
+        if arg == "--" {
+            rest.extend_from_slice(&raw[i..]);
+            break;
+        }
         if arg.starts_with('-') {
             prefix_flags.push(arg.clone());
             if takes_flag_value(arg) && i + 1 < raw.len() {
@@ -797,6 +810,11 @@ pub fn normalize_args(raw: Vec<String>) -> Vec<String> {
     let mut j = 1;
     while j < rest.len() {
         let cur = &rest[j];
+
+        if cur == "--" {
+            tail.extend_from_slice(&rest[j..]);
+            break;
+        }
 
         if cur.starts_with('-') {
             tail.push(cur.clone());
@@ -897,7 +915,8 @@ Usage: \x1b[36;1mhaj\x1b[0m [OPTIONS] <COMMAND>
 
 Core: tui (t), sync (up), jump (upgrade), add (i), rm (toss), s (find),
       show (info), ls (list), st (stats), h (history), o (orphan), c (clean)
-More: group, load, fetch, downgrade (sink), owns, files, locate, mark, diff
+More: group, load, fetch, downgrade (sink), owns, files, locate, mark,
+      diff, pkgbuild (pb)
 
 Options:
   -a, --aur        restrict to aur/external sources
@@ -982,6 +1001,14 @@ mod tests {
         assert_eq!(
             norm(&["haj", "files", "-v", "in", "bash"]),
             vec!["haj", "files", "-v", "bash"]
+        );
+        assert_eq!(
+            norm(&["haj", "-vc", "pacman.conf", "install", "fd", "from", "repo"]),
+            vec!["haj", "-vc", "pacman.conf", "install", "fd", "--repo"]
+        );
+        assert_eq!(
+            norm(&["haj", "install", "--", "from", "aur"]),
+            vec!["haj", "install", "--", "from", "aur"]
         );
     }
 
