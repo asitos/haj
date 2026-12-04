@@ -90,6 +90,15 @@ pub(crate) fn select_built_archive(packagelist_stdout: &str, pkg_name: &str) -> 
         .or_else(|| candidates.into_iter().next())
 }
 
+pub(crate) fn is_safe_aur_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && !s.starts_with('-')
+        && !s.contains(['/', '\\', '\0'])
+        && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 pub(crate) async fn resolve_package_base(pkg_name: &str) -> String {
     match info(&[pkg_name]).await {
         Ok(res) => res
@@ -249,6 +258,9 @@ fn build_internal<'a>(
         tokio::fs::create_dir_all(&aur_cache_dir).await?;
 
         let clone_name = resolve_package_base(pkg_name).await;
+        if !is_safe_aur_segment(&clone_name) {
+            anyhow::bail!("unsafe package base name '{clone_name}'");
+        }
         let pkg_dir = aur_cache_dir.join(&clone_name);
 
         let fetch_spinner = progress_tx
@@ -306,8 +318,7 @@ fn build_internal<'a>(
         } else {
             let aur_url = format!("https://aur.archlinux.org/{clone_name}.git");
             let status = Command::new("git")
-                .arg("clone")
-                .arg(&aur_url)
+                .args(["clone", "--", &aur_url])
                 .arg(&pkg_dir)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -353,11 +364,14 @@ fn build_internal<'a>(
 
         let srcinfo_str = String::from_utf8_lossy(&srcinfo_out.stdout);
         let all_deps = parse_srcinfo_depends(&srcinfo_str, std::env::consts::ARCH);
+        if let Some(bad) = all_deps.iter().find(|d| d.starts_with('-')) {
+            anyhow::bail!("unsafe dependency name in .SRCINFO: '{bad}'");
+        }
 
         let mut missing_deps = Vec::new();
         if !all_deps.is_empty() {
             let pacman_t = Command::new("pacman")
-                .arg("-T")
+                .args(["-T", "--"])
                 .args(&all_deps)
                 .kill_on_drop(true)
                 .output()
@@ -366,7 +380,7 @@ fn build_internal<'a>(
             let missing_str = String::from_utf8_lossy(&pacman_t.stdout);
             for dep in missing_str.lines() {
                 let dep = dep.trim();
-                if !dep.is_empty() {
+                if !dep.is_empty() && !dep.starts_with('-') {
                     missing_deps.push(dep.to_string());
                 }
             }
@@ -381,7 +395,7 @@ fn build_internal<'a>(
 
             for dep in &missing_deps {
                 let is_repo = Command::new("pacman")
-                    .args(["-Sp", "--print-format", "%n", dep])
+                    .args(["-Sp", "--print-format", "%n", "--", dep])
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -418,6 +432,7 @@ fn build_internal<'a>(
                     "--asdeps".to_string(),
                     "--noconfirm".to_string(),
                     "--color=never".to_string(),
+                    "--".to_string(),
                 ];
                 pac_args.extend(repo_deps.iter().cloned());
 
@@ -434,8 +449,11 @@ fn build_internal<'a>(
             }
 
             for aur_dep in aur_deps {
+                if !is_safe_aur_segment(&aur_dep) {
+                    anyhow::bail!("unsafe AUR dependency name '{aur_dep}'");
+                }
                 let still_missing = Command::new("pacman")
-                    .args(["-T", &aur_dep])
+                    .args(["-T", "--", &aur_dep])
                     .kill_on_drop(true)
                     .status()
                     .await
@@ -684,7 +702,12 @@ pub(crate) fn parse_srcinfo_git_sources(srcinfo: &str, arch: &str) -> Vec<GitSou
             continue;
         };
         let clean_url = repo_url.split('?').next().unwrap_or(repo_url).trim();
-        if clean_url.is_empty() {
+        if clean_url.is_empty()
+            || clean_url.starts_with('-')
+            || clean_url
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
             continue;
         }
 
@@ -696,6 +719,8 @@ pub(crate) fn parse_srcinfo_git_sources(srcinfo: &str, arch: &str) -> Vec<GitSou
             let b = branch.trim();
             if b.is_empty() {
                 "HEAD".to_string()
+            } else if b.starts_with('-') || b.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                continue;
             } else {
                 format!("refs/heads/{b}")
             }
@@ -703,14 +728,20 @@ pub(crate) fn parse_srcinfo_git_sources(srcinfo: &str, arch: &str) -> Vec<GitSou
             "HEAD".to_string()
         };
 
-        let dir_name = alias.filter(|a| !a.is_empty()).or_else(|| {
-            clean_url
+        let dir_name = match alias.filter(|a| !a.is_empty()) {
+            Some(a) => {
+                if !is_safe_aur_segment(&a) {
+                    continue;
+                }
+                Some(a)
+            }
+            None => clean_url
                 .trim_end_matches('/')
                 .rsplit('/')
                 .next()
                 .map(|s| s.strip_suffix(".git").unwrap_or(s).to_string())
-                .filter(|s| !s.is_empty())
-        });
+                .filter(|s| is_safe_aur_segment(s)),
+        };
 
         let key_pair = (clean_url.to_string(), git_ref.clone());
         if seen.insert(key_pair) {
@@ -744,23 +775,28 @@ pub(crate) fn extract_git_hash_from_version(ver: &str) -> Option<String> {
     None
 }
 
-fn devel_state_path() -> PathBuf {
-    std::env::var("XDG_DATA_HOME")
+fn devel_state_path_from_env(xdg_data: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    xdg_data
+        .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .ok()
-        .filter(|p| !p.as_os_str().is_empty())
         .or_else(|| {
-            std::env::var("HOME")
+            home.filter(|s| !s.is_empty())
                 .map(|h| PathBuf::from(h).join(".local/share"))
-                .ok()
         })
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("haj")
-        .join("devel.json")
+        .map(|base| base.join("haj").join("devel.json"))
+}
+
+fn devel_state_path() -> Option<PathBuf> {
+    devel_state_path_from_env(
+        std::env::var("XDG_DATA_HOME").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+    )
 }
 
 fn load_devel_state() -> HashMap<String, DevelEntry> {
-    let path = devel_state_path();
+    let Some(path) = devel_state_path() else {
+        return HashMap::new();
+    };
     std::fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str::<HashMap<String, DevelEntry>>(&s).ok())
@@ -768,18 +804,27 @@ fn load_devel_state() -> HashMap<String, DevelEntry> {
 }
 
 fn save_devel_state(state: &HashMap<String, DevelEntry>) {
-    let path = devel_state_path();
-    if let Some(parent) = path.parent()
-        && std::fs::create_dir_all(parent).is_err()
-    {
+    let Some(path) = devel_state_path() else {
+        return;
+    };
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
         return;
     }
     if let Ok(json) = serde_json::to_string_pretty(state) {
-        let _ = std::fs::write(path, json);
+        let tmp = parent.join(format!("devel.json.tmp-{}", std::process::id()));
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(tmp, path);
+        }
     }
 }
 
 async fn fetch_srcinfo_for_base(pkg_base: &str) -> Option<String> {
+    if !is_safe_aur_segment(pkg_base) {
+        return None;
+    }
     if let Ok(client) = aur_client() {
         let url = format!("https://aur.archlinux.org/cgit/aur.git/plain/.SRCINFO?h={pkg_base}");
         if let Ok(Ok(resp)) =
@@ -798,9 +843,12 @@ async fn fetch_srcinfo_for_base(pkg_base: &str) -> Option<String> {
 }
 
 async fn ls_remote_commit(url: &str, git_ref: &str) -> Option<String> {
+    if url.starts_with('-') || git_ref.starts_with('-') {
+        return None;
+    }
     let cmd_fut = Command::new("git")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["ls-remote", url, git_ref])
+        .args(["ls-remote", "--", url, git_ref])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -825,11 +873,19 @@ async fn ls_remote_commit(url: &str, git_ref: &str) -> Option<String> {
 async fn resolve_local_or_remote_commit(pkg_dir: Option<&Path>, src: &GitSource) -> Option<String> {
     if let Some(dir) = pkg_dir
         && let Some(ref sub) = src.dir_name
+        && is_safe_aur_segment(sub)
+        && !src.git_ref.starts_with('-')
     {
         let repo_dir = dir.join(sub);
         if repo_dir.exists()
             && let Ok(out) = Command::new("git")
-                .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", &src.git_ref])
+                .args([
+                    "-C",
+                    &repo_dir.to_string_lossy(),
+                    "rev-parse",
+                    "--",
+                    &src.git_ref,
+                ])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -958,6 +1014,9 @@ pub async fn record_devel_installed(pkg_name: &str, archive_path: &Path) {
     };
 
     let pkg_base = resolve_package_base(pkg_name).await;
+    if !is_safe_aur_segment(&pkg_base) {
+        return;
+    }
     let pkg_dir = crate::config::resolve_aur_cache_dir().join(&pkg_base);
     let srcinfo = match tokio::fs::read_to_string(pkg_dir.join(".SRCINFO")).await {
         Ok(s) => s,
@@ -1161,6 +1220,38 @@ pkgbase = uutils-coreutils-git
             )
             .map(|(s, _)| s),
             Some("packaging binary...".into())
+        );
+    }
+
+    #[test]
+    fn test_aur_segment_git_source_and_devel_path_guards() {
+        assert!(is_safe_aur_segment("yay-bin"));
+        assert!(is_safe_aur_segment("libc++"));
+        assert!(!is_safe_aur_segment(""));
+        assert!(!is_safe_aur_segment("."));
+        assert!(!is_safe_aur_segment(".."));
+        assert!(!is_safe_aur_segment("-upload-pack"));
+        assert!(!is_safe_aur_segment("../escape"));
+        assert!(!is_safe_aur_segment("foo/bar"));
+
+        let poisoned = "\
+pkgbase = demo
+source = git+--upload-pack=/tmp/pwn.sh
+source = good::git+https://example.com/repo.git#branch=--upload-pack=pwn
+source = ../../etc::git+https://example.com/evil.git
+source = valid::git+https://example.com/valid.git#branch=main
+";
+        let sources = parse_srcinfo_git_sources(poisoned, "x86_64");
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].url, "https://example.com/valid.git");
+        assert_eq!(sources[0].git_ref, "refs/heads/main");
+        assert_eq!(sources[0].dir_name.as_deref(), Some("valid"));
+
+        assert_eq!(devel_state_path_from_env(None, None), None);
+        assert_eq!(devel_state_path_from_env(Some(""), Some("")), None);
+        assert_eq!(
+            devel_state_path_from_env(None, Some("/home/alice")),
+            Some(PathBuf::from("/home/alice/.local/share/haj/devel.json"))
         );
     }
 }

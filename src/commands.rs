@@ -452,25 +452,44 @@ pub async fn view_pkgbuilds(pkgs: &[String]) -> bool {
         });
 
     let mut all_ok = true;
-    for (idx, pkg) in pkgs.iter().enumerate() {
+    for pkg in pkgs {
         let spinner = ui::spinner(&format!(
             "fetching PKGBUILD for {}...",
             pkg.clone().magenta()
         ));
         let clone_name = crate::core::aur::resolve_package_base(pkg).await;
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let tmp_dir =
-            std::env::temp_dir().join(format!("haj-view-{}-{nanos}-{idx}", std::process::id()));
+        if !crate::core::aur::is_safe_aur_segment(&clone_name) {
+            spinner.finish_and_clear();
+            all_ok = false;
+            println!(
+                "{} unsafe AUR package name '{}'.",
+                "✗".red(),
+                clone_name.bold()
+            );
+            continue;
+        }
 
-        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let Some(tmp_dir) = create_exclusive_view_dir() else {
+            spinner.finish_and_clear();
+            all_ok = false;
+            println!("{} failed to allocate temporary view directory.", "✗".red());
+            continue;
+        };
+
+        struct ViewCleanup(std::path::PathBuf);
+        impl Drop for ViewCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = ViewCleanup(tmp_dir.clone());
 
         let clone_status = tokio::process::Command::new("git")
             .args([
                 "clone",
                 "--depth=1",
                 "--quiet",
+                "--",
                 &format!("https://aur.archlinux.org/{clone_name}.git"),
             ])
             .arg(&tmp_dir)
@@ -525,10 +544,23 @@ pub async fn view_pkgbuilds(pkgs: &[String]) -> bool {
                 pkg.clone().bold()
             );
         }
-
-        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
     all_ok
+}
+
+fn create_exclusive_view_dir() -> Option<std::path::PathBuf> {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let base = std::env::temp_dir();
+    for _ in 0..16 {
+        let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let candidate = base.join(format!("haj-view-{}-{id}", std::process::id()));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => return Some(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 #[cfg(test)]
