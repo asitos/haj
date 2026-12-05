@@ -153,7 +153,14 @@ fn pacman_plan(
     opts: Option<&TxOptions>,
     install_flags: bool,
 ) -> CommandPlan {
-    let mut args = base_args;
+    // Keep end-of-options ("--") and trailing targets after all injected pacman flags.
+    let split_idx = base_args
+        .iter()
+        .position(|a| a == "--")
+        .unwrap_or(base_args.len());
+    let mut args = base_args[..split_idx].to_vec();
+    let tail = &base_args[split_idx..];
+
     if !args.iter().any(|a| a == "--color=never") {
         args.push("--color=never".to_string());
     }
@@ -179,6 +186,7 @@ fn pacman_plan(
             }
         }
     }
+    args.extend_from_slice(tail);
     CommandPlan::new("pacman", args, true)
 }
 
@@ -1113,12 +1121,12 @@ mod tests {
             vec![
                 "-U",
                 "--noconfirm",
-                "--",
-                "/tmp/demo-1.0-1-x86_64.pkg.tar.zst",
                 "--color=never",
                 "--needed",
                 "--ignore",
-                "linux"
+                "linux",
+                "--",
+                "/tmp/demo-1.0-1-x86_64.pkg.tar.zst"
             ]
         );
 
