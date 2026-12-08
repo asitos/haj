@@ -75,34 +75,28 @@ pub async fn process_installation_with_opts(
             continue;
         }
 
-        match backend.info(pkg).await {
-            Ok(Some(info))
-                if matches!(
-                    info.source(),
-                    crate::core::package::PackageSource::Official(_)
-                ) =>
-            {
-                native_pkgs.push(pkg.clone());
-            }
-            Ok(_)
-                if !cli.aur
-                    && backend.capabilities().supports_groups
-                    && let Ok(group_pkgs) = backend.list_group_or_meta(pkg).await
-                    && !group_pkgs.is_empty() =>
-            {
-                native_pkgs.extend(group_pkgs.into_iter().map(|p| p.name));
-            }
-            Ok(_) if !cli.repo && backend.capabilities().supports_external => {
-                aur_pkgs.push(pkg.clone());
-            }
-            _ => {
-                eprintln!(
-                    "{} error: package '{}' not found",
-                    "✗".red(),
-                    pkg.clone().bold()
-                );
-                std::process::exit(1);
-            }
+        if let Ok(Some(info)) = backend.info(pkg).await
+            && matches!(
+                info.source(),
+                crate::core::package::PackageSource::Official(_)
+            )
+        {
+            native_pkgs.push(pkg.clone());
+        } else if !cli.aur
+            && backend.capabilities().supports_groups
+            && let Ok(group_pkgs) = backend.list_group_or_meta(pkg).await
+            && !group_pkgs.is_empty()
+        {
+            native_pkgs.extend(group_pkgs.into_iter().map(|p| p.name));
+        } else if !cli.repo && backend.capabilities().supports_external {
+            aur_pkgs.push(pkg.clone());
+        } else {
+            eprintln!(
+                "{} error: package '{}' not found",
+                "✗".red(),
+                pkg.clone().bold()
+            );
+            std::process::exit(1);
         }
     }
 

@@ -2,6 +2,7 @@
 name = "haj"
 version = "0.3.8"
 edition = "2024"
+rust-version = "1.88.0"
 authors = ["asitos 4shut0shparashar@gmail.com"]
 description = "the beautiful, cross-distro package manager and tui."
 license = "GPL-3.0-or-later"
