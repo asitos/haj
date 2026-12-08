@@ -34,8 +34,8 @@ jobs:
 
       - name: run clippy
         run: |
-          cargo clippy --all-targets -- -D warnings
-          cargo clippy --no-default-features --all-targets -- -D warnings
+          cargo clippy --all-targets -- -D warnings -D clippy::incompatible_msrv
+          cargo clippy --no-default-features --all-targets -- -D warnings -D clippy::incompatible_msrv
 
       - name: run tests
         run: |

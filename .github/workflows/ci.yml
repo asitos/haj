@@ -48,8 +48,8 @@ jobs:
 
     - name: run clippy (linter)
       run: |
-        cargo clippy --all-targets -- -D warnings
-        cargo clippy --no-default-features --all-targets -- -D warnings
+        cargo clippy --all-targets -- -D warnings -D clippy::incompatible_msrv
+        cargo clippy --no-default-features --all-targets -- -D warnings -D clippy::incompatible_msrv
 
     - name: run tests
       run: |
@@ -113,3 +113,16 @@ jobs:
           ./target/debug/haj -h
           ./target/debug/haj -d install bash
           ./target/debug/haj -d upgrade
+
+  msrv:
+    name: check msrv
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: read rust-version
+        id: msrv
+        run: echo "ver=$(awk -F '\"' '/^rust-version = / { print $2; exit }' Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.msrv.outputs.ver }}
+      - run: cargo check --locked --no-default-features --all-targets
