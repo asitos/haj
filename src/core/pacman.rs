@@ -1,33 +1,95 @@
 use crossterm::style::Stylize;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
-pub fn check_sync_freshness(root: Option<&str>, config: Option<&str>, dry_run: bool) {
-    if dry_run {
-        return;
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SyncFreshness {
+    pub missing_all: bool,
+    pub missing_repos: Vec<String>,
+    pub no_repos_configured: bool,
+    pub stale: bool,
+}
+
+#[cfg_attr(feature = "pacman", allow(dead_code))]
+pub(crate) fn parse_pacman_conf_dump(raw: &str) -> (Option<PathBuf>, Vec<String>) {
+    let mut db_path = None;
+    let mut repos = Vec::new();
+    let mut in_options = false;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            let sec = &trimmed[1..trimmed.len() - 1];
+            in_options = sec == "options";
+            if !in_options && !sec.is_empty() {
+                repos.push(sec.to_string());
+            }
+        } else if in_options
+            && let Some((k, v)) = trimmed.split_once('=')
+            && k.trim() == "DBPath"
+            && !v.trim().is_empty()
+        {
+            db_path = Some(PathBuf::from(v.trim()));
+        }
     }
 
-    let mut missing = true;
-    let mut newest_mtime: Option<std::time::SystemTime> = None;
-    let db_root = {
-        #[cfg(feature = "pacman")]
-        {
-            crate::core::alpm_init::load_pacman_config(root, config)
-                .map(|c| std::path::PathBuf::from(c.db_path))
-                .unwrap_or_else(|_| {
-                    std::path::Path::new(root.unwrap_or("/")).join("var/lib/pacman")
-                })
-        }
-        #[cfg(not(feature = "pacman"))]
-        {
-            let _ = config;
-            std::path::Path::new(root.unwrap_or("/")).join("var/lib/pacman")
-        }
-    };
-    let sync_dir = db_root.join("sync");
+    (db_path, repos)
+}
 
-    if let Ok(entries) = std::fs::read_dir(&sync_dir) {
+fn resolve_db_and_repos(
+    root: Option<&str>,
+    config: Option<&str>,
+) -> (PathBuf, Option<Vec<String>>) {
+    let default_db = Path::new(root.unwrap_or("/")).join("var/lib/pacman");
+
+    #[cfg(feature = "pacman")]
+    {
+        if let Ok(conf) = crate::core::alpm_init::load_pacman_config(root, config) {
+            let db_path = if conf.db_path.is_empty() {
+                default_db
+            } else {
+                PathBuf::from(&conf.db_path)
+            };
+            let repos = conf.repos.into_iter().map(|r| r.name).collect();
+            return (db_path, Some(repos));
+        }
+        (default_db, None)
+    }
+
+    #[cfg(not(feature = "pacman"))]
+    {
+        let mut cmd = std::process::Command::new("pacman-conf");
+        cmd.stdin(std::process::Stdio::null());
+        if let Some(c) = config {
+            cmd.arg(format!("--config={c}"));
+        }
+        if let Some(r) = root {
+            cmd.arg(format!("--root={r}"));
+        }
+        if let Ok(out) = cmd.output()
+            && out.status.success()
+        {
+            let (db_path, repos) = parse_pacman_conf_dump(&String::from_utf8_lossy(&out.stdout));
+            return (db_path.unwrap_or(default_db), Some(repos));
+        }
+        (default_db, None)
+    }
+}
+
+pub(crate) fn inspect_sync_freshness_in(
+    sync_dir: &Path,
+    configured_repos: Option<&[String]>,
+) -> SyncFreshness {
+    let mut db_names: HashSet<String> = HashSet::new();
+    let mut newest_mtime: Option<std::time::SystemTime> = None;
+
+    if let Ok(entries) = std::fs::read_dir(sync_dir) {
         for entry in entries.flatten() {
-            if entry.path().extension().and_then(|s| s.to_str()) == Some("db") {
-                missing = false;
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("db") {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    db_names.insert(stem.to_string());
+                }
                 if let Ok(metadata) = entry.metadata()
                     && let Ok(modified) = metadata.modified()
                 {
@@ -41,22 +103,68 @@ pub fn check_sync_freshness(root: Option<&str>, config: Option<&str>, dry_run: b
         }
     }
 
-    let mut needs_sync = false;
-    if let Some(newest) = newest_mtime
-        && let Ok(duration) = std::time::SystemTime::now().duration_since(newest)
-        && duration.as_secs() > 7 * 24 * 60 * 60
-    {
-        needs_sync = true;
+    let missing_all = db_names.is_empty();
+    let no_repos_configured = configured_repos.is_some_and(|repos| repos.is_empty());
+    let missing_repos = configured_repos
+        .map(|repos| {
+            repos
+                .iter()
+                .filter(|repo| !db_names.contains(repo.as_str()))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let stale = newest_mtime
+        .and_then(|newest| std::time::SystemTime::now().duration_since(newest).ok())
+        .is_some_and(|duration| duration.as_secs() > 7 * 24 * 60 * 60);
+
+    SyncFreshness {
+        missing_all,
+        missing_repos,
+        no_repos_configured,
+        stale,
+    }
+}
+
+pub fn check_sync_freshness(
+    root: Option<&str>,
+    config: Option<&str>,
+    dry_run: bool,
+) -> SyncFreshness {
+    if dry_run {
+        return SyncFreshness::default();
     }
 
-    if missing || needs_sync {
-        let msg = if missing {
-            "package databases are missing."
-        } else {
-            "package databases are stale (older than 7 days)."
-        };
-        println!("{} {} (run 'haj sync' to update)", "::".yellow(), msg);
+    let (db_root, configured_repos) = resolve_db_and_repos(root, config);
+    let sync_dir = db_root.join("sync");
+    let status = inspect_sync_freshness_in(&sync_dir, configured_repos.as_deref());
+
+    if status.no_repos_configured {
+        println!(
+            "{} no sync repositories configured in pacman.conf.",
+            "::".yellow()
+        );
+    } else if status.missing_all {
+        println!(
+            "{} package databases are missing. (run 'haj sync' to update)",
+            "::".yellow()
+        );
+    } else if !status.missing_repos.is_empty() {
+        println!(
+            "{} missing database file(s) for configured repo(s): {}. (run 'haj sync' to update)",
+            "::".yellow(),
+            status.missing_repos.join(", ")
+        );
     }
+
+    if status.stale {
+        println!(
+            "{} package databases are stale (older than 7 days). (run 'haj sync' to update)",
+            "::".yellow()
+        );
+    }
+
+    status
 }
 
 #[cfg(feature = "pacman")]
@@ -318,8 +426,9 @@ fn pure_vercmp(a: &str, b: &str) -> std::cmp::Ordering {
 
 #[cfg(test)]
 mod tests {
-    use super::pure_vercmp;
+    use super::{SyncFreshness, inspect_sync_freshness_in, parse_pacman_conf_dump, pure_vercmp};
     use std::cmp::Ordering;
+    use std::fs;
 
     #[test]
     fn pure_vercmp_matches_pacman_semantics() {
@@ -329,5 +438,67 @@ mod tests {
         assert_eq!(pure_vercmp("1:1.0-1", "9.9-1"), Ordering::Greater);
         assert_eq!(pure_vercmp("1.0alpha-1", "1.0-1"), Ordering::Less);
         assert_eq!(pure_vercmp("1.0", "1.0-5"), Ordering::Equal);
+    }
+
+    #[test]
+    fn parse_pacman_conf_dump_extracts_db_path_and_repos() {
+        let sample = "\
+[options]
+RootDir = /mnt
+DBPath = /mnt/var/lib/pacman/
+[core]
+Usage = All
+[arch4edu]
+Usage = All
+";
+        let (db_path, repos) = parse_pacman_conf_dump(sample);
+        assert_eq!(
+            db_path,
+            Some(std::path::PathBuf::from("/mnt/var/lib/pacman/"))
+        );
+        assert_eq!(repos, vec!["core".to_string(), "arch4edu".to_string()]);
+
+        let (_, no_repos) = parse_pacman_conf_dump("[options]\nDBPath = /var/lib/pacman/\n");
+        assert!(no_repos.is_empty());
+    }
+
+    #[test]
+    fn inspect_sync_freshness_detects_missing_configured_repos() {
+        let base = std::env::temp_dir().join(format!("haj_sync_fresh_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let repos = vec!["core".to_string(), "arch4edu".to_string()];
+        let empty = inspect_sync_freshness_in(&base, Some(&repos));
+        assert_eq!(
+            empty,
+            SyncFreshness {
+                missing_all: true,
+                missing_repos: vec!["core".to_string(), "arch4edu".to_string()],
+                no_repos_configured: false,
+                stale: false,
+            }
+        );
+
+        let no_cfg = inspect_sync_freshness_in(&base, Some(&[]));
+        assert!(no_cfg.no_repos_configured);
+
+        fs::write(base.join("core.db"), "db").unwrap();
+        let partial = inspect_sync_freshness_in(&base, Some(&repos));
+        assert_eq!(
+            partial,
+            SyncFreshness {
+                missing_all: false,
+                missing_repos: vec!["arch4edu".to_string()],
+                no_repos_configured: false,
+                stale: false,
+            }
+        );
+
+        fs::write(base.join("arch4edu.db"), "db").unwrap();
+        let ok = inspect_sync_freshness_in(&base, Some(&repos));
+        assert_eq!(ok, SyncFreshness::default());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

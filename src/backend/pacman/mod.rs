@@ -619,12 +619,57 @@ impl PackageManager for PacmanBackend {
         Ok(CommandPlan::new("downgrade", vec![package.to_string()], true).with_interactive(true))
     }
 
-    async fn pre_query_check(&self, root: Option<&str>, dry_run: bool) {
-        crate::core::pacman::check_sync_freshness(
-            root.or(self.root.as_deref()),
-            self.config.as_deref(),
-            dry_run,
-        );
+    async fn pre_query_check(
+        &self,
+        root: Option<&str>,
+        dry_run: bool,
+        noconfirm: bool,
+        verbose: bool,
+    ) {
+        use std::io::IsTerminal;
+
+        let eff_root = root.or(self.root.as_deref()).map(str::to_string);
+        let eff_cfg = self.config.clone();
+        let status = self
+            .run_blocking(move |r, c| {
+                Ok(crate::core::pacman::check_sync_freshness(
+                    eff_root.as_deref().or(r),
+                    eff_cfg.as_deref().or(c),
+                    dry_run,
+                ))
+            })
+            .await
+            .unwrap_or_default();
+
+        if dry_run || noconfirm || status.no_repos_configured || !std::io::stdin().is_terminal() {
+            return;
+        }
+        if (status.missing_all || !status.missing_repos.is_empty())
+            && crate::core::ui::prompt_confirm("sync package databases now? [Y/n]")
+        {
+            let sync_opts = TxOptions {
+                noconfirm: true,
+                root: root.map(str::to_string).or_else(|| self.root.clone()),
+                config: self.config.clone(),
+                ..Default::default()
+            };
+            match self.build_update_with_opts(&sync_opts) {
+                Ok(plan) => {
+                    crate::core::process::execute_or_exit(
+                        &plan,
+                        "updating repositories...",
+                        "repositories synced successfully.",
+                        false,
+                        verbose,
+                    )
+                    .await;
+                }
+                Err(e) => {
+                    eprintln!("{} {}", crossterm::style::Stylize::red("✗"), e);
+                    std::process::exit(1);
+                }
+            }
+        }
     }
 
     fn list_downgrade_candidates(&self, package: &str) -> Vec<(std::path::PathBuf, String)> {

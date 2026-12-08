@@ -324,9 +324,12 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
     let backend_ref = backend.as_ref();
 
     match active_command {
-        Commands::Install { .. } | Commands::Interactive(_) | Commands::Search { .. } => {
+        Commands::Install { .. }
+        | Commands::Interactive(_)
+        | Commands::Search { .. }
+        | Commands::Group { .. } => {
             backend_ref
-                .pre_query_check(cli.root.as_deref(), cli.dry_run)
+                .pre_query_check(cli.root.as_deref(), cli.dry_run, cli.noconfirm, cli.verbose)
                 .await;
         }
         _ => {}

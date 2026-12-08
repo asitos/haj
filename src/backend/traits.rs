@@ -323,7 +323,14 @@ pub trait PackageManager: Send + Sync {
     }
     fn build_interactive_downgrade(&self, package: &str) -> Result<CommandPlan, BackendError>;
 
-    async fn pre_query_check(&self, _root: Option<&str>, _dry_run: bool) {}
+    async fn pre_query_check(
+        &self,
+        _root: Option<&str>,
+        _dry_run: bool,
+        _noconfirm: bool,
+        _verbose: bool,
+    ) {
+    }
     fn list_downgrade_candidates(&self, _package: &str) -> Vec<(std::path::PathBuf, String)> {
         Vec::new()
     }
