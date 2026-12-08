@@ -62,6 +62,13 @@ todo / working on:
 
 ## installation
 
+### requirements
+
+- **rust (`rustc` / `cargo`):** `>= 1.88.0` (verified by CI; required when building from source, `cargo install`, or AUR)
+- **default build (`pacman` / `libalpm` feature):** `pacman >= 7.1` (`libalpm >= 16.0.0`), `pkgconf`, `gcc` (build with `--no-default-features` or `./install.sh --no-alpm` to skip `libalpm`)
+- **runtime:** `pacman`, `git`, and a privilege escalator (`sudo`, `doas`, `run0`, or `pkexec`)
+- **optional:** `display3d` (3D rotating shark in `haj tui`), `pacman-contrib` (`checkupdates`, `paccache -k`, `pacdiff`)
+
 ### aur
 
 you can install [haj](https://aur.archlinux.org/packages/haj) using your favorite aur helper:
