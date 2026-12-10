@@ -55,11 +55,19 @@ fn resolve_sync_target(target: &str, root: Option<&str>, config: Option<&str>) -
     if !out.status.success() {
         return None;
     }
-    String::from_utf8_lossy(&out.stdout)
+    let lines: Vec<&str> = std::str::from_utf8(&out.stdout)
+        .ok()?
         .lines()
         .map(str::trim)
-        .find(|line| line.contains('/'))
-        .map(str::to_string)
+        .filter(|line| line.contains('/'))
+        .collect();
+    if lines.len() != 1 {
+        return None;
+    }
+    if pacman_output(&["-Sgq", target], root, config).is_ok_and(|g| g.status.success()) {
+        return None;
+    }
+    Some(lines[0].to_string())
 }
 
 fn escape_regex(s: &str) -> String {
@@ -538,6 +546,130 @@ pub fn filter_non_repo(packages: &[&str], root: Option<&str>, config: Option<&st
         .collect()
 }
 
+fn field_raw_tokens(stanza: &Stanza, key: &str) -> Vec<String> {
+    let Some(vals) = stanza.get(key) else {
+        return Vec::new();
+    };
+    vals.iter()
+        .flat_map(|line| line.split_whitespace())
+        .filter(|tok| *tok != "None")
+        .map(str::to_string)
+        .collect()
+}
+
+struct StanzaConflictEntry {
+    name: String,
+    version: Option<String>,
+    provides: Vec<String>,
+    conflicts: Vec<String>,
+}
+
+fn parse_conflict_entries(stanzas: &[Stanza]) -> Vec<StanzaConflictEntry> {
+    stanzas
+        .iter()
+        .filter_map(|st| {
+            let name = field_str(st, "Name")?;
+            Some(StanzaConflictEntry {
+                name,
+                version: field_str(st, "Version"),
+                provides: field_raw_tokens(st, "Provides"),
+                conflicts: field_raw_tokens(st, "Conflicts With"),
+            })
+        })
+        .collect()
+}
+
+fn pkg_matches_conflict(
+    entry: &StanzaConflictEntry,
+    c_name: &str,
+    constraint: Option<&str>,
+) -> bool {
+    if entry.name == c_name {
+        return entry
+            .version
+            .as_deref()
+            .is_none_or(|v| crate::core::conflicts::version_satisfies_constraint(v, constraint));
+    }
+    entry.provides.iter().any(|raw_prov| {
+        let (p_name, p_ver) = raw_prov
+            .split_once('=')
+            .map_or((raw_prov.as_str(), None), |(n, v)| (n, Some(v)));
+        crate::core::conflicts::provides_entry_matches(p_name, p_ver, c_name, constraint)
+    })
+}
+
+fn detect_conflicts_from_stanzas(
+    incoming_stanzas: &[Stanza],
+    aur_conflicts_map: &HashMap<String, Vec<String>>,
+    installed_stanzas: &[Stanza],
+) -> Vec<ConflictInfo> {
+    let installed_entries = parse_conflict_entries(installed_stanzas);
+    let incoming_entries = parse_conflict_entries(incoming_stanzas);
+
+    let mut conflicts = Vec::new();
+
+    for inc in &incoming_entries {
+        for raw_conflict in &inc.conflicts {
+            let (c_name, constraint) = crate::core::conflicts::parse_aur_conflict(raw_conflict);
+            for inst in &installed_entries {
+                if inst.name != inc.name
+                    && pkg_matches_conflict(inst, c_name, constraint.as_deref())
+                {
+                    conflicts.push(ConflictInfo {
+                        incoming_pkg: inc.name.clone(),
+                        installed_pkg: inst.name.clone(),
+                        constraint: constraint.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    for (aur_pkg, aur_conflicts) in aur_conflicts_map {
+        for raw_conflict in aur_conflicts {
+            let (c_name, constraint) = crate::core::conflicts::parse_aur_conflict(raw_conflict);
+            for inst in &installed_entries {
+                if inst.name != *aur_pkg
+                    && pkg_matches_conflict(inst, c_name, constraint.as_deref())
+                {
+                    conflicts.push(ConflictInfo {
+                        incoming_pkg: aur_pkg.clone(),
+                        installed_pkg: inst.name.clone(),
+                        constraint: constraint.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    for inst in &installed_entries {
+        for raw_conflict in &inst.conflicts {
+            let (c_name, constraint) = crate::core::conflicts::parse_aur_conflict(raw_conflict);
+            for inc in &incoming_entries {
+                if inc.name != inst.name && pkg_matches_conflict(inc, c_name, constraint.as_deref())
+                {
+                    conflicts.push(ConflictInfo {
+                        incoming_pkg: inc.name.clone(),
+                        installed_pkg: inst.name.clone(),
+                        constraint: constraint.clone(),
+                    });
+                }
+            }
+            if aur_conflicts_map.contains_key(c_name) && c_name != inst.name {
+                conflicts.push(ConflictInfo {
+                    incoming_pkg: c_name.to_string(),
+                    installed_pkg: inst.name.clone(),
+                    constraint,
+                });
+            }
+        }
+    }
+
+    conflicts.sort();
+    conflicts.dedup();
+    conflicts
+}
+
 pub fn detect_conflicts(
     packages: &[&str],
     aur_conflicts_map: &HashMap<String, Vec<String>>,
@@ -547,89 +679,43 @@ pub fn detect_conflicts(
     if packages.is_empty() && aur_conflicts_map.is_empty() {
         return Ok(Vec::new());
     }
-    let installed: HashSet<String> = pacman_lines(&["-Qq"], root, config)?.into_iter().collect();
-    let mut args = vec!["-Si"];
-    args.extend_from_slice(packages);
-    let stanzas = if packages.is_empty() {
+
+    let mut stanzas = if packages.is_empty() {
         HashMap::new()
     } else {
+        let mut args = vec!["-Si"];
+        args.extend_from_slice(packages);
         fetch_first_stanzas(&args, root, config)
     };
 
-    let mut conflicts = Vec::new();
+    let mut incoming_stanzas = Vec::with_capacity(packages.len());
     for &pkg in packages {
         let lookup = crate::core::conflicts::strip_repo_prefix(pkg);
-        let Some(stanza) = stanzas.get(lookup) else {
-            continue;
-        };
-        for raw_conflict in stanza
-            .get("Conflicts With")
-            .into_iter()
-            .flatten()
-            .flat_map(|l| l.split_whitespace())
-            .filter(|t| *t != "None")
-        {
-            let (target_name, constraint) =
-                crate::core::conflicts::parse_aur_conflict(raw_conflict);
-            if target_name != lookup && installed.contains(target_name) {
-                conflicts.push(ConflictInfo {
-                    incoming_pkg: lookup.to_string(),
-                    installed_pkg: target_name.to_string(),
-                    constraint,
-                });
+        if let Some(st) = stanzas.get(lookup) {
+            incoming_stanzas.push(st.clone());
+        } else if let Some(resolved) = resolve_sync_target(pkg, root, config) {
+            let resolved_name = crate::core::conflicts::strip_repo_prefix(&resolved);
+            for (k, v) in fetch_first_stanzas(&["-Si", &resolved], root, config) {
+                stanzas.entry(k).or_insert(v);
+            }
+            if let Some(st) = stanzas.get(resolved_name) {
+                incoming_stanzas.push(st.clone());
             }
         }
     }
 
-    for (aur_pkg, aur_conflicts) in aur_conflicts_map {
-        for raw_conflict in aur_conflicts {
-            let (c_name, constraint) = crate::core::conflicts::parse_aur_conflict(raw_conflict);
-            if c_name != aur_pkg && installed.contains(c_name) {
-                conflicts.push(ConflictInfo {
-                    incoming_pkg: aur_pkg.clone(),
-                    installed_pkg: c_name.to_string(),
-                    constraint,
-                });
-            }
-        }
-    }
+    let qi_out = pacman_output(&["-Qi"], root, config)?;
+    let installed_stanzas = if qi_out.status.success() {
+        parse_stanzas(&String::from_utf8_lossy(&qi_out.stdout))
+    } else {
+        Vec::new()
+    };
 
-    if let Ok(qi_out) = pacman_output(&["-Qi"], root, config)
-        && qi_out.status.success()
-    {
-        for stanza in parse_stanzas(&String::from_utf8_lossy(&qi_out.stdout)) {
-            let Some(inst_name) = field_str(&stanza, "Name") else {
-                continue;
-            };
-            for raw_conflict in stanza
-                .get("Conflicts With")
-                .into_iter()
-                .flatten()
-                .flat_map(|l| l.split_whitespace())
-                .filter(|t| *t != "None")
-            {
-                let (c_name, constraint) = crate::core::conflicts::parse_aur_conflict(raw_conflict);
-                let matching_incoming = packages
-                    .iter()
-                    .map(|p| crate::core::conflicts::strip_repo_prefix(p))
-                    .chain(aur_conflicts_map.keys().map(String::as_str))
-                    .find(|&p| p == c_name);
-                if let Some(incoming) = matching_incoming
-                    && incoming != inst_name
-                {
-                    conflicts.push(ConflictInfo {
-                        incoming_pkg: incoming.to_string(),
-                        installed_pkg: inst_name.clone(),
-                        constraint,
-                    });
-                }
-            }
-        }
-    }
-
-    conflicts.sort();
-    conflicts.dedup();
-    Ok(conflicts)
+    Ok(detect_conflicts_from_stanzas(
+        &incoming_stanzas,
+        aur_conflicts_map,
+        &installed_stanzas,
+    ))
 }
 
 pub fn local_versions(
@@ -1186,5 +1272,43 @@ Install Reason  : Explicitly installed
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert!(!args_without.contains(&"--disable-sandbox-filesystem".to_string()));
+    }
+
+    #[test]
+    fn test_detect_conflicts_from_stanzas_versioned_and_provides() {
+        let installed = parse_stanzas(
+            "\
+Name            : mkinitcpio
+Version         : 40-1
+Provides        : None
+Conflicts With  : None
+
+Name            : pipewire-jack
+Version         : 1.2-1
+Provides        : jack=1.9.22
+Conflicts With  : old-tool<2.0
+",
+        );
+        let incoming = parse_stanzas(
+            "\
+Name            : cryptsetup
+Version         : 2.7-1
+Provides        : None
+Conflicts With  : mkinitcpio<38-1 jack>=1.9
+
+Name            : old-tool
+Version         : 2.5-1
+Provides        : None
+Conflicts With  : None
+",
+        );
+
+        let conflicts = detect_conflicts_from_stanzas(&incoming, &HashMap::new(), &installed);
+        // mkinitcpio 40-1 does NOT match <38-1, old-tool 2.5-1 does NOT match <2.0;
+        // pipewire-jack provides jack=1.9.22 which DOES match jack>=1.9.
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].incoming_pkg, "cryptsetup");
+        assert_eq!(conflicts[0].installed_pkg, "pipewire-jack");
+        assert_eq!(conflicts[0].constraint.as_deref(), Some(">=1.9"));
     }
 }
