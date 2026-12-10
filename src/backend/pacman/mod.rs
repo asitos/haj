@@ -129,6 +129,59 @@ impl Drop for ScratchDir {
     }
 }
 
+pub(super) fn only_warning_lines(stderr: &str) -> bool {
+    stderr.trim().is_empty()
+        || stderr.lines().all(|line| {
+            let trimmed = line.trim();
+            trimmed.is_empty() || trimmed.to_ascii_lowercase().starts_with("warning:")
+        })
+}
+
+pub(super) fn classify_qu_output(
+    success: bool,
+    code: i32,
+    stdout: &str,
+    stderr: &str,
+) -> Result<Vec<(String, String, String)>, BackendError> {
+    if success {
+        return Ok(parse_update_lines(stdout));
+    }
+    if only_warning_lines(stderr) {
+        return Ok(Vec::new());
+    }
+    let trimmed = stderr.trim();
+    Err(BackendError::ExecutionError(
+        code,
+        if trimmed.is_empty() {
+            format!("pacman -Qu exited with status {code}")
+        } else {
+            trimmed.to_string()
+        },
+    ))
+}
+
+fn classify_locate_output(
+    success: bool,
+    code: i32,
+    stdout: &str,
+    stderr: &str,
+) -> Result<Vec<String>, BackendError> {
+    if success {
+        return Ok(stdout
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(str::to_string)
+            .collect());
+    }
+    if only_warning_lines(stderr) {
+        return Ok(Vec::new());
+    }
+    Err(BackendError::ExecutionError(
+        code,
+        stderr.trim().to_string(),
+    ))
+}
+
 pub(super) fn parse_update_lines(stdout: &str) -> Vec<(String, String, String)> {
     stdout
         .lines()
@@ -844,7 +897,7 @@ impl PackageManager for PacmanBackend {
 
     async fn locate_file(&self, file: &str) -> Result<Vec<String>, BackendError> {
         let mut cmd = tokio::process::Command::new("pacman");
-        cmd.arg("-F");
+        cmd.env("LC_ALL", "C").arg("-F");
         if let Some(ref cfg) = self.config {
             cmd.args(["--config", cfg]);
         }
@@ -857,24 +910,12 @@ impl PackageManager for PacmanBackend {
             .await
             .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
 
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            return Ok(stdout
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .map(|s| s.to_string())
-                .collect());
-        }
-
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        if !stderr.is_empty() {
-            return Err(BackendError::ExecutionError(
-                output.status.code().unwrap_or(1),
-                stderr,
-            ));
-        }
-
-        Ok(Vec::new())
+        classify_locate_output(
+            output.status.success(),
+            output.status.code().unwrap_or(1),
+            &String::from_utf8_lossy(&output.stdout),
+            &String::from_utf8_lossy(&output.stderr),
+        )
     }
 
     fn build_clean(&self) -> Result<CommandPlan, BackendError> {
@@ -1014,7 +1055,7 @@ impl PackageManager for PacmanBackend {
 
     async fn check_native_updates(&self) -> Result<Vec<(String, String, String)>, BackendError> {
         let mut cmd = tokio::process::Command::new("pacman");
-        cmd.arg("-Qu");
+        cmd.env("LC_ALL", "C").arg("-Qu");
         if let Some(ref cfg) = self.config {
             cmd.args(["--config", cfg]);
         }
@@ -1026,8 +1067,12 @@ impl PackageManager for PacmanBackend {
             .await
             .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(parse_update_lines(&stdout))
+        classify_qu_output(
+            output.status.success(),
+            output.status.code().unwrap_or(1),
+            &String::from_utf8_lossy(&output.stdout),
+            &String::from_utf8_lossy(&output.stderr),
+        )
     }
 
     async fn check_synced_native_updates(
@@ -1045,15 +1090,16 @@ impl PackageManager for PacmanBackend {
         let mut git_candidates = Vec::new();
         for chunk in foreign_pkgs.chunks(50) {
             let names: Vec<&str> = chunk.iter().map(|(n, _)| n.as_str()).collect();
-            if let Ok(res) = crate::core::aur::info(&names).await {
-                for pkg in res.results {
-                    if let Some((_, local_ver)) = chunk.iter().find(|(n, _)| n == &pkg.name) {
-                        if crate::core::aur::is_newer(&pkg.version, local_ver) {
-                            updates.push((pkg.name, local_ver.clone(), pkg.version));
-                        } else if crate::core::aur::is_git_package(&pkg.name) {
-                            let base = pkg.package_base.unwrap_or_else(|| pkg.name.clone());
-                            git_candidates.push((pkg.name, base, local_ver.clone()));
-                        }
+            let res = crate::core::aur::info(&names).await.map_err(|e| {
+                BackendError::ExecutionError(1, format!("AUR RPC request failed: {e}"))
+            })?;
+            for pkg in res.results {
+                if let Some((_, local_ver)) = chunk.iter().find(|(n, _)| n == &pkg.name) {
+                    if crate::core::aur::is_newer(&pkg.version, local_ver) {
+                        updates.push((pkg.name, local_ver.clone(), pkg.version));
+                    } else if crate::core::aur::is_git_package(&pkg.name) {
+                        let base = pkg.package_base.unwrap_or_else(|| pkg.name.clone());
+                        git_candidates.push((pkg.name, base, local_ver.clone()));
                     }
                 }
             }
@@ -1201,5 +1247,42 @@ mod tests {
 
         assert!(!scratch_path.exists());
         assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "keep-me");
+    }
+
+    #[test]
+    fn test_classify_qu_and_locate_outputs() {
+        assert_eq!(
+            classify_qu_output(true, 0, "vim 9.0-1 -> 9.1-1\n", "")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(classify_qu_output(false, 1, "", "").unwrap().is_empty());
+        assert!(
+            classify_qu_output(
+                false,
+                1,
+                "",
+                "warning: foo: local (2.0-1) is newer than extra (1.0-1)\n"
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(classify_qu_output(false, 1, "", "error: failed to init transaction\n").is_err());
+
+        assert!(
+            classify_locate_output(
+                false,
+                1,
+                "",
+                "warning: database file for 'core' does not exist (use '-Fy' to download)\n"
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            classify_locate_output(false, 1, "", "error: failed to initialize alpm library\n")
+                .is_err()
+        );
     }
 }

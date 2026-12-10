@@ -383,6 +383,45 @@ pub fn list_installed_filtered(
     Ok(results)
 }
 
+fn parse_sl_packages(
+    stdout: &str,
+    local_models: &HashMap<String, PackageModel>,
+) -> (Vec<PackageModel>, HashSet<String>, usize) {
+    let mut packages = Vec::new();
+    let mut seen_names = HashSet::new();
+    let mut updates_count = 0usize;
+
+    for line in stdout.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(repo), Some(name), Some(version)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if !seen_names.insert(name.to_string()) {
+            continue;
+        }
+        let local_pkg = local_models.get(name);
+        let is_installed = local_pkg.is_some();
+        let is_upgradable = local_pkg.is_some_and(|lp| {
+            crate::core::pacman::vercmp(version, &lp.version) == std::cmp::Ordering::Greater
+        });
+        if is_upgradable {
+            updates_count += 1;
+        }
+        packages.push(PackageModel {
+            name: name.to_string(),
+            version: version.to_string(),
+            repo: repo.to_string(),
+            desc: local_pkg.and_then(|lp| lp.desc.clone()),
+            is_installed,
+            is_upgradable,
+            size_mb: local_pkg.map_or(0.0, |lp| lp.size_mb),
+        });
+    }
+
+    (packages, seen_names, updates_count)
+}
+
 pub fn get_all_packages(
     root: Option<&str>,
     config: Option<&str>,
@@ -428,40 +467,11 @@ pub fn get_all_packages(
     let local_models = local_res?;
     let local_count = local_models.len();
     let sl_out = sl_res?;
-    let mut packages = Vec::new();
-    let mut seen_names = HashSet::new();
-    let mut updates_count = 0usize;
-
-    if sl_out.status.success() {
-        for line in String::from_utf8_lossy(&sl_out.stdout).lines() {
-            let mut parts = line.split_whitespace();
-            let (Some(repo), Some(name), Some(version)) =
-                (parts.next(), parts.next(), parts.next())
-            else {
-                continue;
-            };
-            if !seen_names.insert(name.to_string()) {
-                continue;
-            }
-            let local_pkg = local_models.get(name);
-            let is_installed = local_pkg.is_some();
-            let is_upgradable = local_pkg.is_some_and(|lp| {
-                crate::core::pacman::vercmp(version, &lp.version) == std::cmp::Ordering::Greater
-            }) || line.contains("[installed: ");
-            if is_upgradable {
-                updates_count += 1;
-            }
-            packages.push(PackageModel {
-                name: name.to_string(),
-                version: version.to_string(),
-                repo: repo.to_string(),
-                desc: local_pkg.and_then(|lp| lp.desc.clone()),
-                is_installed,
-                is_upgradable,
-                size_mb: local_pkg.map_or(0.0, |lp| lp.size_mb),
-            });
-        }
-    }
+    let (mut packages, mut seen_names, updates_count) = if sl_out.status.success() {
+        parse_sl_packages(&String::from_utf8_lossy(&sl_out.stdout), &local_models)
+    } else {
+        (Vec::new(), HashSet::new(), 0)
+    };
 
     for (name, model) in local_models {
         if seen_names.insert(name) {
@@ -744,7 +754,22 @@ pub fn list_group_or_meta(
     config: Option<&str>,
 ) -> Result<Vec<PackageModel>, BackendError> {
     let installed: HashSet<String> = pacman_lines(&["-Qq"], root, config)?.into_iter().collect();
-    let mut member_names = pacman_lines(&["-Sgq", name], root, config)?;
+    let sg_out = pacman_output(&["-Sgq", name], root, config)?;
+    let mut member_names: Vec<String> = if sg_out.status.success() {
+        String::from_utf8_lossy(&sg_out.stdout)
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(str::to_string)
+            .collect()
+    } else if sg_out.status.code() == Some(1) {
+        Vec::new()
+    } else {
+        let stderr = String::from_utf8_lossy(&sg_out.stderr).trim().to_string();
+        return Err(BackendError::ExecutionError(
+            sg_out.status.code().unwrap_or(1),
+            stderr,
+        ));
+    };
 
     if member_names.is_empty() {
         let meta_out = pacman_output(&["-Si", name], root, config)?;
@@ -1131,20 +1156,12 @@ pub async fn check_synced_native_updates(
         .output()
         .await
         .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
-    if qu_out.status.success() {
-        return Ok(super::parse_update_lines(&String::from_utf8_lossy(
-            &qu_out.stdout,
-        )));
-    }
-    let stderr = String::from_utf8_lossy(&qu_out.stderr).trim().to_string();
-    if stderr.is_empty() {
-        Ok(Vec::new())
-    } else {
-        Err(BackendError::ExecutionError(
-            qu_out.status.code().unwrap_or(1),
-            stderr,
-        ))
-    }
+    super::classify_qu_output(
+        qu_out.status.success(),
+        qu_out.status.code().unwrap_or(1),
+        &String::from_utf8_lossy(&qu_out.stdout),
+        &String::from_utf8_lossy(&qu_out.stderr),
+    )
 }
 
 #[cfg(test)]
@@ -1310,5 +1327,43 @@ Conflicts With  : None
         assert_eq!(conflicts[0].incoming_pkg, "cryptsetup");
         assert_eq!(conflicts[0].installed_pkg, "pipewire-jack");
         assert_eq!(conflicts[0].constraint.as_deref(), Some(">=1.9"));
+    }
+
+    #[test]
+    fn test_parse_sl_packages_ignores_newer_local_installed_marker() {
+        let mut local = HashMap::new();
+        local.insert(
+            "foo".to_string(),
+            PackageModel {
+                name: "foo".to_string(),
+                version: "2.0-1".to_string(),
+                repo: "local".to_string(),
+                desc: None,
+                is_installed: true,
+                is_upgradable: false,
+                size_mb: 1.0,
+            },
+        );
+        local.insert(
+            "bar".to_string(),
+            PackageModel {
+                name: "bar".to_string(),
+                version: "1.0-1".to_string(),
+                repo: "local".to_string(),
+                desc: None,
+                is_installed: true,
+                is_upgradable: false,
+                size_mb: 1.0,
+            },
+        );
+        let sl = "\
+extra foo 1.0-1 [installed: 2.0-1]
+extra bar 2.0-1 [installed: 1.0-1]
+";
+        let (pkgs, _, updates_count) = parse_sl_packages(sl, &local);
+        assert_eq!(pkgs.len(), 2);
+        assert_eq!(updates_count, 1);
+        assert!(!pkgs[0].is_upgradable);
+        assert!(pkgs[1].is_upgradable);
     }
 }

@@ -640,6 +640,7 @@ async fn build_internal_step(
 fn aur_client() -> anyhow::Result<reqwest::Client> {
     // AUR RPC gates empty User-Agent requests behind an Anubis HTML challenge.
     reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
         .user_agent(concat!("haj/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(Into::into)
