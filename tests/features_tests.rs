@@ -1,5 +1,6 @@
 use std::fs;
-use std::process::Command;
+use std::io::Write;
+use std::process::{Command, Stdio};
 use std::str;
 
 #[test]
@@ -58,4 +59,35 @@ fn test_command_history() {
 
     // Should gracefully exit if log is missing
     assert!(output.status.success());
+}
+
+#[test]
+fn test_command_remove_respects_piped_stdin() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .args(["remove", "dummy_pkg"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("Failed to spawn haj");
+    child.stdin.as_mut().unwrap().write_all(b"n\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("aborted."),
+        "stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
+    let eof_out = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .args(["remove", "dummy_pkg"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("Failed to run haj with null stdin");
+    assert!(eof_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&eof_out.stdout).contains("aborted."),
+        "stdout: {}",
+        String::from_utf8_lossy(&eof_out.stdout)
+    );
 }

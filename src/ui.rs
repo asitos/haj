@@ -17,6 +17,14 @@ pub const SHARK_FRAMES: &[&str] = &[
 
 // Keep exact frame display width (11 columns) + 2-column spacing/margin.
 const FRAME_WIDTH: usize = 11;
+static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn restore_cursor() {
+    if CURSOR_HIDDEN.swap(false, Ordering::AcqRel) {
+        print!("\r\x1b[2K\x1b[?25h");
+        let _ = std::io::stdout().flush();
+    }
+}
 
 struct RenderState {
     message: String,
@@ -116,6 +124,7 @@ impl ProgressBar {
         };
 
         // Hide cursor during active spin to prevent cursor jitter inside frames.
+        CURSOR_HIDDEN.store(true, Ordering::Release);
         print!("\x1b[?25l");
         let _ = std::io::stdout().flush();
 
@@ -175,6 +184,7 @@ impl ProgressBar {
         guard.active = false;
         if self.is_tty && !guard.cleared {
             guard.cleared = true;
+            CURSOR_HIDDEN.store(false, Ordering::Release);
             print!("\r\x1b[2K\x1b[?25h");
             let _ = std::io::stdout().flush();
         }

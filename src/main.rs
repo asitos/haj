@@ -259,6 +259,7 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
     tokio::spawn(async move {
         if let Ok(()) = tokio::signal::ctrl_c().await {
             tui::restore_terminal();
+            ui::restore_cursor();
             println!(
                 "\n\n{} received SIGINT (Ctrl+C). exiting...",
                 "✗".red().bold()

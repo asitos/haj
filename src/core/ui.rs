@@ -1,13 +1,13 @@
 use crate::ui;
 use crossterm::style::Stylize;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::time::Duration;
 
 fn prompt_confirm_with_default(msg: &str, default_yes: bool) -> bool {
     print!("{} {} ", "?".magenta().bold(), msg.bold());
     let _ = std::io::stdout().flush();
 
-    if crossterm::terminal::enable_raw_mode().is_ok() {
+    if std::io::stdin().is_terminal() && crossterm::terminal::enable_raw_mode().is_ok() {
         let mut result = false;
         loop {
             match crossterm::event::read() {
@@ -46,6 +46,9 @@ fn prompt_confirm_with_default(msg: &str, default_yes: bool) -> bool {
     } else {
         let mut input = String::new();
         let bytes = std::io::stdin().read_line(&mut input).unwrap_or(0);
+        if bytes == 0 {
+            println!();
+        }
         parse_confirm_fallback(bytes, &input, default_yes)
     }
 }
@@ -95,7 +98,7 @@ pub fn prompt_install(msg: &str) -> InstallChoice {
     print!("{} {} ", "?".magenta().bold(), msg.bold());
     let _ = std::io::stdout().flush();
 
-    if crossterm::terminal::enable_raw_mode().is_ok() {
+    if std::io::stdin().is_terminal() && crossterm::terminal::enable_raw_mode().is_ok() {
         let mut result = InstallChoice::No;
         loop {
             match crossterm::event::read() {
@@ -140,6 +143,9 @@ pub fn prompt_install(msg: &str) -> InstallChoice {
     } else {
         let mut input = String::new();
         let bytes = std::io::stdin().read_line(&mut input).unwrap_or(0);
+        if bytes == 0 {
+            println!();
+        }
         parse_install_choice_fallback(bytes, &input)
     }
 }
