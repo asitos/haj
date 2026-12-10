@@ -489,9 +489,14 @@ impl PackageManager for PacmanBackend {
         package: &str,
         verbose: bool,
     ) -> Result<std::path::PathBuf, BackendError> {
-        crate::core::aur::build(package, verbose)
-            .await
-            .map_err(|e| BackendError::ExecutionError(1, e.to_string()))
+        crate::core::aur::build_with_paths(
+            package,
+            verbose,
+            self.root.as_deref(),
+            self.config.as_deref(),
+        )
+        .await
+        .map_err(|e| BackendError::ExecutionError(1, e.to_string()))
     }
 
     fn build_install(&self, packages: &[&str]) -> Result<CommandPlan, BackendError> {

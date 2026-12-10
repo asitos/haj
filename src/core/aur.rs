@@ -25,6 +25,8 @@ pub struct AurPackage {
     pub depends: Vec<String>,
     #[serde(default)]
     pub opt_depends: Vec<String>,
+    #[serde(default)]
+    pub provides: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -62,6 +64,83 @@ pub(crate) fn parse_srcinfo_depends(srcinfo: &str, arch: &str) -> Vec<String> {
     deps
 }
 
+pub(crate) fn parse_srcinfo_split_outputs(srcinfo: &str) -> HashMap<String, String> {
+    let mut outputs = HashMap::new();
+    let mut current_pkg: Option<String> = None;
+
+    for raw in srcinfo.lines() {
+        let Some((key, val)) = raw.trim().split_once(" = ") else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val.trim();
+        if key == "pkgname" && !val.is_empty() {
+            let pkg = val.to_string();
+            outputs.insert(pkg.clone(), pkg.clone());
+            current_pkg = Some(pkg);
+        } else if key == "provides"
+            && let Some(ref owner) = current_pkg
+        {
+            let prov = strip_dep_constraint(val);
+            if !prov.is_empty() {
+                outputs
+                    .entry(prov.to_string())
+                    .or_insert_with(|| owner.clone());
+            }
+        }
+    }
+    outputs
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum MissingDepPlan {
+    Sibling { raw: String, pkg: String },
+    Aur { raw: String, name: String },
+}
+
+fn plan_non_repo_dep(
+    raw_dep: &str,
+    split_outputs: &HashMap<String, String>,
+    current_pkg: &str,
+) -> Option<MissingDepPlan> {
+    let dep_name = strip_dep_constraint(raw_dep).trim();
+    if dep_name.is_empty() {
+        return None;
+    }
+    if let Some(sibling_pkg) = split_outputs.get(dep_name) {
+        if sibling_pkg == current_pkg {
+            return None;
+        }
+        return Some(MissingDepPlan::Sibling {
+            raw: raw_dep.to_string(),
+            pkg: sibling_pkg.clone(),
+        });
+    }
+    Some(MissingDepPlan::Aur {
+        raw: raw_dep.to_string(),
+        name: dep_name.to_string(),
+    })
+}
+
+fn build_pacman_args(
+    prefix: &[&str],
+    root: Option<&str>,
+    config: Option<&str>,
+    tail: &[&str],
+) -> Vec<String> {
+    let mut args: Vec<String> = prefix.iter().map(|s| (*s).to_string()).collect();
+    if let Some(cfg) = config {
+        args.push("--config".to_string());
+        args.push(cfg.to_string());
+    }
+    if let Some(r) = root {
+        args.push("--root".to_string());
+        args.push(r.to_string());
+    }
+    args.push("--".to_string());
+    args.extend(tail.iter().map(|s| (*s).to_string()));
+    args
+}
 pub(crate) fn select_built_archive(packagelist_stdout: &str, pkg_name: &str) -> Option<PathBuf> {
     let candidates: Vec<PathBuf> = packagelist_stdout
         .lines()
@@ -99,16 +178,65 @@ pub(crate) fn is_safe_aur_segment(s: &str) -> bool {
         && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-pub(crate) async fn resolve_package_base(pkg_name: &str) -> String {
-    match info(&[pkg_name]).await {
-        Ok(res) => res
-            .results
-            .into_iter()
-            .find(|p| p.name == pkg_name)
-            .and_then(|p| p.package_base)
-            .unwrap_or_else(|| pkg_name.to_string()),
-        Err(_) => pkg_name.to_string(),
+pub(crate) fn select_best_provider<'a>(
+    candidates: &'a [AurPackage],
+    req_name: &str,
+    constraint: Option<&str>,
+) -> Option<&'a AurPackage> {
+    candidates
+        .iter()
+        .filter(|pkg| {
+            pkg.provides.iter().any(|raw_prov| {
+                let (p_name, p_ver) = raw_prov
+                    .split_once('=')
+                    .map_or((raw_prov.as_str(), None), |(n, v)| (n, Some(v)));
+                crate::core::conflicts::provides_entry_matches(p_name, p_ver, req_name, constraint)
+            })
+        })
+        .min_by(|a, b| {
+            b.num_votes
+                .cmp(&a.num_votes)
+                .then_with(|| is_git_package(&a.name).cmp(&is_git_package(&b.name)))
+                .then_with(|| a.name.len().cmp(&b.name.len()))
+                .then_with(|| a.name.cmp(&b.name))
+        })
+}
+
+pub(crate) async fn resolve_aur_target(
+    req_name: &str,
+    constraint: Option<&str>,
+) -> (String, String) {
+    if let Ok(res) = info(&[req_name]).await {
+        if let Some(pkg) = res.results.into_iter().find(|p| p.name == req_name) {
+            let base = pkg.package_base.unwrap_or_else(|| pkg.name.clone());
+            return (base, pkg.name);
+        }
+        if let Ok(mut search_res) = search_with_by(req_name, "provides").await {
+            search_res
+                .results
+                .sort_by_key(|a| std::cmp::Reverse(a.num_votes));
+            let candidate_names: Vec<&str> = search_res
+                .results
+                .iter()
+                .take(50)
+                .map(|p| p.name.as_str())
+                .collect();
+            if let Ok(detailed) = info(&candidate_names).await
+                && let Some(best) = select_best_provider(&detailed.results, req_name, constraint)
+            {
+                let base = best
+                    .package_base
+                    .clone()
+                    .unwrap_or_else(|| best.name.clone());
+                return (base, best.name.clone());
+            }
+        }
     }
+    (req_name.to_string(), req_name.to_string())
+}
+
+pub(crate) async fn resolve_package_base(pkg_name: &str) -> String {
+    resolve_aur_target(pkg_name, None).await.0
 }
 
 async fn emit_progress(tx: Option<&AurProgressTx>, action: Option<String>, log: Option<String>) {
@@ -222,6 +350,7 @@ fn classify_makepkg_phase(
 #[derive(Default)]
 struct BuildTracker {
     active: HashSet<String>,
+    active_bases: HashSet<String>,
     built: HashMap<String, PathBuf>,
 }
 
@@ -241,6 +370,17 @@ impl BuildTracker {
         Ok(VisitState::Proceed)
     }
 
+    fn enter_base(&mut self, base: &str) -> anyhow::Result<()> {
+        if !self.active_bases.insert(base.to_string()) {
+            anyhow::bail!("circular AUR dependency detected involving package base '{base}'");
+        }
+        Ok(())
+    }
+
+    fn exit_base(&mut self, base: &str) {
+        self.active_bases.remove(base);
+    }
+
     fn exit_ok(&mut self, pkg_name: &str, path: PathBuf) -> PathBuf {
         self.active.remove(pkg_name);
         self.built.insert(pkg_name.to_string(), path.clone());
@@ -252,9 +392,14 @@ impl BuildTracker {
     }
 }
 
-pub async fn build(pkg_name: &str, is_verbose: bool) -> anyhow::Result<PathBuf> {
+pub async fn build_with_paths(
+    pkg_name: &str,
+    is_verbose: bool,
+    root: Option<&str>,
+    config: Option<&str>,
+) -> anyhow::Result<PathBuf> {
     let mut tracker = BuildTracker::default();
-    build_internal(pkg_name, is_verbose, None, &mut tracker).await
+    build_internal(pkg_name, None, is_verbose, None, &mut tracker, root, config).await
 }
 
 pub async fn build_with_progress(
@@ -262,14 +407,17 @@ pub async fn build_with_progress(
     tx: Option<&AurProgressTx>,
 ) -> anyhow::Result<PathBuf> {
     let mut tracker = BuildTracker::default();
-    build_internal(pkg_name, false, tx, &mut tracker).await
+    build_internal(pkg_name, None, false, tx, &mut tracker, None, None).await
 }
 
 fn build_internal<'a>(
     pkg_name: &'a str,
+    dep_constraint: Option<&'a str>,
     is_verbose: bool,
     progress_tx: Option<&'a AurProgressTx>,
     tracker: &'a mut BuildTracker,
+    root: Option<&'a str>,
+    config: Option<&'a str>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<PathBuf>> + Send + 'a>> {
     Box::pin(async move {
         if crate::core::is_root() {
@@ -283,7 +431,17 @@ fn build_internal<'a>(
             return Ok(path);
         }
 
-        match build_internal_step(pkg_name, is_verbose, progress_tx, tracker).await {
+        match build_internal_step(
+            pkg_name,
+            dep_constraint,
+            is_verbose,
+            progress_tx,
+            tracker,
+            root,
+            config,
+        )
+        .await
+        {
             Ok(path) => Ok(tracker.exit_ok(pkg_name, path)),
             Err(e) => {
                 tracker.exit_err(pkg_name);
@@ -295,30 +453,59 @@ fn build_internal<'a>(
 
 async fn build_internal_step(
     pkg_name: &str,
+    dep_constraint: Option<&str>,
     is_verbose: bool,
     progress_tx: Option<&AurProgressTx>,
     tracker: &mut BuildTracker,
+    root: Option<&str>,
+    config: Option<&str>,
 ) -> anyhow::Result<PathBuf> {
     if progress_tx.is_none() {
         crate::core::ensure_sudo().await?;
     }
 
-    let aur_cache_dir = crate::config::resolve_aur_cache_dir();
-    tokio::fs::create_dir_all(&aur_cache_dir).await?;
-
-    let clone_name = resolve_package_base(pkg_name).await;
+    let (clone_name, resolved_pkg_name) = resolve_aur_target(pkg_name, dep_constraint).await;
     if !is_safe_aur_segment(&clone_name) {
         anyhow::bail!("unsafe package base name '{clone_name}'");
     }
-    let pkg_dir = aur_cache_dir.join(&clone_name);
+    tracker.enter_base(&clone_name)?;
+    let res = build_cloned_step(
+        pkg_name,
+        &resolved_pkg_name,
+        &clone_name,
+        is_verbose,
+        progress_tx,
+        tracker,
+        root,
+        config,
+    )
+    .await;
+    tracker.exit_base(&clone_name);
+    res
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_cloned_step(
+    display_name: &str,
+    target_pkg_name: &str,
+    clone_name: &str,
+    is_verbose: bool,
+    progress_tx: Option<&AurProgressTx>,
+    tracker: &mut BuildTracker,
+    root: Option<&str>,
+    config: Option<&str>,
+) -> anyhow::Result<PathBuf> {
+    let aur_cache_dir = crate::config::resolve_aur_cache_dir();
+    tokio::fs::create_dir_all(&aur_cache_dir).await?;
+    let pkg_dir = aur_cache_dir.join(clone_name);
 
     let fetch_spinner = progress_tx
         .is_none()
-        .then(|| crate::ui::spinner(&format!("fetching {} from aur...", pkg_name.bold())));
+        .then(|| crate::ui::spinner(&format!("fetching {} from aur...", display_name.bold())));
     emit_progress(
         progress_tx,
-        Some(format!("fetching {pkg_name} from aur...")),
-        Some(format!(":: fetching {pkg_name} from aur...")),
+        Some(format!("fetching {display_name} from aur...")),
+        Some(format!(":: fetching {display_name} from aur...")),
     )
     .await;
 
@@ -362,7 +549,7 @@ async fn build_internal_step(
             if let Some(sp) = fetch_spinner {
                 sp.finish_and_clear();
             }
-            anyhow::bail!("failed to update cached repository for {pkg_name}");
+            anyhow::bail!("failed to update cached repository for {display_name}");
         }
     } else {
         let aur_url = format!("https://aur.archlinux.org/{clone_name}.git");
@@ -381,7 +568,7 @@ async fn build_internal_step(
                 sp.finish_and_clear();
             }
             let _ = tokio::fs::remove_dir_all(&pkg_dir).await;
-            anyhow::bail!("failed to clone {pkg_name}. does it exist?");
+            anyhow::bail!("failed to clone {display_name}. does it exist?");
         }
     }
     if let Some(sp) = fetch_spinner {
@@ -409,10 +596,11 @@ async fn build_internal_step(
         if let Some(sp) = dep_spinner {
             sp.finish_and_clear();
         }
-        anyhow::bail!("failed to read PKGBUILD for {pkg_name}");
+        anyhow::bail!("failed to read PKGBUILD for {display_name}");
     }
 
     let srcinfo_str = String::from_utf8_lossy(&srcinfo_out.stdout);
+    let split_outputs = parse_srcinfo_split_outputs(&srcinfo_str);
     let all_deps = parse_srcinfo_depends(&srcinfo_str, std::env::consts::ARCH);
     if let Some(bad) = all_deps.iter().find(|d| d.starts_with('-')) {
         anyhow::bail!("unsafe dependency name in .SRCINFO: '{bad}'");
@@ -420,9 +608,10 @@ async fn build_internal_step(
 
     let mut missing_deps = Vec::new();
     if !all_deps.is_empty() {
+        let dep_refs: Vec<&str> = all_deps.iter().map(String::as_str).collect();
+        let t_args = build_pacman_args(&["-T"], root, config, &dep_refs);
         let pacman_t = Command::new("pacman")
-            .args(["-T", "--"])
-            .args(&all_deps)
+            .args(&t_args)
             .kill_on_drop(true)
             .output()
             .await?;
@@ -439,13 +628,15 @@ async fn build_internal_step(
         sp.finish_and_clear();
     }
 
+    let mut sibling_deps = Vec::new();
     if !missing_deps.is_empty() {
         let mut repo_deps = Vec::new();
         let mut aur_deps = Vec::new();
 
         for dep in &missing_deps {
+            let sp_args = build_pacman_args(&["-Sp", "--print-format", "%n"], root, config, &[dep]);
             let is_repo = Command::new("pacman")
-                .args(["-Sp", "--print-format", "%n", "--", dep])
+                .args(&sp_args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -455,8 +646,11 @@ async fn build_internal_step(
                 .is_ok_and(|s| s.success());
             if is_repo {
                 repo_deps.push(dep.clone());
-            } else {
-                aur_deps.push(strip_dep_constraint(dep).to_string());
+            } else if let Some(plan) = plan_non_repo_dep(dep, &split_outputs, target_pkg_name) {
+                match plan {
+                    MissingDepPlan::Sibling { raw, pkg } => sibling_deps.push((raw, pkg)),
+                    MissingDepPlan::Aur { raw, name } => aur_deps.push((raw, name)),
+                }
             }
         }
 
@@ -477,14 +671,13 @@ async fn build_internal_step(
             )
             .await;
 
-            let mut pac_args = vec![
-                "-S".to_string(),
-                "--asdeps".to_string(),
-                "--noconfirm".to_string(),
-                "--color=never".to_string(),
-                "--".to_string(),
-            ];
-            pac_args.extend(repo_deps.iter().cloned());
+            let repo_refs: Vec<&str> = repo_deps.iter().map(String::as_str).collect();
+            let pac_args = build_pacman_args(
+                &["-S", "--asdeps", "--noconfirm", "--color=never"],
+                root,
+                config,
+                &repo_refs,
+            );
 
             let res = run_priv_pacman(&pac_args, progress_tx.is_some()).await;
             if let Some(sp) = install_spinner {
@@ -498,12 +691,13 @@ async fn build_internal_step(
             }
         }
 
-        for aur_dep in aur_deps {
+        for (raw_dep, aur_dep) in aur_deps {
             if !is_safe_aur_segment(&aur_dep) {
                 anyhow::bail!("unsafe AUR dependency name '{aur_dep}'");
             }
+            let recheck_args = build_pacman_args(&["-T"], root, config, &[&raw_dep]);
             let still_missing = Command::new("pacman")
-                .args(["-T", "--", &aur_dep])
+                .args(&recheck_args)
                 .kill_on_drop(true)
                 .status()
                 .await
@@ -512,7 +706,17 @@ async fn build_internal_step(
                 continue;
             }
 
-            let dep_archive = build_internal(&aur_dep, is_verbose, progress_tx, tracker).await?;
+            let (_, constraint) = crate::core::conflicts::parse_aur_conflict(&raw_dep);
+            let dep_archive = build_internal(
+                &aur_dep,
+                constraint.as_deref(),
+                is_verbose,
+                progress_tx,
+                tracker,
+                root,
+                config,
+            )
+            .await?;
             emit_progress(
                 progress_tx,
                 Some(format!("installing aur dependency {aur_dep}...")),
@@ -520,19 +724,20 @@ async fn build_internal_step(
             )
             .await;
 
-            let u_args = vec![
-                "-U".to_string(),
-                "--asdeps".to_string(),
-                "--noconfirm".to_string(),
-                "--color=never".to_string(),
-                "--".to_string(),
-                dep_archive.to_string_lossy().to_string(),
-            ];
+            let archive_str = dep_archive.to_string_lossy().into_owned();
+            let u_args = build_pacman_args(
+                &["-U", "--asdeps", "--noconfirm", "--color=never"],
+                root,
+                config,
+                &[&archive_str],
+            );
             if let Err(e) = run_priv_pacman(&u_args, progress_tx.is_some()).await {
                 anyhow::bail!("failed to install built AUR dependency '{aur_dep}': {e}");
             }
         }
     }
+
+    let pkg_name = target_pkg_name;
 
     if is_verbose && progress_tx.is_none() {
         println!(
@@ -627,11 +832,42 @@ async fn build_internal_step(
         .output()
         .await?;
 
-    if pkglist_out.status.success()
-        && let Some(path) =
-            select_built_archive(&String::from_utf8_lossy(&pkglist_out.stdout), pkg_name)
-    {
-        return Ok(path);
+    if pkglist_out.status.success() {
+        let pkglist_stdout = String::from_utf8_lossy(&pkglist_out.stdout);
+        let mut sibling_archives = Vec::new();
+        let mut installed_siblings = HashSet::new();
+        for (sib_raw, sib_pkg) in sibling_deps {
+            if !installed_siblings.insert(sib_pkg.clone()) {
+                continue;
+            }
+            let recheck_args = build_pacman_args(&["-T"], root, config, &[&sib_raw]);
+            let still_missing = Command::new("pacman")
+                .args(&recheck_args)
+                .kill_on_drop(true)
+                .status()
+                .await
+                .is_ok_and(|s| !s.success());
+            if still_missing
+                && let Some(sib_archive) = select_built_archive(&pkglist_stdout, &sib_pkg)
+            {
+                sibling_archives.push(sib_archive.to_string_lossy().into_owned());
+            }
+        }
+        if !sibling_archives.is_empty() {
+            let sib_refs: Vec<&str> = sibling_archives.iter().map(String::as_str).collect();
+            let u_args = build_pacman_args(
+                &["-U", "--asdeps", "--noconfirm", "--color=never"],
+                root,
+                config,
+                &sib_refs,
+            );
+            if let Err(e) = run_priv_pacman(&u_args, progress_tx.is_some()).await {
+                anyhow::bail!("failed to install split package sibling dependencies: {e}");
+            }
+        }
+        if let Some(path) = select_built_archive(&pkglist_stdout, pkg_name) {
+            return Ok(path);
+        }
     }
 
     anyhow::bail!("build succeeded but could not locate the .pkg.tar archive")
@@ -646,16 +882,20 @@ fn aur_client() -> anyhow::Result<reqwest::Client> {
         .map_err(Into::into)
 }
 
-pub async fn search(query: &str) -> anyhow::Result<AurResponse> {
+async fn search_with_by(query: &str, by: &str) -> anyhow::Result<AurResponse> {
     let mut url = reqwest::Url::parse("https://aur.archlinux.org/rpc/v5/search/")?;
     url.path_segments_mut()
         .map_err(|()| anyhow::anyhow!("invalid base URL"))?
         .push(query);
-    url.query_pairs_mut().append_pair("by", "name");
+    url.query_pairs_mut().append_pair("by", by);
 
     let response = aur_client()?.get(url).send().await?.error_for_status()?;
     let data = response.json::<AurResponse>().await?;
     Ok(data)
+}
+
+pub async fn search(query: &str) -> anyhow::Result<AurResponse> {
+    search_with_by(query, "name").await
 }
 
 pub async fn info(packages: &[&str]) -> anyhow::Result<AurResponse> {
@@ -1303,7 +1543,111 @@ source = valid::git+https://example.com/valid.git#branch=main
             VisitState::Cached(p) => assert_eq!(p, b_path),
             VisitState::Proceed => panic!("expected cached build for diamond dependency"),
         }
-        tracker.exit_ok("c", PathBuf::from("/tmp/c-1.0.pkg.tar.zst"));
+        let c_path = PathBuf::from("/tmp/c-1.0.pkg.tar.zst");
+        tracker.exit_ok("c", c_path);
         tracker.exit_ok("a", PathBuf::from("/tmp/a-1.0.pkg.tar.zst"));
+    }
+
+    #[test]
+    fn test_split_pkgbase_versioned_deps_provides_and_pacman_path_args() {
+        let split_srcinfo = "\
+pkgbase = split-demo
+\tmakedepends = cargo
+pkgname = split-lib
+\tprovides = demo-core=2.0
+pkgname = split-bin
+\tdepends = demo-core>=2.0
+\tdepends = split-bin
+\tdepends = other-aur>=1.5
+";
+        let split_outputs = parse_srcinfo_split_outputs(split_srcinfo);
+        assert_eq!(
+            split_outputs.get("split-lib").map(String::as_str),
+            Some("split-lib")
+        );
+        assert_eq!(
+            split_outputs.get("demo-core").map(String::as_str),
+            Some("split-lib")
+        );
+        assert_eq!(
+            plan_non_repo_dep("demo-core>=2.0", &split_outputs, "split-bin"),
+            Some(MissingDepPlan::Sibling {
+                raw: "demo-core>=2.0".to_string(),
+                pkg: "split-lib".to_string()
+            })
+        );
+        assert_eq!(
+            plan_non_repo_dep("split-bin", &split_outputs, "split-bin"),
+            None
+        );
+        assert_eq!(
+            plan_non_repo_dep("other-aur>=1.5", &split_outputs, "split-bin"),
+            Some(MissingDepPlan::Aur {
+                raw: "other-aur>=1.5".to_string(),
+                name: "other-aur".to_string()
+            })
+        );
+
+        let candidates = vec![
+            AurPackage {
+                name: "virt-git".to_string(),
+                package_base: Some("virt-git".to_string()),
+                version: "1.0-1".to_string(),
+                description: None,
+                num_votes: 10,
+                conflicts: vec![],
+                depends: vec![],
+                opt_depends: vec![],
+                provides: vec!["virt=1.0".to_string()],
+            },
+            AurPackage {
+                name: "virt-bin".to_string(),
+                package_base: Some("virt-bin-base".to_string()),
+                version: "2.1-1".to_string(),
+                description: None,
+                num_votes: 50,
+                conflicts: vec![],
+                depends: vec![],
+                opt_depends: vec![],
+                provides: vec!["virt=2.1".to_string()],
+            },
+            AurPackage {
+                name: "virt-popular-unversioned".to_string(),
+                package_base: None,
+                version: "1.0-1".to_string(),
+                description: None,
+                num_votes: 999,
+                conflicts: vec![],
+                depends: vec![],
+                opt_depends: vec![],
+                provides: vec!["virt".to_string()],
+            },
+        ];
+        assert_eq!(
+            select_best_provider(&candidates, "virt", Some(">=2.0")).map(|p| p.name.as_str()),
+            Some("virt-bin")
+        );
+        assert_eq!(
+            select_best_provider(&candidates, "virt", None).map(|p| p.name.as_str()),
+            Some("virt-popular-unversioned")
+        );
+
+        assert_eq!(
+            build_pacman_args(
+                &["-T"],
+                Some("/mnt"),
+                Some("/etc/custom.conf"),
+                &["foo>=2.0"]
+            ),
+            vec![
+                "-T",
+                "--config",
+                "/etc/custom.conf",
+                "--root",
+                "/mnt",
+                "--",
+                "foo>=2.0"
+            ]
+        );
     }
 }
