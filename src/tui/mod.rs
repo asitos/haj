@@ -318,6 +318,7 @@ pub struct App {
     pub search_query: String,
     pub list_state: ListState,
     pub selected_packages: HashSet<String>,
+    pub queued_external_packages: HashSet<String>,
 
     pub show_prompt: bool,
     pub prompt_type: String,
@@ -434,6 +435,7 @@ impl App {
             search_query: String::new(),
             list_state: ListState::default(),
             selected_packages: HashSet::new(),
+            queued_external_packages: HashSet::new(),
             show_prompt: false,
             prompt_type: String::new(),
             prompt_targets: Vec::new(),
@@ -679,11 +681,20 @@ impl App {
     }
 
     pub fn is_package_external(&self, name: &str) -> bool {
-        self.package_list
-            .iter()
-            .chain(self.remote_aur_packages.iter())
-            .find(|p| p.name == name)
-            .is_some_and(crate::core::package::PackageModel::is_external)
+        self.queued_external_packages.contains(name)
+            || self
+                .package_list
+                .iter()
+                .chain(self.remote_aur_packages.iter())
+                .find(|p| p.name == name)
+                .is_some_and(crate::core::package::PackageModel::is_external)
+    }
+
+    pub fn clear_browser_selection(&mut self) {
+        self.selection_mode = SelectionMode::Explicit;
+        self.selected_packages.clear();
+        self.deselected_packages.clear();
+        self.queued_external_packages.clear();
     }
 
     pub fn apply_external_updates(&mut self, ext: Vec<(String, String, String)>) {
@@ -737,13 +748,6 @@ impl App {
         self.cache_size = snap.cache_size;
         self.browser_caches.clear();
         self.browser_pkg_name.clear();
-
-        if !self.transactions.is_empty() {
-            self.history_state.select(Some(0));
-        }
-        if !self.groups.is_empty() {
-            self.group_state.select(Some(0));
-        }
 
         self.explicit_count = snap.explicit_count;
         if !snap.kernel.is_empty() {
@@ -1421,5 +1425,63 @@ mod tests {
 
         assert_eq!(draw_bar(50.0, 10), "█████░░░░░");
         assert_eq!(draw_bar(150.0, 4), "████");
+    }
+
+    #[test]
+    fn test_browser_selection_reset_and_queued_external_persistence() {
+        let mut app = App::new("pacman", true);
+        app.remote_aur_packages
+            .push(crate::core::package::PackageModel {
+                name: "yay-bin".into(),
+                version: "12.0-1".into(),
+                repo: "aur".into(),
+                is_installed: false,
+                is_upgradable: false,
+                size_mb: 0.0,
+                desc: None,
+            });
+        app.selected_packages.insert("yay-bin".into());
+        app.queued_external_packages.insert("yay-bin".into());
+        app.remote_aur_packages.clear();
+        assert!(app.is_package_external("yay-bin"));
+
+        app.selection_mode = SelectionMode::AllVisible;
+        app.deselected_packages.insert("bash".into());
+        app.clear_browser_selection();
+        assert_eq!(app.selection_mode, SelectionMode::Explicit);
+        assert!(app.selected_packages.is_empty());
+        assert!(app.deselected_packages.is_empty());
+        assert!(app.queued_external_packages.is_empty());
+    }
+
+    #[test]
+    fn test_apply_refresh_preserves_empty_history_filter_selection() {
+        let mut app = App::new("pacman", true);
+        app.history_search_query = "no-such-tx".into();
+        app.apply_refresh(RefreshSnapshot {
+            orphan_count: 0,
+            package_list: Vec::new(),
+            installed_count: 0,
+            updates_count: 0,
+            transactions: vec![Transaction {
+                timestamp: "2026-12-01 10:00".into(),
+                is_success: true,
+                primary_action: TxAction::Install,
+                packages: vec![],
+                hooks: vec![],
+                warnings: vec![],
+                raw_log: vec![],
+            }],
+            groups: Vec::new(),
+            cache_size: "0 B".into(),
+            explicit_count: 0,
+            kernel: String::new(),
+            uptime: String::new(),
+            free_space: String::new(),
+            last_sync: "unknown".into(),
+            last_refreshed: "just now".into(),
+        });
+        assert!(app.filtered_transactions.is_empty());
+        assert_eq!(app.history_state.selected(), None);
     }
 }

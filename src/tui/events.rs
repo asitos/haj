@@ -701,9 +701,6 @@ fn maybe_trigger_aur_search(app: &mut App, tx: &mpsc::Sender<TuiEvent>, force: b
         return;
     }
     let seq = AUR_SEARCH_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
-    if force {
-        app.aur_last_query = query.clone();
-    }
     let tx_clone = tx.clone();
     tokio::spawn(async move {
         if !force {
@@ -1076,14 +1073,14 @@ where
                     ensure_browser_details_loaded(app, &tx, &backend_pkg_mgr, &prev_pkg, prev_tab);
                 }
                 TuiEvent::StateRefreshed(snap) => {
-                    let prev_pkg = app.browser_pkg_name.clone();
                     let prev_tab = app.browser_tab;
                     app.is_refreshing = false;
                     app.apply_refresh(*snap);
                     if let Some(ext) = app.pending_external_updates.take() {
                         apply_ext_and_cache(app, ext);
                     }
-                    ensure_browser_details_loaded(app, &tx, &backend_pkg_mgr, &prev_pkg, prev_tab);
+                    // apply_refresh cleared browser_caches; force reload for current selection.
+                    ensure_browser_details_loaded(app, &tx, &backend_pkg_mgr, "", prev_tab);
                 }
                 TuiEvent::ExternalUpdatesReady(ext) => {
                     if app.is_refreshing {
@@ -1214,13 +1211,44 @@ where
                 }
                 TuiEvent::AurResultsLoaded(query, pkgs) => {
                     if app.search_query.trim() == query {
+                        let prev_pkg = app.browser_pkg_name.clone();
+                        let prev_tab = app.browser_tab;
                         app.aur_last_query = query;
                         app.remote_aur_packages = pkgs;
                         app.update_search();
+                        ensure_browser_details_loaded(
+                            app,
+                            &tx,
+                            &backend_pkg_mgr,
+                            &prev_pkg,
+                            prev_tab,
+                        );
                     }
                 }
 
                 TuiEvent::Key(key) => {
+                    if key.modifiers.contains(KeyModifiers::CONTROL)
+                        && matches!(key.code, KeyCode::Char('c' | 'C'))
+                    {
+                        if app.is_installing {
+                            if app.tx_failed {
+                                app.is_installing = false;
+                                app.tx_failed = false;
+                                app.progress = 0;
+                                app.refresh_state();
+                            } else if let Some(tx_abort) = app.abort_tx.take() {
+                                let _ = tx_abort.try_send(());
+                                app.current_action = "aborting safely...".to_string();
+                                app.transaction_logs.push(String::new());
+                                app.transaction_logs
+                                    .push("==> user triggered abort. sending sigint...".into());
+                            }
+                        } else {
+                            app.should_quit = true;
+                        }
+                        continue;
+                    }
+
                     let prev_pkg = app.browser_pkg_name.clone();
                     let prev_tab = app.browser_tab;
                     app.last_activity = Instant::now();
@@ -1297,7 +1325,7 @@ where
                                                     action_title,
                                                     format!("error: {e}"),
                                                 );
-                                                app.selected_packages.clear();
+                                                app.clear_browser_selection();
                                                 app.prompt_targets.clear();
                                                 continue;
                                             }
@@ -1331,7 +1359,7 @@ where
                                     .await;
                                 }
 
-                                app.selected_packages.clear();
+                                app.clear_browser_selection();
                                 app.prompt_targets.clear();
                             }
                             KeyCode::Char('n' | 'N') | KeyCode::Esc => {
@@ -1932,10 +1960,22 @@ where
 
                         CurrentScreen::Browser => match app.input_mode {
                             InputMode::Normal => match key.code {
-                                KeyCode::Char('1') => app.browser_tab = BrowserTab::Overview,
-                                KeyCode::Char('2') => app.browser_tab = BrowserTab::Dependencies,
-                                KeyCode::Char('3') => app.browser_tab = BrowserTab::Files,
-                                KeyCode::Char('4') => app.browser_tab = BrowserTab::Queue,
+                                KeyCode::Char('1') => {
+                                    app.browser_tab = BrowserTab::Overview;
+                                    app.browser_scroll = 0;
+                                }
+                                KeyCode::Char('2') => {
+                                    app.browser_tab = BrowserTab::Dependencies;
+                                    app.browser_scroll = 0;
+                                }
+                                KeyCode::Char('3') => {
+                                    app.browser_tab = BrowserTab::Files;
+                                    app.browser_scroll = 0;
+                                }
+                                KeyCode::Char('4') => {
+                                    app.browser_tab = BrowserTab::Queue;
+                                    app.browser_scroll = 0;
+                                }
                                 KeyCode::Char('a') => {
                                     app.selection_mode = match app.selection_mode {
                                         SelectionMode::Explicit => SelectionMode::AllVisible,
@@ -1943,11 +1983,10 @@ where
                                     };
                                     app.selected_packages.clear();
                                     app.deselected_packages.clear();
+                                    app.queued_external_packages.clear();
                                 }
                                 KeyCode::Char('A' | 'c') => {
-                                    app.selection_mode = SelectionMode::Explicit;
-                                    app.selected_packages.clear();
-                                    app.deselected_packages.clear();
+                                    app.clear_browser_selection();
                                 }
                                 KeyCode::PageDown => {
                                     for _ in 0..15 {
@@ -2028,9 +2067,16 @@ where
                                         && let Some(pkg) = app.filtered_packages.get(idx)
                                     {
                                         let name = pkg.name.clone();
+                                        let is_ext = pkg.is_external();
                                         match app.selection_mode {
                                             SelectionMode::Explicit => {
-                                                if !app.selected_packages.remove(&name) {
+                                                if app.selected_packages.remove(&name) {
+                                                    app.queued_external_packages.remove(&name);
+                                                } else {
+                                                    if is_ext {
+                                                        app.queued_external_packages
+                                                            .insert(name.clone());
+                                                    }
                                                     app.selected_packages.insert(name);
                                                 }
                                             }

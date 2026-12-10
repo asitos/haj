@@ -248,3 +248,91 @@ fn test_tui_dashboard_keeps_stats_and_display3d_fixed_in_pty() {
         "stats_text shifted rows across draws: {stats_rows:?}"
     );
 }
+
+#[test]
+fn test_tui_ctrl_c_exits_instead_of_triggering_clean() {
+    let (root, home) = setup_sandbox("ctrl_c_exit");
+    let bin_dir = root.join("bin");
+    let sudo_log = root.join("sudo_called.log");
+    let fake_sudo = bin_dir.join("sudo");
+    fs::write(
+        &fake_sudo,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\n",
+            sudo_log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_sudo, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let path_env = format!("{}:{orig_path}", bin_dir.display());
+    let pty = open_pty(30, 100);
+    let mut master_write = pty.master.try_clone().unwrap();
+    let mut master_read = pty.master;
+    let slave_in = pty.slave.try_clone().unwrap();
+    let slave_out = pty.slave.try_clone().unwrap();
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_haj"));
+    cmd.arg("tui")
+        .env("HOME", &home)
+        .env_remove("XDG_CONFIG_HOME")
+        .env("PATH", &path_env)
+        .env("TERM", "xterm-256color")
+        .stdin(Stdio::from(slave_in))
+        .stdout(Stdio::from(slave_out))
+        .stderr(Stdio::from(pty.slave));
+    unsafe {
+        cmd.pre_exec(|| {
+            setsid();
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().expect("spawn haj tui");
+    drop(cmd);
+
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let reader_handle = std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = master_read.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut captured = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline {
+        if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(40)) {
+            captured.extend_from_slice(&chunk);
+            if String::from_utf8_lossy(&captured).contains("pkgs") {
+                break;
+            }
+        }
+    }
+
+    master_write.write_all(b"\x03").unwrap();
+    master_write.flush().unwrap();
+
+    let exit_deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        while rx.try_recv().is_ok() {}
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "haj tui exited with {status}");
+            break;
+        }
+        assert!(
+            Instant::now() < exit_deadline,
+            "haj tui did not exit on Ctrl+C"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(master_write);
+    let _ = reader_handle.join();
+    assert!(
+        !sudo_log.exists(),
+        "Ctrl+C triggered clean action instead of quitting"
+    );
+    let _ = fs::remove_dir_all(&root);
+}

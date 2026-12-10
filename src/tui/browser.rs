@@ -270,6 +270,33 @@ fn render_details(f: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
+fn render_scrolled_lines(
+    f: &mut Frame,
+    lines: Vec<Line>,
+    scroll: u16,
+    area: Rect,
+    border_color: ratatui::style::Color,
+) {
+    let visible_height = area.height.saturating_sub(2) as usize;
+    let max_start = lines.len().saturating_sub(visible_height);
+    let start = (scroll as usize).min(max_start);
+    let end = (start + visible_height).min(lines.len());
+    let visible = if start < lines.len() {
+        lines[start..end].to_vec()
+    } else {
+        vec![]
+    };
+
+    f.render_widget(
+        Paragraph::new(visible).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(border_color)),
+        ),
+        area,
+    );
+}
+
 fn render_overview_tab(
     f: &mut Frame,
     app: &App,
@@ -316,22 +343,7 @@ fn render_overview_tab(
         }
     }
 
-    let start = app.browser_scroll as usize;
-    let end = (start + area.height.saturating_sub(2) as usize).min(details.len());
-    let visible = if start < details.len() {
-        details[start..end].to_vec()
-    } else {
-        vec![]
-    };
-
-    f.render_widget(
-        Paragraph::new(visible).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(t.muted)),
-        ),
-        area,
-    );
+    render_scrolled_lines(f, details, app.browser_scroll, area, t.muted);
 }
 
 fn render_deps_tab(f: &mut Frame, app: &App, cache: &BrowserCache, area: Rect) {
@@ -351,45 +363,16 @@ fn render_deps_tab(f: &mut Frame, app: &App, cache: &BrowserCache, area: Rect) {
         )));
     }
 
-    let start = app.browser_scroll as usize;
-    let end = (start + area.height.saturating_sub(2) as usize).min(details.len());
-    let visible = if start < details.len() {
-        details[start..end].to_vec()
-    } else {
-        vec![]
-    };
-
-    f.render_widget(
-        Paragraph::new(visible).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(t.muted)),
-        ),
-        area,
-    );
+    render_scrolled_lines(f, details, app.browser_scroll, area, t.muted);
 }
 
 fn render_files_tab(f: &mut Frame, app: &App, cache: &BrowserCache, area: Rect) {
-    let start = app.browser_scroll as usize;
-    let end = (start + area.height.saturating_sub(2) as usize).min(cache.files.len());
-
-    let visible_lines: Vec<Line> = if start < cache.files.len() {
-        cache.files[start..end]
-            .iter()
-            .map(|f| Line::from(Span::raw(f.clone())))
-            .collect()
-    } else {
-        vec![]
-    };
-
-    f.render_widget(
-        Paragraph::new(visible_lines).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(app.theme.muted)),
-        ),
-        area,
-    );
+    let lines: Vec<Line> = cache
+        .files
+        .iter()
+        .map(|f| Line::from(Span::raw(f.clone())))
+        .collect();
+    render_scrolled_lines(f, lines, app.browser_scroll, area, app.theme.muted);
 }
 
 fn render_queue_tab(f: &mut Frame, app: &App, area: Rect) {
@@ -467,22 +450,7 @@ fn render_queue_tab(f: &mut Frame, app: &App, area: Rect) {
         }
     }
 
-    let start = app.browser_scroll as usize;
-    let end = (start + area.height.saturating_sub(2) as usize).min(lines.len());
-    let visible = if start < lines.len() {
-        lines[start..end].to_vec()
-    } else {
-        vec![]
-    };
-
-    f.render_widget(
-        Paragraph::new(visible).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(t.muted)),
-        ),
-        area,
-    );
+    render_scrolled_lines(f, lines, app.browser_scroll, area, t.muted);
 }
 
 fn render_footer(f: &mut Frame, app: &App, area: Rect) {
