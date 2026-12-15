@@ -491,9 +491,26 @@ impl PackageManager for PacmanBackend {
         package: &str,
         verbose: bool,
     ) -> Result<std::path::PathBuf, BackendError> {
-        crate::core::aur::build_with_paths(
+        crate::core::aur::build_with_paths_and_progress(
             package,
             verbose,
+            None,
+            self.root.as_deref(),
+            self.config.as_deref(),
+        )
+        .await
+        .map_err(|e| BackendError::ExecutionError(1, e.to_string()))
+    }
+
+    async fn build_external_package_with_progress(
+        &self,
+        package: &str,
+        progress_tx: Option<&crate::core::aur::AurProgressTx>,
+    ) -> Result<std::path::PathBuf, BackendError> {
+        crate::core::aur::build_with_paths_and_progress(
+            package,
+            false,
+            progress_tx,
             self.root.as_deref(),
             self.config.as_deref(),
         )
@@ -1149,16 +1166,19 @@ mod tests {
         let lines = vec![
             "[2026-11-25T18:34:28+0530] [ALPM] transaction started".to_string(),
             "[2026-11-25T18:34:28+0530] [ALPM] removed beeper-bin (1:4.3.308-1)".to_string(),
+            "[2026-11-25T18:36:00+0530] [ALPM] reinstalled bar (1.0-1)".to_string(),
             "[2026-11-25T18:37:00+0530] [ALPM] upgraded foo (1.0-1 -> 2.0-1)".to_string(),
             "[2026-11-25T18:53:34+0530] [ALPM] installed zapfast-bin (0.21.3-1)".to_string(),
         ];
-        let parsed = parse_pacman_history_lines(lines, 2);
-        assert_eq!(parsed.len(), 2);
+        let parsed = parse_pacman_history_lines(lines, 3);
+        assert_eq!(parsed.len(), 3);
         assert_eq!(parsed[0].action, "installed");
         assert_eq!(parsed[0].package, "zapfast-bin");
         assert_eq!(parsed[0].version, "(0.21.3-1)");
         assert_eq!(parsed[1].action, "upgraded");
         assert_eq!(parsed[1].package, "foo");
+        assert_eq!(parsed[2].action, "reinstalled");
+        assert_eq!(parsed[2].package, "bar");
     }
 
     #[test]

@@ -920,8 +920,8 @@ pub(crate) fn transactions_from_history(
     for entry in entries {
         let ts: String = entry.timestamp.chars().take(16).collect();
         let action = match entry.action.as_str() {
-            "installed" | "install" => TxAction::Install,
-            "upgraded" | "upgrade" => TxAction::Upgrade,
+            "installed" | "install" | "reinstalled" => TxAction::Install,
+            "upgraded" | "upgrade" | "downgraded" => TxAction::Upgrade,
             "removed" | "remove" => TxAction::Remove,
             _ => TxAction::Unknown,
         };
@@ -1083,7 +1083,10 @@ pub(crate) async fn fetch_refresh_snapshot(
                 tx.raw_log.push(line.to_string());
 
                 let alpm_body = line.split("[ALPM] ").nth(1).unwrap_or(line);
-                if let Some(rest) = alpm_body.strip_prefix("installed ") {
+                if let Some(rest) = alpm_body
+                    .strip_prefix("installed ")
+                    .or_else(|| alpm_body.strip_prefix("reinstalled "))
+                {
                     let parts: Vec<&str> = rest.split_whitespace().collect();
                     if parts.len() >= 2 {
                         tx.packages.push(PkgChange {
@@ -1093,7 +1096,10 @@ pub(crate) async fn fetch_refresh_snapshot(
                             action: TxAction::Install,
                         });
                     }
-                } else if let Some(rest) = alpm_body.strip_prefix("upgraded ") {
+                } else if let Some(rest) = alpm_body
+                    .strip_prefix("upgraded ")
+                    .or_else(|| alpm_body.strip_prefix("downgraded "))
+                {
                     let parts: Vec<&str> = rest.split_whitespace().collect();
                     if parts.len() >= 4 {
                         tx.packages.push(PkgChange {
@@ -1318,16 +1324,23 @@ mod tests {
             },
             HistoryEntry {
                 timestamp: "2026-09-29 09:30:00".into(),
-                action: "upgraded".into(),
+                action: "downgraded".into(),
                 package: "curl".into(),
                 version: "8.5.0".into(),
             },
+            HistoryEntry {
+                timestamp: "2026-09-28 08:00:00".into(),
+                action: "reinstalled".into(),
+                package: "git".into(),
+                version: "2.45.0".into(),
+            },
         ];
         let txs = transactions_from_history(entries);
-        assert_eq!(txs.len(), 2);
+        assert_eq!(txs.len(), 3);
         assert_eq!(txs[0].packages.len(), 2);
         assert_eq!(txs[0].primary_action, TxAction::Install);
         assert_eq!(txs[1].primary_action, TxAction::Upgrade);
+        assert_eq!(txs[2].primary_action, TxAction::Install);
     }
 
     #[test]

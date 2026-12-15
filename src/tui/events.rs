@@ -637,9 +637,12 @@ fn spawn_transaction_sequence(
 
             for pkg in aur_targets {
                 let build_res = tokio::select! {
-                    res = crate::core::aur::build_with_progress(&pkg, Some(&aur_tx)) => res,
+                    res = backend.build_external_package_with_progress(&pkg, Some(&aur_tx)) => res,
                     Some(()) = abort_rx.recv() => {
-                        Err(anyhow::anyhow!("aur build aborted by user"))
+                        Err(crate::backend::traits::BackendError::ExecutionError(
+                            130,
+                            "aur build aborted by user".to_string(),
+                        ))
                     }
                 };
                 match build_res {

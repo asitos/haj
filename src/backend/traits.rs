@@ -256,6 +256,13 @@ pub trait PackageManager: Send + Sync {
         package: &str,
         verbose: bool,
     ) -> Result<std::path::PathBuf, BackendError>;
+    async fn build_external_package_with_progress(
+        &self,
+        package: &str,
+        _progress_tx: Option<&crate::core::aur::AurProgressTx>,
+    ) -> Result<std::path::PathBuf, BackendError> {
+        self.build_external_package(package, false).await
+    }
 
     fn build_install(&self, packages: &[&str]) -> Result<CommandPlan, BackendError>;
     fn build_install_with_opts(

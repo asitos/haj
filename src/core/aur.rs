@@ -392,22 +392,15 @@ impl BuildTracker {
     }
 }
 
-pub async fn build_with_paths(
+pub async fn build_with_paths_and_progress(
     pkg_name: &str,
     is_verbose: bool,
+    tx: Option<&AurProgressTx>,
     root: Option<&str>,
     config: Option<&str>,
 ) -> anyhow::Result<PathBuf> {
     let mut tracker = BuildTracker::default();
-    build_internal(pkg_name, None, is_verbose, None, &mut tracker, root, config).await
-}
-
-pub async fn build_with_progress(
-    pkg_name: &str,
-    tx: Option<&AurProgressTx>,
-) -> anyhow::Result<PathBuf> {
-    let mut tracker = BuildTracker::default();
-    build_internal(pkg_name, None, false, tx, &mut tracker, None, None).await
+    build_internal(pkg_name, None, is_verbose, tx, &mut tracker, root, config).await
 }
 
 fn build_internal<'a>(
