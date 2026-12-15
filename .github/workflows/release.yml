@@ -74,9 +74,22 @@ jobs:
           nix build --no-write-lock-file .#haj-alpm -o result-alpm
           ./result-alpm/bin/haj --version
 
+  msrv:
+    name: check msrv
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: read rust-version
+        id: msrv
+        run: echo "ver=$(awk -F '\"' '/^rust-version = / { print $2; exit }' Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.msrv.outputs.ver }}
+      - run: cargo check --locked --no-default-features --all-targets
+
   github-release:
     name: github release
-    needs: [check, nix-flake]
+    needs: [check, nix-flake, msrv]
     runs-on: ubuntu-latest
     container: archlinux:latest
     permissions:
@@ -117,7 +130,7 @@ jobs:
 
   cargo-publish:
     name: publish to crates.io
-    needs: [check, nix-flake]
+    needs: [check, nix-flake, msrv]
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
