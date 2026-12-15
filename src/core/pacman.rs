@@ -10,10 +10,17 @@ pub struct SyncFreshness {
     pub stale: bool,
 }
 
-#[cfg_attr(feature = "pacman", allow(dead_code))]
-pub(crate) fn parse_pacman_conf_dump(raw: &str) -> (Option<PathBuf>, Vec<String>) {
-    let mut db_path = None;
-    let mut repos = Vec::new();
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct PacmanConfMeta {
+    pub db_path: Option<PathBuf>,
+    pub cache_dirs: Vec<PathBuf>,
+    pub ignore_pkgs: Vec<String>,
+    pub repos: Vec<String>,
+}
+
+#[cfg(any(test, not(feature = "pacman")))]
+pub(crate) fn parse_pacman_conf_meta(raw: &str) -> PacmanConfMeta {
+    let mut meta = PacmanConfMeta::default();
     let mut in_options = false;
 
     for line in raw.lines() {
@@ -22,24 +29,60 @@ pub(crate) fn parse_pacman_conf_dump(raw: &str) -> (Option<PathBuf>, Vec<String>
             let sec = &trimmed[1..trimmed.len() - 1];
             in_options = sec == "options";
             if !in_options && !sec.is_empty() {
-                repos.push(sec.to_string());
+                meta.repos.push(sec.to_string());
             }
-        } else if in_options
-            && let Some((k, v)) = trimmed.split_once('=')
-            && k.trim() == "DBPath"
-            && !v.trim().is_empty()
-        {
-            db_path = Some(PathBuf::from(v.trim()));
+        } else if in_options && let Some((k, v)) = trimmed.split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            if val.is_empty() {
+                continue;
+            }
+            match key {
+                "DBPath" => meta.db_path = Some(PathBuf::from(val)),
+                "CacheDir" => meta.cache_dirs.push(PathBuf::from(val)),
+                "IgnorePkg" => {
+                    meta.ignore_pkgs
+                        .extend(val.split_whitespace().map(str::to_string));
+                }
+                _ => {}
+            }
         }
     }
 
-    (db_path, repos)
+    meta
 }
 
-fn resolve_db_and_repos(
-    root: Option<&str>,
-    config: Option<&str>,
-) -> (PathBuf, Option<Vec<String>>) {
+pub(crate) fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let pat = pattern.as_bytes();
+    let txt = text.as_bytes();
+    let (mut p_idx, mut t_idx) = (0usize, 0usize);
+    let mut star_idx: Option<usize> = None;
+    let mut match_idx = 0usize;
+
+    while t_idx < txt.len() {
+        if p_idx < pat.len() && (pat[p_idx] == b'?' || pat[p_idx] == txt[t_idx]) {
+            p_idx += 1;
+            t_idx += 1;
+        } else if p_idx < pat.len() && pat[p_idx] == b'*' {
+            star_idx = Some(p_idx);
+            match_idx = t_idx;
+            p_idx += 1;
+        } else if let Some(star) = star_idx {
+            p_idx = star + 1;
+            match_idx += 1;
+            t_idx = match_idx;
+        } else {
+            return false;
+        }
+    }
+
+    while p_idx < pat.len() && pat[p_idx] == b'*' {
+        p_idx += 1;
+    }
+    p_idx == pat.len()
+}
+
+fn resolve_pacman_conf_meta(root: Option<&str>, config: Option<&str>) -> (PacmanConfMeta, bool) {
     let default_db = Path::new(root.unwrap_or("/")).join("var/lib/pacman");
 
     #[cfg(feature = "pacman")]
@@ -50,10 +93,21 @@ fn resolve_db_and_repos(
             } else {
                 PathBuf::from(&conf.db_path)
             };
-            let repos = conf.repos.into_iter().map(|r| r.name).collect();
-            return (db_path, Some(repos));
+            let meta = PacmanConfMeta {
+                db_path: Some(db_path),
+                cache_dirs: conf.cache_dir.into_iter().map(PathBuf::from).collect(),
+                ignore_pkgs: conf.ignore_pkg,
+                repos: conf.repos.into_iter().map(|r| r.name).collect(),
+            };
+            return (meta, true);
         }
-        (default_db, None)
+        (
+            PacmanConfMeta {
+                db_path: Some(default_db),
+                ..Default::default()
+            },
+            false,
+        )
     }
 
     #[cfg(not(feature = "pacman"))]
@@ -69,11 +123,47 @@ fn resolve_db_and_repos(
         if let Ok(out) = cmd.output()
             && out.status.success()
         {
-            let (db_path, repos) = parse_pacman_conf_dump(&String::from_utf8_lossy(&out.stdout));
-            return (db_path.unwrap_or(default_db), Some(repos));
+            let mut meta = parse_pacman_conf_meta(&String::from_utf8_lossy(&out.stdout));
+            if meta.db_path.is_none() {
+                meta.db_path = Some(default_db);
+            }
+            return (meta, true);
         }
-        (default_db, None)
+        (
+            PacmanConfMeta {
+                db_path: Some(default_db),
+                ..Default::default()
+            },
+            false,
+        )
     }
+}
+
+pub(crate) fn resolve_cache_dirs(root: Option<&str>, config: Option<&str>) -> Vec<PathBuf> {
+    if config.is_some() || root.is_none() {
+        let (meta, _) = resolve_pacman_conf_meta(root, config);
+        if !meta.cache_dirs.is_empty() {
+            return meta.cache_dirs;
+        }
+    }
+    vec![Path::new(root.unwrap_or("/")).join("var/cache/pacman/pkg")]
+}
+
+pub(crate) fn resolve_ignore_pkgs(root: Option<&str>, config: Option<&str>) -> Vec<String> {
+    let (meta, _) = resolve_pacman_conf_meta(root, config);
+    meta.ignore_pkgs
+}
+
+fn resolve_db_and_repos(
+    root: Option<&str>,
+    config: Option<&str>,
+) -> (PathBuf, Option<Vec<String>>) {
+    let default_db = Path::new(root.unwrap_or("/")).join("var/lib/pacman");
+    let (meta, conf_loaded) = resolve_pacman_conf_meta(root, config);
+    (
+        meta.db_path.unwrap_or(default_db),
+        conf_loaded.then_some(meta.repos),
+    )
 }
 
 pub(crate) fn inspect_sync_freshness_in(
@@ -426,7 +516,10 @@ fn pure_vercmp(a: &str, b: &str) -> std::cmp::Ordering {
 
 #[cfg(test)]
 mod tests {
-    use super::{SyncFreshness, inspect_sync_freshness_in, parse_pacman_conf_dump, pure_vercmp};
+    use super::{
+        SyncFreshness, inspect_sync_freshness_in, parse_pacman_conf_meta, pure_vercmp,
+        wildcard_match,
+    };
     use std::cmp::Ordering;
     use std::fs;
 
@@ -441,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_pacman_conf_dump_extracts_db_path_and_repos() {
+    fn parse_pacman_conf_meta_extracts_db_cache_ignore_and_repos() {
         let sample = "\
 [options]
 RootDir = /mnt
@@ -451,15 +544,28 @@ Usage = All
 [arch4edu]
 Usage = All
 ";
-        let (db_path, repos) = parse_pacman_conf_dump(sample);
+        let parsed = parse_pacman_conf_meta(sample);
         assert_eq!(
-            db_path,
+            parsed.db_path,
             Some(std::path::PathBuf::from("/mnt/var/lib/pacman/"))
         );
-        assert_eq!(repos, vec!["core".to_string(), "arch4edu".to_string()]);
+        assert_eq!(
+            parsed.repos,
+            vec!["core".to_string(), "arch4edu".to_string()]
+        );
 
-        let (_, no_repos) = parse_pacman_conf_dump("[options]\nDBPath = /var/lib/pacman/\n");
-        assert!(no_repos.is_empty());
+        let no_repos = parse_pacman_conf_meta("[options]\nDBPath = /var/lib/pacman/\n");
+        assert!(no_repos.repos.is_empty());
+
+        let meta = parse_pacman_conf_meta(
+            "[options]\nCacheDir = /mnt/cache1/\nCacheDir = /mnt/cache2/\nIgnorePkg = beeper\nIgnorePkg = *-git foo?\n[core]\n",
+        );
+        assert_eq!(meta.cache_dirs.len(), 2);
+        assert_eq!(meta.ignore_pkgs, vec!["beeper", "*-git", "foo?"]);
+        assert!(wildcard_match("*-git", "yay-git"));
+        assert!(!wildcard_match("*-git", "yay-bin"));
+        assert!(wildcard_match("foo?", "fooa"));
+        assert!(!wildcard_match("foo?", "fooab"));
     }
 
     #[test]

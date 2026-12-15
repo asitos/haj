@@ -36,6 +36,8 @@ where
             Some(("upgraded", s))
         } else if let Some(s) = rest.strip_prefix("removed ") {
             Some(("removed", s))
+        } else if let Some(s) = rest.strip_prefix("reinstalled ") {
+            Some(("reinstalled", s))
         } else {
             rest.strip_prefix("downgraded ").map(|s| ("downgraded", s))
         };
@@ -650,8 +652,9 @@ impl PackageManager for PacmanBackend {
         version: &str,
         opts: &TxOptions,
     ) -> Result<CommandPlan, BackendError> {
-        let Some(archive_path) = crate::core::downgrade::find_cached_version_with_root(
+        let Some(archive_path) = crate::core::downgrade::find_cached_version_with_paths(
             self.root.as_deref(),
+            self.config.as_deref(),
             package,
             version,
         ) else {
@@ -731,7 +734,11 @@ impl PackageManager for PacmanBackend {
     }
 
     fn list_downgrade_candidates(&self, package: &str) -> Vec<(std::path::PathBuf, String)> {
-        crate::core::downgrade::list_candidates_with_root(self.root.as_deref(), package)
+        crate::core::downgrade::list_candidates_with_paths(
+            self.root.as_deref(),
+            self.config.as_deref(),
+            package,
+        )
     }
 
     fn select_downgrade_target(&self, package: &str) -> Option<std::path::PathBuf> {
@@ -939,10 +946,14 @@ impl PackageManager for PacmanBackend {
         let merged = self.merge_opts(Some(opts));
         if has_paccache() {
             let mut args = vec!["-r".into(), "-k".into(), keep.to_string()];
-            if let Some(ref root) = merged.root {
-                let cache = std::path::Path::new(root).join("var/cache/pacman/pkg");
-                args.push("-c".into());
-                args.push(cache.to_string_lossy().to_string());
+            if merged.root.is_some() || merged.config.is_some() {
+                for cache in crate::core::pacman::resolve_cache_dirs(
+                    merged.root.as_deref(),
+                    merged.config.as_deref(),
+                ) {
+                    args.push("-c".into());
+                    args.push(cache.to_string_lossy().to_string());
+                }
             }
             Ok(CommandPlan::new("paccache", args, true))
         } else {
@@ -1090,6 +1101,15 @@ impl PackageManager for PacmanBackend {
     async fn check_external_updates(&self) -> Result<Vec<(String, String, String)>, BackendError> {
         let (root, config) = self.paths();
         let foreign_pkgs = ops::foreign_versions(root, config)?;
+        let ignored_patterns = crate::core::pacman::resolve_ignore_pkgs(root, config);
+        let foreign_pkgs: Vec<(String, String)> = foreign_pkgs
+            .into_iter()
+            .filter(|(name, _)| {
+                !ignored_patterns
+                    .iter()
+                    .any(|pat| crate::core::pacman::wildcard_match(pat, name))
+            })
+            .collect();
 
         let mut updates = Vec::new();
         let mut git_candidates = Vec::new();

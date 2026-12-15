@@ -49,13 +49,15 @@ fn scan_cache_dir_into(dir: &Path, package: &str, entries_out: &mut Vec<(PathBuf
     }
 }
 
-pub(crate) fn list_candidates_in_dirs(
-    pacman_cache: &Path,
+pub(crate) fn list_candidates_in_cache_dirs(
+    pacman_caches: &[PathBuf],
     aur_cache: &Path,
     package: &str,
 ) -> Vec<(PathBuf, String)> {
     let mut candidate_entries: Vec<(PathBuf, String)> = Vec::new();
-    scan_cache_dir_into(pacman_cache, package, &mut candidate_entries);
+    for dir in pacman_caches {
+        scan_cache_dir_into(dir, package, &mut candidate_entries);
+    }
 
     if let Ok(entries) = std::fs::read_dir(aur_cache) {
         for entry in entries.filter_map(Result::ok) {
@@ -77,20 +79,34 @@ pub(crate) fn list_candidates_in_dirs(
     candidate_entries
 }
 
+#[cfg(test)]
+pub(crate) fn list_candidates_in_dirs(
+    pacman_cache: &Path,
+    aur_cache: &Path,
+    package: &str,
+) -> Vec<(PathBuf, String)> {
+    list_candidates_in_cache_dirs(&[pacman_cache.to_path_buf()], aur_cache, package)
+}
+
 /// Lists cached package archives for `package`, sorted newest-first.
-pub fn list_candidates_with_root(root: Option<&str>, package: &str) -> Vec<(PathBuf, String)> {
-    let pacman_cache = Path::new(root.unwrap_or("/")).join("var/cache/pacman/pkg");
+pub fn list_candidates_with_paths(
+    root: Option<&str>,
+    config: Option<&str>,
+    package: &str,
+) -> Vec<(PathBuf, String)> {
+    let pacman_caches = crate::core::pacman::resolve_cache_dirs(root, config);
     let aur_cache = crate::config::resolve_aur_cache_dir();
-    list_candidates_in_dirs(&pacman_cache, &aur_cache, package)
+    list_candidates_in_cache_dirs(&pacman_caches, &aur_cache, package)
 }
 
 /// Finds a cached archive matching an exact package version.
-pub fn find_cached_version_with_root(
+pub fn find_cached_version_with_paths(
     root: Option<&str>,
+    config: Option<&str>,
     package: &str,
     version: &str,
 ) -> Option<PathBuf> {
-    list_candidates_with_root(root, package)
+    list_candidates_with_paths(root, config, package)
         .into_iter()
         .find(|(_, ver)| ver == version)
         .map(|(path, _)| path)
@@ -147,7 +163,7 @@ pub fn select_downgrade_target_with_paths(
         );
     }
 
-    let candidate_entries = list_candidates_with_root(root, package);
+    let candidate_entries = list_candidates_with_paths(root, config, package);
     if candidate_entries.is_empty() {
         println!("{} no cached versions found for '{package}'.", "✗".red());
         return None;
