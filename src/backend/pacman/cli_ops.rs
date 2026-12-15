@@ -41,7 +41,7 @@ fn pacman_lines(
             .collect());
     }
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    if stderr.is_empty() {
+    if super::only_warning_lines(&stderr) {
         return Ok(Vec::new());
     }
     Err(BackendError::ExecutionError(
@@ -254,7 +254,12 @@ pub fn search_native_and_installed(
                 };
                 let version = parts.next().unwrap_or_default();
 
-                if name.to_lowercase().contains(query_lower) {
+                let name_match = name.to_lowercase().contains(query_lower);
+                let desc_match = !name_match
+                    && desc
+                        .as_deref()
+                        .is_some_and(|d| d.to_lowercase().contains(query_lower));
+                if name_match || desc_match {
                     results.push(PackageModel {
                         name: name.to_string(),
                         version: version.to_string(),
@@ -797,20 +802,37 @@ pub fn list_group_or_meta(
 
     let mut args = vec!["-Si"];
     args.extend(unique_names.iter().map(String::as_str));
-    let stanzas = fetch_first_stanzas(&args, root, config);
+    let mut stanzas = fetch_first_stanzas(&args, root, config);
 
-    Ok(unique_names
-        .into_iter()
-        .filter_map(|pkg_name| {
-            let stanza = stanzas.get(&pkg_name)?;
+    let mut out_pkgs = Vec::new();
+    let mut seen_resolved = HashSet::new();
+    for pkg_name in unique_names {
+        let resolved_key = if stanzas.contains_key(&pkg_name) {
+            pkg_name
+        } else if let Some(resolved) = resolve_sync_target(&pkg_name, root, config) {
+            let resolved_name = crate::core::conflicts::strip_repo_prefix(&resolved).to_string();
+            if !stanzas.contains_key(&resolved_name) {
+                for (k, v) in fetch_first_stanzas(&["-Si", &resolved], root, config) {
+                    stanzas.entry(k).or_insert(v);
+                }
+            }
+            resolved_name
+        } else {
+            continue;
+        };
+        if !seen_resolved.insert(resolved_key.clone()) {
+            continue;
+        }
+        if let Some(stanza) = stanzas.get(&resolved_key) {
             let repo = field_str(stanza, "Repository").unwrap_or_else(|| "sync".to_string());
-            Some(model_from_stanza(
+            out_pkgs.push(model_from_stanza(
                 stanza,
                 repo,
-                installed.contains(&pkg_name),
-            ))
-        })
-        .collect())
+                installed.contains(&resolved_key),
+            ));
+        }
+    }
+    Ok(out_pkgs)
 }
 
 pub(crate) fn parse_pacman_sg_lines<'a>(

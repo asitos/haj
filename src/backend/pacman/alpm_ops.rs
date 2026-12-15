@@ -102,7 +102,12 @@ pub fn search_native_and_installed(
     if include_sync {
         for db in alpm_handle.syncdbs() {
             for pkg in db.pkgs() {
-                if pkg.name().to_lowercase().contains(query_lower) {
+                let name_match = pkg.name().to_lowercase().contains(query_lower);
+                let desc_match = !name_match
+                    && pkg
+                        .desc()
+                        .is_some_and(|d| d.to_lowercase().contains(query_lower));
+                if name_match || desc_match {
                     results.push(PackageModel {
                         name: pkg.name().to_string(),
                         version: pkg.version().to_string(),
@@ -367,23 +372,18 @@ pub fn list_group_or_meta(
                 && !meta.depends().is_empty()
             {
                 for dep in meta.depends() {
-                    let dep_name = dep.name();
-                    if !seen.insert(dep_name.to_string()) {
-                        continue;
-                    }
-                    for dep_db in alpm_handle.syncdbs() {
-                        if let Ok(pkg) = dep_db.pkg(dep_name) {
-                            group_pkgs.push(PackageModel {
-                                name: pkg.name().to_string(),
-                                version: pkg.version().to_string(),
-                                repo: dep_db.name().to_string(),
-                                is_installed: local_db.pkg(pkg.name()).is_ok(),
-                                is_upgradable: false,
-                                size_mb: pkg.isize() as f64 / 1_048_576.0,
-                                desc: pkg.desc().map(|s| s.to_string()),
-                            });
-                            break;
-                        }
+                    if let Some((dep_db, pkg)) = find_sync_pkg(&alpm_handle, dep.name())
+                        && seen.insert(pkg.name().to_string())
+                    {
+                        group_pkgs.push(PackageModel {
+                            name: pkg.name().to_string(),
+                            version: pkg.version().to_string(),
+                            repo: dep_db.name().to_string(),
+                            is_installed: local_db.pkg(pkg.name()).is_ok(),
+                            is_upgradable: false,
+                            size_mb: pkg.isize() as f64 / 1_048_576.0,
+                            desc: pkg.desc().map(|s| s.to_string()),
+                        });
                     }
                 }
                 break;
@@ -455,37 +455,126 @@ pub fn list_orphans(
     Ok(collect_orphans(&alpm_handle))
 }
 
+fn push_alpm_rel_candidates(
+    candidate: &Path,
+    root: Option<&str>,
+    canon_root: Option<&Path>,
+    out: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+) {
+    let mut push_rel = |p: &Path| {
+        let s = p.to_string_lossy();
+        let rel = s.trim_start_matches('/').trim_end_matches('/');
+        if !rel.is_empty() && seen.insert(rel.to_string()) {
+            out.push(rel.to_string());
+        }
+    };
+
+    if let Some(r) = root {
+        let root_path = Path::new(r);
+        if let Ok(stripped) = candidate.strip_prefix(root_path) {
+            push_rel(stripped);
+        }
+    }
+    if let Some(cr) = canon_root
+        && let Ok(stripped) = candidate.strip_prefix(cr)
+    {
+        push_rel(stripped);
+    }
+    push_rel(candidate);
+}
+
+fn owns_candidate_paths(
+    path: &str,
+    root: Option<&str>,
+    path_env: Option<&std::ffi::OsStr>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let canon_root = root.and_then(|r| Path::new(r).canonicalize().ok());
+    let raw_path = Path::new(path);
+
+    let resolve_parent_preserving_name = |p: &Path| -> Option<std::path::PathBuf> {
+        let name = p.file_name()?;
+        let parent = p.parent().filter(|par| !par.as_os_str().is_empty())?;
+        let canon_parent = parent.canonicalize().ok()?;
+        Some(canon_parent.join(name))
+    };
+
+    if let Some(preserved) = resolve_parent_preserving_name(raw_path) {
+        push_alpm_rel_candidates(&preserved, root, canon_root.as_deref(), &mut out, &mut seen);
+    }
+    push_alpm_rel_candidates(raw_path, root, canon_root.as_deref(), &mut out, &mut seen);
+
+    if !path.contains('/')
+        && let Some(paths) = path_env
+    {
+        for dir in std::env::split_paths(paths) {
+            let probe = if let Some(r) = root {
+                let rel_dir = dir.to_string_lossy();
+                Path::new(r)
+                    .join(rel_dir.trim_start_matches('/'))
+                    .join(path)
+            } else {
+                dir.join(path)
+            };
+            if probe.symlink_metadata().is_ok() {
+                if let Some(preserved) = resolve_parent_preserving_name(&probe) {
+                    push_alpm_rel_candidates(
+                        &preserved,
+                        root,
+                        canon_root.as_deref(),
+                        &mut out,
+                        &mut seen,
+                    );
+                }
+                push_alpm_rel_candidates(&probe, root, canon_root.as_deref(), &mut out, &mut seen);
+                if let Ok(canon) = probe.canonicalize() {
+                    push_alpm_rel_candidates(
+                        &canon,
+                        root,
+                        canon_root.as_deref(),
+                        &mut out,
+                        &mut seen,
+                    );
+                }
+            }
+        }
+    }
+
+    if let Ok(canon) = raw_path.canonicalize() {
+        push_alpm_rel_candidates(&canon, root, canon_root.as_deref(), &mut out, &mut seen);
+    }
+
+    out
+}
+
 pub fn owns_file(
     path: &str,
     root: Option<&str>,
     config: Option<&str>,
 ) -> Result<Option<PackageModel>, BackendError> {
     let alpm_handle = init_alpm_backend(root, config)?;
-    let target = Path::new(path)
-        .canonicalize()
-        .unwrap_or_else(|_| Path::new(path).to_path_buf());
-    let clean_target = target.to_string_lossy();
-    let clean_rel = clean_target.trim_start_matches('/').trim_end_matches('/');
-    let raw_rel = path.trim_start_matches('/').trim_end_matches('/');
-    let clean_dir = format!("{clean_rel}/");
-    let raw_dir = format!("{raw_rel}/");
+    let path_env = std::env::var_os("PATH");
+    let candidates = owns_candidate_paths(path, root, path_env.as_deref());
 
-    for pkg in alpm_handle.localdb().pkgs() {
-        let files = pkg.files();
-        if files.contains(clean_rel).is_some()
-            || files.contains(raw_rel).is_some()
-            || files.contains(clean_dir.as_str()).is_some()
-            || files.contains(raw_dir.as_str()).is_some()
-        {
-            return Ok(Some(PackageModel {
-                name: pkg.name().to_string(),
-                version: pkg.version().to_string(),
-                repo: "local".to_string(),
-                is_installed: true,
-                is_upgradable: false,
-                size_mb: pkg.isize() as f64 / 1_048_576.0,
-                desc: pkg.desc().map(|s| s.to_string()),
-            }));
+    for cand in &candidates {
+        let dir_cand = format!("{cand}/");
+        for pkg in alpm_handle.localdb().pkgs() {
+            let files = pkg.files();
+            if files.contains(cand.as_str()).is_some()
+                || files.contains(dir_cand.as_str()).is_some()
+            {
+                return Ok(Some(PackageModel {
+                    name: pkg.name().to_string(),
+                    version: pkg.version().to_string(),
+                    repo: "local".to_string(),
+                    is_installed: true,
+                    is_upgradable: false,
+                    size_mb: pkg.isize() as f64 / 1_048_576.0,
+                    desc: pkg.desc().map(|s| s.to_string()),
+                }));
+            }
         }
     }
 
@@ -630,4 +719,47 @@ pub async fn check_synced_native_updates(
     })
     .await
     .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::owns_candidate_paths;
+    use std::ffi::OsString;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn test_owns_candidate_paths_preserves_symlink_and_resolves_path() {
+        let base = std::env::temp_dir().join(format!("haj_owns_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root_dir = base.join("root");
+        let usr_bin = root_dir.join("usr/bin");
+        let bin_link = root_dir.join("bin");
+        std::fs::create_dir_all(&usr_bin).unwrap();
+        symlink("usr/bin", &bin_link).unwrap();
+
+        let target_bin = usr_bin.join("nvim");
+        std::fs::write(&target_bin, "bin").unwrap();
+        let sym_bin = usr_bin.join("vi");
+        symlink("nvim", &sym_bin).unwrap();
+
+        let via_bin_dir = bin_link.join("vi");
+        let cands = owns_candidate_paths(
+            via_bin_dir.to_str().unwrap(),
+            Some(root_dir.to_str().unwrap()),
+            None,
+        );
+        let vi_idx = cands.iter().position(|c| c == "usr/bin/vi").unwrap();
+        let nvim_idx = cands.iter().position(|c| c == "usr/bin/nvim").unwrap();
+        assert!(
+            vi_idx < nvim_idx,
+            "expected symlink path usr/bin/vi before target usr/bin/nvim: {cands:?}"
+        );
+
+        let path_env = OsString::from("/usr/bin");
+        let path_cands =
+            owns_candidate_paths("vi", Some(root_dir.to_str().unwrap()), Some(&path_env));
+        assert!(path_cands.iter().any(|c| c == "usr/bin/vi"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
