@@ -495,6 +495,7 @@ impl PackageManager for PacmanBackend {
             package,
             verbose,
             None,
+            None,
             self.root.as_deref(),
             self.config.as_deref(),
         )
@@ -506,11 +507,13 @@ impl PackageManager for PacmanBackend {
         &self,
         package: &str,
         progress_tx: Option<&crate::core::aur::AurProgressTx>,
+        priv_hook: Option<&crate::core::aur::AurPrivHook>,
     ) -> Result<std::path::PathBuf, BackendError> {
         crate::core::aur::build_with_paths_and_progress(
             package,
             false,
             progress_tx,
+            priv_hook,
             self.root.as_deref(),
             self.config.as_deref(),
         )

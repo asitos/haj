@@ -463,12 +463,30 @@ async fn launch_tui_plan<B: Backend>(
     }
 }
 
+async fn request_tui_privilege(tx: &mpsc::Sender<TuiEvent>) -> Result<()> {
+    if crate::core::has_cached_privilege_ticket().await {
+        return Ok(());
+    }
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    tx.send(TuiEvent::RequestPrivilege(reply_tx))
+        .await
+        .map_err(|_| anyhow::anyhow!("tui closed before privilege prompt"))?;
+    if reply_rx.await.unwrap_or(false) {
+        Ok(())
+    } else {
+        anyhow::bail!("authentication failed or aborted.")
+    }
+}
+
 async fn run_streamed_plan(
     tx_channel: &mpsc::Sender<TuiEvent>,
     plan: &crate::backend::traits::CommandPlan,
     abort_rx: &mut mpsc::Receiver<()>,
 ) -> std::result::Result<(), String> {
     let (cmd_name, final_args, direct_env) = if plan.requires_root && !crate::core::is_root() {
+        request_tui_privilege(tx_channel)
+            .await
+            .map_err(|e| e.to_string())?;
         let priv_cmd = crate::core::resolve_privilege_cmd();
         let (prog, args) = crate::core::build_privileged_invocation(
             &priv_cmd,
@@ -635,9 +653,15 @@ fn spawn_transaction_sequence(
                 }
             });
 
+            let tx_priv = tx_channel.clone();
+            let priv_hook: crate::core::aur::AurPrivHook = Arc::new(move || {
+                let tx_c = tx_priv.clone();
+                Box::pin(async move { request_tui_privilege(&tx_c).await })
+            });
+
             for pkg in aur_targets {
                 let build_res = tokio::select! {
-                    res = backend.build_external_package_with_progress(&pkg, Some(&aur_tx)) => res,
+                    res = backend.build_external_package_with_progress(&pkg, Some(&aur_tx), Some(&priv_hook)) => res,
                     Some(()) = abort_rx.recv() => {
                         Err(crate::backend::traits::BackendError::ExecutionError(
                             130,
@@ -1151,6 +1175,12 @@ where
                     app.tx_failed = true;
                     app.abort_tx = None;
                     app.current_action = "changes failed X".to_string();
+                }
+                TuiEvent::RequestPrivilege(reply) => {
+                    let ok = ensure_tui_plan_privilege(terminal, &priv_gate)
+                        .await
+                        .is_ok();
+                    let _ = reply.send(ok);
                 }
                 TuiEvent::CloseTransaction => {
                     app.is_installing = false;

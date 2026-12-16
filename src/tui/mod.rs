@@ -176,6 +176,7 @@ pub enum TuiEvent {
     CatalogCacheLoaded(Box<CachedCatalog>),
     ExternalUpdatesReady(Vec<(String, String, String)>),
     OrphanListReady(Vec<crate::core::package::PackageModel>),
+    RequestPrivilege(tokio::sync::oneshot::Sender<bool>),
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]

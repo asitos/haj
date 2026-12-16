@@ -260,6 +260,7 @@ pub trait PackageManager: Send + Sync {
         &self,
         package: &str,
         _progress_tx: Option<&crate::core::aur::AurProgressTx>,
+        _priv_hook: Option<&crate::core::aur::AurPrivHook>,
     ) -> Result<std::path::PathBuf, BackendError> {
         self.build_external_package(package, false).await
     }

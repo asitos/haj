@@ -8,6 +8,19 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 pub type AurProgressTx = tokio::sync::mpsc::Sender<(Option<String>, Option<String>)>;
+pub type AurPrivHook = std::sync::Arc<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + Send>>
+        + Send
+        + Sync,
+>;
+
+#[derive(Clone, Copy)]
+struct AurBuildCtx<'a> {
+    progress_tx: Option<&'a AurProgressTx>,
+    priv_hook: Option<&'a AurPrivHook>,
+    root: Option<&'a str>,
+    config: Option<&'a str>,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -245,10 +258,20 @@ async fn emit_progress(tx: Option<&AurProgressTx>, action: Option<String>, log: 
     }
 }
 
-async fn run_priv_pacman(args: &[String], in_tui: bool) -> anyhow::Result<()> {
+async fn run_priv_pacman(
+    args: &[String],
+    priv_hook: Option<&AurPrivHook>,
+    in_tui: bool,
+) -> anyhow::Result<()> {
     let is_root = crate::core::is_root();
-    if !in_tui && !is_root {
-        crate::core::ensure_sudo().await?;
+    if !is_root {
+        if let Some(hook) = priv_hook {
+            if !crate::core::has_cached_privilege_ticket().await {
+                hook().await?;
+            }
+        } else if !in_tui {
+            crate::core::ensure_sudo().await?;
+        }
     }
 
     let (prog, final_args) = if is_root {
@@ -260,7 +283,7 @@ async fn run_priv_pacman(args: &[String], in_tui: bool) -> anyhow::Result<()> {
 
     let output = Command::new(prog)
         .args(&final_args)
-        .stdin(if in_tui {
+        .stdin(if in_tui || priv_hook.is_some() {
             Stdio::null()
         } else {
             Stdio::inherit()
@@ -396,21 +419,26 @@ pub async fn build_with_paths_and_progress(
     pkg_name: &str,
     is_verbose: bool,
     tx: Option<&AurProgressTx>,
+    priv_hook: Option<&AurPrivHook>,
     root: Option<&str>,
     config: Option<&str>,
 ) -> anyhow::Result<PathBuf> {
     let mut tracker = BuildTracker::default();
-    build_internal(pkg_name, None, is_verbose, tx, &mut tracker, root, config).await
+    let ctx = AurBuildCtx {
+        progress_tx: tx,
+        priv_hook,
+        root,
+        config,
+    };
+    build_internal(pkg_name, None, is_verbose, ctx, &mut tracker).await
 }
 
 fn build_internal<'a>(
     pkg_name: &'a str,
     dep_constraint: Option<&'a str>,
     is_verbose: bool,
-    progress_tx: Option<&'a AurProgressTx>,
+    ctx: AurBuildCtx<'a>,
     tracker: &'a mut BuildTracker,
-    root: Option<&'a str>,
-    config: Option<&'a str>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<PathBuf>> + Send + 'a>> {
     Box::pin(async move {
         if crate::core::is_root() {
@@ -424,17 +452,7 @@ fn build_internal<'a>(
             return Ok(path);
         }
 
-        match build_internal_step(
-            pkg_name,
-            dep_constraint,
-            is_verbose,
-            progress_tx,
-            tracker,
-            root,
-            config,
-        )
-        .await
-        {
+        match build_internal_step(pkg_name, dep_constraint, is_verbose, ctx, tracker).await {
             Ok(path) => Ok(tracker.exit_ok(pkg_name, path)),
             Err(e) => {
                 tracker.exit_err(pkg_name);
@@ -448,12 +466,10 @@ async fn build_internal_step(
     pkg_name: &str,
     dep_constraint: Option<&str>,
     is_verbose: bool,
-    progress_tx: Option<&AurProgressTx>,
+    ctx: AurBuildCtx<'_>,
     tracker: &mut BuildTracker,
-    root: Option<&str>,
-    config: Option<&str>,
 ) -> anyhow::Result<PathBuf> {
-    if progress_tx.is_none() {
+    if ctx.progress_tx.is_none() && ctx.priv_hook.is_none() {
         crate::core::ensure_sudo().await?;
     }
 
@@ -467,27 +483,28 @@ async fn build_internal_step(
         &resolved_pkg_name,
         &clone_name,
         is_verbose,
-        progress_tx,
+        ctx,
         tracker,
-        root,
-        config,
     )
     .await;
     tracker.exit_base(&clone_name);
     res
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn build_cloned_step(
     display_name: &str,
     target_pkg_name: &str,
     clone_name: &str,
     is_verbose: bool,
-    progress_tx: Option<&AurProgressTx>,
+    ctx: AurBuildCtx<'_>,
     tracker: &mut BuildTracker,
-    root: Option<&str>,
-    config: Option<&str>,
 ) -> anyhow::Result<PathBuf> {
+    let AurBuildCtx {
+        progress_tx,
+        priv_hook,
+        root,
+        config,
+    } = ctx;
     let aur_cache_dir = crate::config::resolve_aur_cache_dir();
     tokio::fs::create_dir_all(&aur_cache_dir).await?;
     let pkg_dir = aur_cache_dir.join(clone_name);
@@ -672,7 +689,7 @@ async fn build_cloned_step(
                 &repo_refs,
             );
 
-            let res = run_priv_pacman(&pac_args, progress_tx.is_some()).await;
+            let res = run_priv_pacman(&pac_args, priv_hook, progress_tx.is_some()).await;
             if let Some(sp) = install_spinner {
                 sp.finish_and_clear();
             }
@@ -700,16 +717,8 @@ async fn build_cloned_step(
             }
 
             let (_, constraint) = crate::core::conflicts::parse_aur_conflict(&raw_dep);
-            let dep_archive = build_internal(
-                &aur_dep,
-                constraint.as_deref(),
-                is_verbose,
-                progress_tx,
-                tracker,
-                root,
-                config,
-            )
-            .await?;
+            let dep_archive =
+                build_internal(&aur_dep, constraint.as_deref(), is_verbose, ctx, tracker).await?;
             emit_progress(
                 progress_tx,
                 Some(format!("installing aur dependency {aur_dep}...")),
@@ -724,7 +733,7 @@ async fn build_cloned_step(
                 config,
                 &[&archive_str],
             );
-            if let Err(e) = run_priv_pacman(&u_args, progress_tx.is_some()).await {
+            if let Err(e) = run_priv_pacman(&u_args, priv_hook, progress_tx.is_some()).await {
                 anyhow::bail!("failed to install built AUR dependency '{aur_dep}': {e}");
             }
         }
@@ -854,7 +863,7 @@ async fn build_cloned_step(
                 config,
                 &sib_refs,
             );
-            if let Err(e) = run_priv_pacman(&u_args, progress_tx.is_some()).await {
+            if let Err(e) = run_priv_pacman(&u_args, priv_hook, progress_tx.is_some()).await {
                 anyhow::bail!("failed to install split package sibling dependencies: {e}");
             }
         }
