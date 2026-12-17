@@ -46,6 +46,10 @@ pub struct TxOptions {
     pub allow_conflict_removal: bool,
     pub allow_downgrades: bool,
     pub purge: bool,
+    pub full_upgrade: bool,
+    pub as_deps: bool,
+    pub reinstall: bool,
+    pub target_release: Option<String>,
 }
 
 impl TxOptions {
@@ -281,6 +285,13 @@ pub trait PackageManager: Send + Sync {
         _opts: &TxOptions,
     ) -> Result<CommandPlan, BackendError> {
         self.build_install(packages)
+    }
+    fn build_install_plans_with_opts(
+        &self,
+        packages: &[&str],
+        opts: &TxOptions,
+    ) -> Result<Vec<CommandPlan>, BackendError> {
+        Ok(vec![self.build_install_with_opts(packages, opts)?])
     }
     fn build_remove(&self, packages: &[&str]) -> Result<CommandPlan, BackendError>;
     fn build_remove_with_opts(

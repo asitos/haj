@@ -170,18 +170,30 @@ Arguments:
   <packages>...  list of packages or local archive paths to install
 
 Options:
-  -a, --aur              restrict operations to the aur
-  -r, --repo             restrict operations to arch repositories
-      --from <SOURCE>    restrict operations to 'aur' or 'repo'
-  -n, --needed           do not reinstall up-to-date packages
-  -i, --ignore <IGNORE>  ignore a package upgrade (comma-separated)
-  -y, --noconfirm        bypass all confirmation prompts
-      --root <PATH>      specify an alternate installation root
-  -v, --verbose          enable verbose debug logging
-  -d, --dry-run          preview a command without modifying the system
-  -h, --help             print help"
+  -a, --aur                  restrict operations to the aur
+  -r, --repo                 restrict operations to arch repositories
+      --from <SOURCE>        restrict operations to 'aur' or 'repo'
+  -t, --release <TARGET>     target release or repo (apt -t / repo/pkg)
+      --asdeps               mark newly installed packages as dependencies
+      --reinstall            reinstall already up-to-date packages
+  -n, --needed               do not reinstall up-to-date packages
+  -i, --ignore <IGNORE>      ignore a package upgrade (comma-separated)
+  -y, --noconfirm            bypass all confirmation prompts
+      --root <PATH>          specify an alternate installation root
+  -v, --verbose              enable verbose debug logging
+  -d, --dry-run              preview a command without modifying the system
+  -h, --help                 print help"
     )]
     Install {
+        /// Mark newly installed packages as dependencies
+        #[arg(long)]
+        asdeps: bool,
+        /// Reinstall packages even when already up-to-date
+        #[arg(long)]
+        reinstall: bool,
+        /// Target release or repository name
+        #[arg(short = 't', long, value_name = "TARGET")]
+        release: Option<String>,
         #[arg(required = true)]
         packages: Vec<String>,
     },
@@ -249,20 +261,28 @@ Arguments:
   [packages]...        optional specific packages to upgrade
 
 Options:
-      --no-sync        do not sync package databases from remote mirrors
-  -a, --aur            restrict operations to the aur
-  -r, --repo           restrict operations to arch repositories
-      --from <SOURCE>  restrict operations to 'aur' or 'repo'
-  -y, --noconfirm      bypass all confirmation prompts
-      --root <PATH>    specify an alternate installation root
-  -v, --verbose        enable verbose debug logging
-  -d, --dry-run        preview a command without modifying the system
-  -h, --help           print help"
+      --no-sync              do not sync package databases from remote mirrors
+      --full                 allow dependency-changing dist-upgrade / distro-sync
+  -t, --release <TARGET>     target release or repo for upgrade
+  -a, --aur                restrict operations to the aur
+  -r, --repo               restrict operations to arch repositories
+      --from <SOURCE>      restrict operations to 'aur' or 'repo'
+  -y, --noconfirm          bypass all confirmation prompts
+      --root <PATH>        specify an alternate installation root
+  -v, --verbose            enable verbose debug logging
+  -d, --dry-run            preview a command without modifying the system
+  -h, --help               print help"
     )]
     Upgrade {
         /// Do not sync package databases before upgrading
         #[arg(long)]
         no_sync: bool,
+        /// Perform full dependency-resolving upgrade (apt dist-upgrade / dnf distro-sync)
+        #[arg(long)]
+        full: bool,
+        /// Target release or repository name
+        #[arg(short = 't', long, value_name = "TARGET")]
+        release: Option<String>,
         /// Optional specific packages to upgrade
         packages: Vec<String>,
     },
@@ -853,13 +873,15 @@ fn takes_flag_value(arg: &str) -> bool {
             | "--limit"
             | "-k"
             | "--keep"
+            | "-t"
+            | "--release"
     ) {
         return true;
     }
     !arg.starts_with("--")
         && arg.starts_with('-')
         && arg.len() > 2
-        && matches!(arg.as_bytes().last(), Some(b'i' | b'c' | b'l' | b'k'))
+        && matches!(arg.as_bytes().last(), Some(b'i' | b'c' | b'l' | b'k' | b't'))
 }
 
 /// Rewrites natural English command phrases into canonical CLI tokens before Clap parsing,

@@ -81,12 +81,39 @@ pub async fn process_installation(
     process_installation_with_opts(packages, backend, cli, false).await;
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct InstallIntent {
+    pub sync_system: bool,
+    pub as_deps: bool,
+    pub reinstall: bool,
+    pub target_release: Option<String>,
+}
+
 pub async fn process_installation_with_opts(
     packages: Vec<String>,
     backend: &dyn crate::backend::traits::PackageManager,
     cli: &Cli,
     sync_system: bool,
 ) {
+    process_installation_with_intent(
+        packages,
+        backend,
+        cli,
+        InstallIntent {
+            sync_system,
+            ..Default::default()
+        },
+    )
+    .await;
+}
+
+pub async fn process_installation_with_intent(
+    packages: Vec<String>,
+    backend: &dyn crate::backend::traits::PackageManager,
+    cli: &Cli,
+    intent: InstallIntent,
+) {
+    let sync_system = intent.sync_system;
     let mut local_archives: Vec<String> = Vec::new();
     let mut native_pkgs: Vec<String> = Vec::new();
     let mut aur_pkgs: Vec<String> = Vec::new();
@@ -165,6 +192,9 @@ pub async fn process_installation_with_opts(
         ignore: cli.ignore.clone(),
         root: cli.root.clone(),
         config: cli.config.clone(),
+        as_deps: intent.as_deps,
+        reinstall: intent.reinstall,
+        target_release: intent.target_release.clone(),
         ..Default::default()
     };
     for archive in local_archives {
@@ -352,14 +382,15 @@ pub async fn process_installation_with_opts(
             root: cli.root.clone(),
             config: cli.config.clone(),
             allow_conflict_removal,
+            as_deps: intent.as_deps,
+            reinstall: intent.reinstall,
+            target_release: intent.target_release.clone(),
             ..Default::default()
         };
         let plans_res = if sync_system {
             backend.build_install_upgraded_with_opts(&native_pkgs_str, &tx_opts)
         } else {
-            backend
-                .build_install_with_opts(&native_pkgs_str, &tx_opts)
-                .map(|p| vec![p])
+            backend.build_install_plans_with_opts(&native_pkgs_str, &tx_opts)
         };
         match plans_res {
             Ok(plans) => {
@@ -430,6 +461,7 @@ pub async fn process_installation_with_opts(
                         root: cli.root.clone(),
                         config: cli.config.clone(),
                         allow_conflict_removal,
+                        as_deps: intent.as_deps,
                         ..Default::default()
                     };
                     match backend.build_install_local_with_opts(&pkg_path, &local_opts) {

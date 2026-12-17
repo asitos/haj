@@ -400,7 +400,11 @@ impl PackageManager for DnfBackend {
         packages: &[&str],
         opts: &TxOptions,
     ) -> Result<CommandPlan, BackendError> {
-        let mut args = vec!["install".to_string()];
+        let sub = if opts.reinstall { "reinstall" } else { "install" };
+        let mut args = vec![sub.to_string()];
+        if let Some(ref rel) = opts.target_release {
+            args.push(format!("--releasever={rel}"));
+        }
         args.extend(packages.iter().map(|s| s.to_string()));
         Ok(self.dnf_plan(args, Some(opts), true))
     }
@@ -441,7 +445,12 @@ impl PackageManager for DnfBackend {
     }
 
     fn build_upgrade_with_opts(&self, opts: &TxOptions) -> Result<CommandPlan, BackendError> {
-        Ok(self.dnf_plan(vec!["upgrade".to_string()], Some(opts), true))
+        let sub = if opts.full_upgrade { "distro-sync" } else { "upgrade" };
+        let mut args = vec![sub.to_string()];
+        if let Some(ref rel) = opts.target_release {
+            args.push(format!("--releasever={rel}"));
+        }
+        Ok(self.dnf_plan(args, Some(opts), true))
     }
 
     fn build_install_local(&self, path: &Path) -> Result<CommandPlan, BackendError> {

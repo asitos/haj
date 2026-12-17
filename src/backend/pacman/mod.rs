@@ -232,7 +232,10 @@ fn pacman_plan(
             if o.allow_conflict_removal {
                 args.push("--ask=4".to_string());
             }
-            if o.needed {
+            if o.as_deps {
+                args.push("--asdeps".to_string());
+            }
+            if o.needed && !o.reinstall {
                 args.push("--needed".to_string());
             }
             if !o.ignore.is_empty() {
@@ -536,9 +539,17 @@ impl PackageManager for PacmanBackend {
         packages: &[&str],
         opts: &TxOptions,
     ) -> Result<CommandPlan, BackendError> {
-        let mut args = vec!["-S".to_string(), "--noconfirm".to_string()];
-        args.extend(packages.iter().map(|s| s.to_string()));
         let merged = self.merge_opts(Some(opts));
+        let mut args = vec!["-S".to_string(), "--noconfirm".to_string()];
+        for &pkg in packages {
+            if let Some(ref repo) = merged.target_release
+                && !pkg.contains('/')
+            {
+                args.push(format!("{repo}/{pkg}"));
+            } else {
+                args.push(pkg.to_string());
+            }
+        }
         Ok(pacman_plan(args, Some(&merged), true))
     }
 
@@ -1406,5 +1417,21 @@ mod tests {
             )
             .unwrap();
         assert_eq!(purge.args[0], "-Rns");
+
+        let deps_inst = backend
+            .build_install_with_opts(
+                &["htop"],
+                &TxOptions {
+                    as_deps: true,
+                    needed: true,
+                    reinstall: true,
+                    target_release: Some("extra".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(deps_inst.args.contains(&"--asdeps".to_string()));
+        assert!(!deps_inst.args.contains(&"--needed".to_string()));
+        assert!(deps_inst.args.contains(&"extra/htop".to_string()));
     }
 }

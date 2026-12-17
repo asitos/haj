@@ -372,8 +372,24 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
             }
         }
 
-        Commands::Install { packages } => {
-            commands::process_installation(packages, backend_ref, &cli).await;
+        Commands::Install {
+            asdeps,
+            reinstall,
+            release,
+            packages,
+        } => {
+            commands::process_installation_with_intent(
+                packages,
+                backend_ref,
+                &cli,
+                commands::InstallIntent {
+                    sync_system: false,
+                    as_deps: asdeps,
+                    reinstall,
+                    target_release: release,
+                },
+            )
+            .await;
         }
 
         Commands::Interactive(queries) => {
@@ -466,8 +482,15 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
             }
         }
 
-        Commands::Upgrade { no_sync, packages } => {
-            let upgrade_opts = tx_options_from_cli(&cli, true);
+        Commands::Upgrade {
+            no_sync,
+            full,
+            release,
+            packages,
+        } => {
+            let mut upgrade_opts = tx_options_from_cli(&cli, true);
+            upgrade_opts.full_upgrade = full;
+            upgrade_opts.target_release = release.clone();
             let sync_repo = !no_sync && !cli.aur;
             let is_pacman = backend_ref.name() == "pacman";
 
@@ -475,8 +498,17 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                 if is_pacman && !cli.dry_run {
                     crate::core::ui::display_arch_news().await;
                 }
-                commands::process_installation_with_opts(packages, backend_ref, &cli, sync_repo)
-                    .await;
+                commands::process_installation_with_intent(
+                    packages,
+                    backend_ref,
+                    &cli,
+                    commands::InstallIntent {
+                        sync_system: sync_repo,
+                        target_release: release,
+                        ..Default::default()
+                    },
+                )
+                .await;
                 maybe_print_post_tx_diff(backend_ref, pre_installed).await;
                 return Ok(());
             }

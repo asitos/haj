@@ -658,12 +658,46 @@ impl PackageManager for AptBackend {
         if merged.noconfirm {
             args.push("-y".to_string());
         }
-        if merged.needed {
+        if merged.reinstall {
+            args.push("--reinstall".to_string());
+        } else if merged.needed {
             args.push("--no-upgrade".to_string());
+        }
+        if let Some(ref rel) = merged.target_release {
+            args.push("-t".to_string());
+            args.push(rel.clone());
         }
         apply_apt_opts(&mut args, &merged);
         args.extend(packages.iter().map(|s| s.to_string()));
         Ok(apt_plan("apt-get", args, true))
+    }
+
+    fn build_install_plans_with_opts(
+        &self,
+        packages: &[&str],
+        opts: &TxOptions,
+    ) -> Result<Vec<CommandPlan>, BackendError> {
+        let merged = self.merge_opts(Some(opts));
+        let mut plans = vec![self.build_install_with_opts(packages, &merged)?];
+        if merged.as_deps && !packages.is_empty() {
+            let mut mark_args = vec!["auto".to_string()];
+            apply_apt_opts(&mut mark_args, &merged);
+            mark_args.push("--".to_string());
+            mark_args.extend(packages.iter().map(|s| s.to_string()));
+            plans.push(CommandPlan::new("apt-mark", mark_args, true));
+        }
+        Ok(plans)
+    }
+
+    fn build_install_upgraded_with_opts(
+        &self,
+        packages: &[&str],
+        opts: &TxOptions,
+    ) -> Result<Vec<CommandPlan>, BackendError> {
+        let merged = self.merge_opts(Some(opts));
+        let mut plans = vec![self.build_update_with_opts(&merged)?];
+        plans.extend(self.build_install_plans_with_opts(packages, &merged)?);
+        Ok(plans)
     }
 
     fn build_remove(&self, packages: &[&str]) -> Result<CommandPlan, BackendError> {
@@ -712,9 +746,17 @@ impl PackageManager for AptBackend {
 
     fn build_upgrade_with_opts(&self, opts: &TxOptions) -> Result<CommandPlan, BackendError> {
         let merged = self.merge_opts(Some(opts));
-        let mut args = vec!["upgrade".to_string(), "--with-new-pkgs".to_string()];
+        let mut args = if merged.full_upgrade {
+            vec!["dist-upgrade".to_string()]
+        } else {
+            vec!["upgrade".to_string(), "--with-new-pkgs".to_string()]
+        };
         if merged.noconfirm {
             args.push("-y".to_string());
+        }
+        if let Some(ref rel) = merged.target_release {
+            args.push("-t".to_string());
+            args.push(rel.clone());
         }
         apply_apt_opts(&mut args, &merged);
         Ok(apt_plan("apt-get", args, true))
@@ -1287,6 +1329,33 @@ mod tests {
             )
             .unwrap();
         assert!(needed.args.contains(&"--no-upgrade".to_string()));
+
+        let asdeps = backend
+            .build_install_plans_with_opts(
+                &["htop"],
+                &TxOptions {
+                    noconfirm: true,
+                    as_deps: true,
+                    reinstall: true,
+                    target_release: Some("noble-backports".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(asdeps.len(), 2);
+        assert!(asdeps[0].args.contains(&"--reinstall".to_string()));
+        assert!(asdeps[0].args.windows(2).any(|w| w == ["-t", "noble-backports"]));
+        assert_eq!(asdeps[1].executable, "apt-mark");
+        assert_eq!(asdeps[1].args[0], "auto");
+
+        let full_up = backend
+            .build_upgrade_with_opts(&TxOptions {
+                noconfirm: true,
+                full_upgrade: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(full_up.args[0], "dist-upgrade");
 
         let local_down = backend
             .build_install_local_with_opts(
