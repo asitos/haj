@@ -78,7 +78,7 @@ run_priv() {
     shift
     if [[ "$(id -u)" -eq 0 ]] || [[ -d "$probe_dir" && -w "$probe_dir" ]]; then
         "$@"
-    elif mkdir -p "$probe_dir" 2>/dev/null; then
+    elif [[ ! -e "$probe_dir" ]] && mkdir -p "$probe_dir" 2>/dev/null; then
         "$@"
     else
         sudo "$@"
@@ -134,6 +134,18 @@ command -v cargo >/dev/null 2>&1 || {
     echo "error: rust toolchain (cargo) is required. Install it from https://rustup.rs" >&2
     exit 1
 }
+
+rustc_ver="$(rustc --version 2>/dev/null | awk '{print $2}' || true)"
+IFS=. read -r rust_major rust_minor _ <<<"${rustc_ver:-0.0.0}"
+if [[ "${rust_major:-0}" -lt 1 || ( "${rust_major:-0}" -eq 1 && "${rust_minor:-0}" -lt 88 ) ]]; then
+    echo "error: rust >= 1.88.0 is required (found rustc ${rustc_ver:-unknown})." >&2
+    if [[ -n "${SUDO_USER:-}" ]]; then
+        echo "hint: do not run './install.sh' with sudo (sudo resets PATH and drops ~/.cargo/bin)." >&2
+    else
+        echo "hint: install or update rust via https://rustup.rs ('rustup update stable')." >&2
+    fi
+    exit 1
+fi
 
 if is_haj_repo "$PWD"; then
     REPO_DIR="$PWD"
