@@ -150,7 +150,7 @@ pub struct ExternalResolution {
     pub packages: Vec<(String, String, bool, Option<String>)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct HistoryEntry {
     pub timestamp: String,
     pub action: String,
@@ -164,7 +164,7 @@ pub struct LogEntry {
     pub message: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct PackageDetails {
     pub package: PackageModel,
     pub install_reason: Option<String>,
@@ -181,7 +181,7 @@ pub struct DoctorCheck {
     pub detail: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct SystemStats {
     pub explicit: usize,
     pub dependencies: usize,

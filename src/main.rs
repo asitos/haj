@@ -330,16 +330,18 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
         None
     };
 
-    match active_command {
-        Commands::Install { .. }
-        | Commands::Interactive(_)
-        | Commands::Search { .. }
-        | Commands::Group { .. } => {
-            backend_ref
-                .pre_query_check(cli.root.as_deref(), cli.dry_run, cli.noconfirm, cli.verbose)
-                .await;
+    if !cli.json {
+        match active_command {
+            Commands::Install { .. }
+            | Commands::Interactive(_)
+            | Commands::Search { .. }
+            | Commands::Group { .. } => {
+                backend_ref
+                    .pre_query_check(cli.root.as_deref(), cli.dry_run, cli.noconfirm, cli.verbose)
+                    .await;
+            }
+            _ => {}
         }
-        _ => {}
     }
 
     match active_command {
@@ -688,6 +690,7 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
         }
 
         Commands::History { limit } => match backend_ref.get_history(limit).await {
+            Ok(logs) if cli.json => emit_json(&logs),
             Ok(logs) if logs.is_empty() => {
                 println!("{} no transaction history found.", "::".blue());
             }
@@ -874,6 +877,7 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
 
         Commands::Search { query } => {
             match backend_ref.search_filtered(&query, cli.repo, cli.aur).await {
+                Ok(results) if cli.json => emit_json(&results),
                 Ok(results) if results.is_empty() => {
                     println!(
                         "{} no packages found matching '{}'.",
@@ -897,6 +901,7 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
         }
 
         Commands::Show { package } => match backend_ref.details(&package).await {
+            Ok(Some(d)) if cli.json => emit_json(&d),
             Ok(Some(d)) => {
                 let pkg = &d.package;
                 let installed_tag = if pkg.is_installed {
@@ -981,6 +986,7 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
         Commands::Orphan => run_orphan_sweep(backend_ref, &cli).await,
 
         Commands::Owns { file_path } => match backend_ref.owns_file(&file_path).await {
+            Ok(Some(pkg)) if cli.json => emit_json(&pkg),
             Ok(Some(pkg)) => {
                 println!(
                     "{} is owned by {} {}",
@@ -1000,6 +1006,7 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
         },
 
         Commands::Files { package } => match backend_ref.list_files(&package).await {
+            Ok(files) if cli.json => emit_json(&files),
             Ok(files) => {
                 for file in files {
                     if !safe_println(&file) {
@@ -1133,6 +1140,7 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
             match filter.as_deref() {
                 Some("orphans" | "orphan") => {
                     match backend_ref.list_orphans().await {
+                        Ok(orphans) if cli.json => emit_json(&orphans),
                         Ok(orphans) if orphans.is_empty() => {
                             println!("{} no orphaned packages found.", "✓".green());
                         }
@@ -1178,6 +1186,34 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                             }
                         }
                     };
+                    if cli.json {
+                        #[derive(serde::Serialize)]
+                        struct UpdateRow<'a> {
+                            name: &'a str,
+                            old_version: &'a str,
+                            new_version: &'a str,
+                            source: &'a str,
+                        }
+                        let mut rows = Vec::with_capacity(native.len() + aur.len());
+                        for (name, old, new) in &native {
+                            rows.push(UpdateRow {
+                                name,
+                                old_version: old,
+                                new_version: new,
+                                source: "repo",
+                            });
+                        }
+                        for (name, old, new) in &aur {
+                            rows.push(UpdateRow {
+                                name,
+                                old_version: old,
+                                new_version: new,
+                                source: "aur",
+                            });
+                        }
+                        emit_json(&rows);
+                        return Ok(());
+                    }
                     if native.is_empty() && aur.is_empty() {
                         println!("{} system is fully up to date!", "✓".green());
                         return Ok(());
@@ -1211,6 +1247,7 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                 .list_installed_filtered(explicit, deps, foreign)
                 .await
             {
+                Ok(pkgs) if cli.json => emit_json(&pkgs),
                 Ok(pkgs) => {
                     for pkg in &pkgs {
                         let name_colored = styled_name(pkg);
@@ -1240,10 +1277,28 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
         Commands::Stats => match backend_ref.get_stats().await {
             Ok(stats) => {
                 let orphans = backend_ref.get_orphan_count().await.unwrap_or(0);
-                println!("{}: {}", "explicit".green(), stats.explicit);
-                println!("{}: {}", "dependencies".cyan(), stats.dependencies);
-                println!("{}: {}", "total".bold(), stats.total);
-                println!("{}: {}", "orphans".yellow(), orphans);
+                if cli.json {
+                    #[derive(serde::Serialize)]
+                    struct StatsJson<'a> {
+                        backend: &'a str,
+                        explicit: usize,
+                        dependencies: usize,
+                        total: usize,
+                        orphans: usize,
+                    }
+                    emit_json(&StatsJson {
+                        backend: backend_ref.name(),
+                        explicit: stats.explicit,
+                        dependencies: stats.dependencies,
+                        total: stats.total,
+                        orphans,
+                    });
+                } else {
+                    println!("{}: {}", "explicit".green(), stats.explicit);
+                    println!("{}: {}", "dependencies".cyan(), stats.dependencies);
+                    println!("{}: {}", "total".bold(), stats.total);
+                    println!("{}: {}", "orphans".yellow(), orphans);
+                }
             }
             Err(e) => {
                 eprintln!("{} {}", "✗".red(), e);
@@ -1313,6 +1368,7 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
         },
 
         Commands::Locate { query } => match backend_ref.locate_file(&query).await {
+            Ok(files) if cli.json => emit_json(&files),
             Ok(files) if files.is_empty() => {
                 if let Some(hint) = backend_ref.locate_empty_hint() {
                     println!("{} no results found. ({hint})", "✗".red());
@@ -1374,23 +1430,36 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
 
         Commands::Doctor { zero_exit } => {
             let checks = run_doctor_checks(backend_ref, cli.root.as_deref()).await;
-            let mut failed = false;
-            println!(
-                "{} running system diagnostics ({})...\n",
-                "::".blue(),
-                backend_ref.name().cyan().bold()
-            );
-            for chk in &checks {
-                if chk.ok {
-                    println!("  {} {:<22} {}", "✓".green(), chk.name.as_str().bold(), chk.detail);
-                } else {
-                    failed = true;
-                    println!(
-                        "  {} {:<22} {}",
-                        "✗".red(),
-                        chk.name.as_str().bold(),
-                        chk.detail.as_str().red()
-                    );
+            let failed = checks.iter().any(|c| !c.ok);
+            if cli.json {
+                #[derive(serde::Serialize)]
+                struct DoctorJson<'a> {
+                    backend: &'a str,
+                    ok: bool,
+                    checks: &'a [crate::backend::traits::DoctorCheck],
+                }
+                emit_json(&DoctorJson {
+                    backend: backend_ref.name(),
+                    ok: !failed,
+                    checks: &checks,
+                });
+            } else {
+                println!(
+                    "{} running system diagnostics ({})...\n",
+                    "::".blue(),
+                    backend_ref.name().cyan().bold()
+                );
+                for chk in &checks {
+                    if chk.ok {
+                        println!("  {} {:<22} {}", "✓".green(), chk.name.as_str().bold(), chk.detail);
+                    } else {
+                        println!(
+                            "  {} {:<22} {}",
+                            "✗".red(),
+                            chk.name.as_str().bold(),
+                            chk.detail.as_str().red()
+                        );
+                    }
                 }
             }
             if failed && !zero_exit {
@@ -1415,13 +1484,21 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                 cli.repo,
                 cli.aur,
             );
-            let toml_text = core::snapshot::format_snapshot_toml(&snap, !no_header);
             let total = snap.packages.len() + snap.external.len();
             match output_path.as_deref() {
                 None | Some("-") => {
-                    print!("{toml_text}");
+                    if cli.json {
+                        emit_json(&snap);
+                    } else {
+                        print!("{}", core::snapshot::format_snapshot_toml(&snap, !no_header));
+                    }
                 }
                 Some(path) => {
+                    let text = if cli.json {
+                        serde_json::to_string_pretty(&snap).unwrap_or_default()
+                    } else {
+                        core::snapshot::format_snapshot_toml(&snap, !no_header)
+                    };
                     if cli.dry_run {
                         println!(
                             "{} would write {} packages to {}",
@@ -1429,7 +1506,7 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                             total,
                             path
                         );
-                    } else if let Err(e) = std::fs::write(path, &toml_text) {
+                    } else if let Err(e) = std::fs::write(path, &text) {
                         eprintln!("{} failed to write '{path}': {e}", "✗".red());
                         std::process::exit(1);
                     } else {
@@ -1516,6 +1593,18 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
     maybe_print_post_tx_diff(backend_ref, pre_installed).await;
 
     Ok(())
+}
+
+fn emit_json<T: serde::Serialize>(val: &T) {
+    match serde_json::to_string_pretty(val) {
+        Ok(s) => {
+            let _ = safe_println(&s);
+        }
+        Err(e) => {
+            eprintln!("{} failed to serialize json: {e}", "✗".red());
+            std::process::exit(1);
+        }
+    }
 }
 
 fn is_mutating_command(cmd: &Commands, dry_run: bool) -> bool {

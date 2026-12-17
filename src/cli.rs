@@ -120,6 +120,10 @@ pub struct Cli {
     #[arg(short = 'd', long, global = true)]
     pub dry_run: bool,
 
+    /// emit JSON output on read commands
+    #[arg(long, global = true)]
+    pub json: bool,
+
     /// show version info
     #[arg(short = 'V', long, action = clap::ArgAction::Version)]
     pub version: Option<bool>,

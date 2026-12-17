@@ -124,6 +124,22 @@ fn test_command_doctor_reports_health_and_respects_zero_exit() {
         .expect("Failed to run haj doctor --zero-exit");
     assert!(zero_out.status.success());
 
+    let json_doc = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+            "doctor",
+            "--zero-exit",
+        ])
+        .output()
+        .expect("Failed to run haj --json doctor");
+    assert!(json_doc.status.success());
+    let doc_val: serde_json::Value =
+        serde_json::from_slice(&json_doc.stdout).expect("valid json from haj --json doctor");
+    assert!(doc_val.get("checks").is_some());
+
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -215,6 +231,16 @@ fn test_command_dump_and_restore_roundtrip() {
     );
     let restore_stdout = String::from_utf8_lossy(&restore_out.stdout);
     assert!(restore_stdout.contains("already installed"));
+
+    let json_dump = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args(["--root", root.to_str().unwrap(), "--json", "dump"])
+        .output()
+        .expect("Failed to run haj --json dump");
+    assert!(json_dump.status.success());
+    let json_val: serde_json::Value =
+        serde_json::from_slice(&json_dump.stdout).expect("valid json from haj --json dump");
+    assert!(json_val.get("packages").is_some());
 
     let _ = fs::remove_dir_all(&root);
 }
