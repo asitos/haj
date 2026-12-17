@@ -13,6 +13,10 @@ fn test_cli_help() {
     assert!(stdout.contains("Usage:"));
     assert!(stdout.contains("Commands (alias):"));
     assert!(stdout.contains("install/add (i/a)"));
+    assert!(stdout.contains("doctor (check/diagnose)"));
+    assert!(stdout.contains("dump (backup/snapshot)"));
+    assert!(stdout.contains("restore (replay)"));
+    assert!(stdout.contains("--json"));
     assert!(stdout.contains("Options:"));
 }
 
@@ -135,6 +139,14 @@ fn test_cli_aliases() {
         "merge",
         "pkgbuild",
         "pb",
+        "doctor",
+        "check",
+        "diagnose",
+        "dump",
+        "backup",
+        "snapshot",
+        "restore",
+        "replay",
     ];
 
     for alias in aliases {

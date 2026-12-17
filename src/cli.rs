@@ -53,6 +53,9 @@ Commands (alias):
   \x1b[36;1mmark (m)\x1b[0m <pkg> [as exp|dep]     set or toggle package install reason
   \x1b[36;1mdiff (pn/merge)\x1b[0m                 interactively merge config files
   \x1b[36;1mpkgbuild (pb)\x1b[0m <pkg>             inspect PKGBUILD of an AUR package
+  \x1b[36;1mdoctor (check/diagnose)\x1b[0m         run system & backend health checks
+  \x1b[36;1mdump (backup/snapshot)\x1b[0m [path]   export explicit packages to TOML
+  \x1b[36;1mrestore (replay)\x1b[0m <path>         install missing packages from TOML
 
 Options:
 {options}
@@ -1026,7 +1029,7 @@ Usage: \x1b[36;1mhaj\x1b[0m [OPTIONS] <COMMAND>
 Core: tui (t), sync (up), jump (upgrade), add (i), rm (toss), s (find),
       show (info), ls (list), st (stats), h (history), o (orphan), c (clean)
 More: group, load, fetch, downgrade (sink), owns, files, locate, mark,
-      diff, pkgbuild (pb)
+      diff, pkgbuild (pb), doctor (check), dump, restore
 
 Options:
   -a, --aur        restrict to aur/external sources
@@ -1034,6 +1037,7 @@ Options:
   -y, --noconfirm  bypass confirmation prompts
   -n, --needed     skip up-to-date packages
   -d, --dry-run    preview without modifying the system
+      --json       emit json output on read commands
   -V, --version    show version info
   -h, --help       compact help ('--help' for full command list)
 
@@ -1119,6 +1123,20 @@ mod tests {
         assert_eq!(
             norm(&["haj", "install", "--", "from", "aur"]),
             vec!["haj", "install", "--", "from", "aur"]
+        );
+        assert_eq!(norm(&["haj", "check", "health"]), vec!["haj", "doctor"]);
+        assert_eq!(norm(&["haj", "system", "health"]), vec!["haj", "doctor"]);
+        assert_eq!(
+            norm(&["haj", "backup", "packages", "pkgs.toml"]),
+            vec!["haj", "backup", "pkgs.toml"]
+        );
+        assert_eq!(
+            norm(&["haj", "restore", "packages", "from", "pkgs.toml"]),
+            vec!["haj", "restore", "pkgs.toml"]
+        );
+        assert_eq!(
+            norm(&["haj", "restore", "from", "-"]),
+            vec!["haj", "restore", "-"]
         );
     }
 
