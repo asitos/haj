@@ -239,7 +239,7 @@ async fn installed_packages_map(
     let Ok(output) = apt_cmd_with_paths("dpkg-query", root, config)
         .args([
             "-W",
-            "-f=${binary:Package}\t${Version}\t${Status}\t${Installed-Size}\n",
+            "-f=${binary:Package}\t${Version}\t${Status}\t${Installed-Size}\t${binary:Summary}\n",
         ])
         .output()
         .await
@@ -469,7 +469,7 @@ impl PackageManager for AptBackend {
             .cmd("dpkg-query")
             .args([
                 "-W",
-                "-f=${binary:Package}\t${Version}\t${Status}\t${Installed-Size}\n",
+                "-f=${binary:Package}\t${Version}\t${Status}\t${Installed-Size}\t${binary:Summary}\n",
             ])
             .output()
             .await
@@ -1098,6 +1098,91 @@ impl PackageManager for AptBackend {
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
         Ok(stdout.lines().map(|s| s.to_string()).collect())
+    }
+
+    async fn list_remote_files(&self, package: &str) -> Result<Vec<String>, BackendError> {
+        let output = self
+            .cmd("apt-file")
+            .args(["list", "--", package])
+            .output()
+            .await
+            .map_err(|_| BackendError::NotSupported("apt-file is not installed".into()))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("cache is empty") || stderr.contains("apt-file update") {
+                return Ok(Vec::new());
+            }
+            if !stderr.trim().is_empty() {
+                return Err(crate::backend::apt::handle_apt_error(
+                    output.status.code().unwrap_or(1),
+                    stderr.to_string(),
+                ));
+            }
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(stdout.lines().map(|s| s.to_string()).collect())
+    }
+
+    async fn get_changelog(&self, package: &str) -> Result<String, BackendError> {
+        let output = self
+            .cmd("apt-get")
+            .args(["changelog", "--", package])
+            .output()
+            .await
+            .map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                BackendError::NotFound(format!("no changelog available for '{package}'"))
+            } else {
+                crate::backend::apt::handle_apt_error(output.status.code().unwrap_or(1), stderr)
+            });
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    async fn list_repo_packages(&self, repo: &str) -> Result<Vec<PackageModel>, BackendError> {
+        let idx_out = self
+            .cmd("apt-get")
+            .args([
+                "indextargets",
+                "--format",
+                "$(IDENTIFIER)\t$(SUITE)\t$(CODENAME)\t$(COMPONENT)\t$(FILENAME)",
+            ])
+            .output()
+            .await
+            .map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
+        if !idx_out.status.success() {
+            return Err(crate::backend::apt::handle_apt_error(
+                idx_out.status.code().unwrap_or(1),
+                String::from_utf8_lossy(&idx_out.stderr).to_string(),
+            ));
+        }
+        let files = parser::parse_apt_indextargets(&String::from_utf8_lossy(&idx_out.stdout), repo);
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let installed_map =
+            installed_packages_map(self.root.as_deref(), self.config.as_deref()).await;
+        let mut combined = String::new();
+        for file in files {
+            if let Ok(out) = self
+                .cmd("/usr/lib/apt/apt-helper")
+                .args(["cat-file", &file])
+                .output()
+                .await
+                && out.status.success()
+            {
+                combined.push_str(&String::from_utf8_lossy(&out.stdout));
+                combined.push('\n');
+            }
+        }
+        let mut pkgs = parser::parse_apt_dumpavail(&combined, &installed_map, &HashSet::new());
+        for p in &mut pkgs {
+            p.repo = repo.to_string();
+        }
+        pkgs.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(pkgs)
     }
 
     async fn locate_file(&self, query: &str) -> Result<Vec<String>, BackendError> {

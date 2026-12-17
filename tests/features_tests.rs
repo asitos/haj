@@ -309,3 +309,143 @@ fn test_command_dump_and_restore_roundtrip() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_command_query_files_changelog_and_repo_list() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!("haj_test_step4_queries_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let local_dir = root.join("var/lib/pacman/local");
+    let alpm_pkg = local_dir.join("ripgrep-14.1.0-1");
+    let sync_dir = root.join("var/lib/pacman/sync");
+    let repo_src = root.join("repo_src/ripgrep-14.1.0-1");
+    fs::create_dir_all(&alpm_pkg).unwrap();
+    fs::create_dir_all(&sync_dir).unwrap();
+    fs::create_dir_all(&repo_src).unwrap();
+    fs::write(local_dir.join("ALPM_DB_VERSION"), "9\n").unwrap();
+    fs::write(
+        alpm_pkg.join("desc"),
+        "%NAME%\nripgrep\n\n%VERSION%\n14.1.0-1\n\n%DESC%\nfast line grepper\n\n%ARCH%\nany\n\n%SIZE%\n4194304\n\n",
+    )
+    .unwrap();
+    fs::write(
+        repo_src.join("desc"),
+        "%NAME%\nripgrep\n\n%VERSION%\n14.1.0-1\n\n%DESC%\nfast line grepper\n\n%ARCH%\nany\n\n%CSIZE%\n1024\n\n%ISIZE%\n4194304\n\n",
+    )
+    .unwrap();
+    let tar_status = Command::new("tar")
+        .args([
+            "-czf",
+            sync_dir.join("extra.db").to_str().unwrap(),
+            "-C",
+            root.join("repo_src").to_str().unwrap(),
+            "ripgrep-14.1.0-1",
+        ])
+        .status()
+        .expect("Failed to create sync db tarball");
+    assert!(tar_status.success());
+
+    let cfg_path = root.join("pacman.conf");
+    fs::write(
+        &cfg_path,
+        "[options]\nArchitecture = auto\nSigLevel = Never\n\n[extra]\n",
+    )
+    .unwrap();
+
+    let mock_pacman = root.join("pacman");
+    fs::write(
+        &mock_pacman,
+        "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in\n    -Fl) printf 'ripgrep usr/bin/rg\\n' ; exit 0 ;;\n    -Qc) printf '2026-01-01 14.1.0 release\\n' ; exit 0 ;;\n    -Sl) printf 'extra ripgrep 14.1.0-1 [installed]\\n' ; exit 0 ;;\n    -Q) printf 'ripgrep 14.1.0-1\\n' ; exit 0 ;;\n    -Qi) printf 'Name            : ripgrep\\nVersion         : 14.1.0-1\\nDescription     : fast line grepper\\nInstalled Size  : 4.00 MiB\\n\\n' ; exit 0 ;;\n  esac\ndone\nexit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&mock_pacman, fs::Permissions::from_mode(0o755)).unwrap();
+    let path_env = format!("{}:{}", root.display(), std::env::var("PATH").unwrap_or_default());
+
+    let search_q = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "search",
+            "-Q",
+            "grepper",
+        ])
+        .output()
+        .unwrap();
+    assert!(search_q.status.success());
+    assert!(String::from_utf8_lossy(&search_q.stdout).contains("ripgrep"));
+
+    let list_q = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "list",
+            "-q",
+            "ripgrep",
+        ])
+        .output()
+        .unwrap();
+    assert!(list_q.status.success());
+    assert!(String::from_utf8_lossy(&list_q.stdout).contains("ripgrep"));
+
+    let list_repo = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--json",
+            "list",
+            "repo",
+            "extra",
+        ])
+        .output()
+        .unwrap();
+    assert!(list_repo.status.success());
+    let repo_json: serde_json::Value =
+        serde_json::from_slice(&list_repo.stdout).expect("valid json from list repo");
+    assert_eq!(repo_json.as_array().unwrap()[0]["name"], "ripgrep");
+
+    let files_r = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "files",
+            "-R",
+            "ripgrep",
+        ])
+        .output()
+        .unwrap();
+    assert!(files_r.status.success());
+    assert!(String::from_utf8_lossy(&files_r.stdout).contains("usr/bin/rg"));
+
+    let changelog = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--json",
+            "changelog",
+            "ripgrep",
+        ])
+        .output()
+        .unwrap();
+    assert!(changelog.status.success());
+    let cl_json: serde_json::Value =
+        serde_json::from_slice(&changelog.stdout).expect("valid json from changelog");
+    assert!(cl_json["changelog"].as_str().unwrap().contains("14.1.0 release"));
+
+    let _ = fs::remove_dir_all(&root);
+}

@@ -129,6 +129,11 @@ pub fn parse_dpkg_query_list(stdout: &str) -> Vec<PackageModel> {
                 .get(3)
                 .and_then(|s| s.trim().parse::<f64>().ok())
                 .map_or(0.0, |kib| kib / 1024.0);
+            let desc = parts
+                .get(4)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
             results.push(PackageModel {
                 name: strip_arch(parts[0]),
                 version: parts[1].to_string(),
@@ -136,11 +141,32 @@ pub fn parse_dpkg_query_list(stdout: &str) -> Vec<PackageModel> {
                 is_installed: true,
                 is_upgradable: false,
                 size_mb,
-                desc: None,
+                desc,
             });
         }
     }
     results
+}
+
+pub fn parse_apt_indextargets(stdout: &str, repo: &str) -> Vec<String> {
+    let target_lower = repo.to_lowercase();
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() >= 5
+                && cols[0] == "Packages"
+                && (cols[1].eq_ignore_ascii_case(&target_lower)
+                    || cols[2].eq_ignore_ascii_case(&target_lower)
+                    || cols[3].eq_ignore_ascii_case(&target_lower)
+                    || format!("{}/{}", cols[2], cols[3]).eq_ignore_ascii_case(&target_lower))
+            {
+                Some(cols[4].to_string())
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 pub fn parse_apt_dumpavail(
@@ -834,5 +860,32 @@ dash: /usr/bin/sh
             Some("libfoo")
         );
         assert_eq!(parse_dpkg_owner("diversion by foo from: /bar\n"), None);
+    }
+
+    #[test]
+    fn test_parse_dpkg_query_list_extracts_optional_desc_and_indextargets() {
+        let out = "htop:amd64\t3.3.0-1\tinstall ok installed\t512\tinteractive process viewer\nbash\t5.2\tinstall ok installed\t1024\t\n";
+        let pkgs = parse_dpkg_query_list(out);
+        assert_eq!(pkgs.len(), 2);
+        assert_eq!(
+            pkgs[0].desc.as_deref(),
+            Some("interactive process viewer")
+        );
+        assert_eq!(pkgs[1].desc, None);
+
+        let idx = "\
+Packages\tnoble-updates\tnoble\tuniverse\t/var/lib/apt/lists/noble-updates_universe_Packages
+Packages\tnoble\tnoble\tmain\t/var/lib/apt/lists/noble_main_Packages
+Sources\tnoble\tnoble\tmain\t/var/lib/apt/lists/noble_main_Sources
+";
+        assert_eq!(
+            parse_apt_indextargets(idx, "noble/main"),
+            vec!["/var/lib/apt/lists/noble_main_Packages"]
+        );
+        assert_eq!(
+            parse_apt_indextargets(idx, "universe"),
+            vec!["/var/lib/apt/lists/noble-updates_universe_Packages"]
+        );
+        assert!(parse_apt_indextargets(idx, "nonexistent").is_empty());
     }
 }

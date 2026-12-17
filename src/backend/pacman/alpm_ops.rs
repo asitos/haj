@@ -708,6 +708,34 @@ fn check_synced_native_updates_sync(
     Ok(collect_synced_updates_from_handle(&handle))
 }
 
+pub fn list_repo_packages(
+    repo: &str,
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<PackageModel>, BackendError> {
+    let handle = init_alpm_backend(root, config)?;
+    let localdb = handle.localdb();
+    let Some(db) = handle.syncdbs().iter().find(|d| d.name() == repo) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for pkg in db.pkgs() {
+        let local_pkg = localdb.pkg(pkg.name()).ok();
+        let is_upgradable =
+            local_pkg.is_some_and(|lp| pkg.version().as_str() != lp.version().as_str());
+        out.push(PackageModel {
+            name: pkg.name().to_string(),
+            version: pkg.version().to_string(),
+            repo: repo.to_string(),
+            is_installed: local_pkg.is_some(),
+            is_upgradable,
+            size_mb: pkg.isize() as f64 / 1_048_576.0,
+            desc: pkg.desc().map(str::to_string),
+        });
+    }
+    Ok(out)
+}
+
 pub async fn check_synced_native_updates(
     root: Option<&str>,
     config: Option<&str>,

@@ -990,8 +990,23 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
             }
         }
 
-        Commands::Search { query } => {
-            match backend_ref.search_filtered(&query, cli.repo, cli.aur).await {
+        Commands::Search { installed, query } => {
+            let search_res = if installed {
+                let q = query.to_lowercase();
+                backend_ref.list_installed().await.map(|pkgs| {
+                    pkgs.into_iter()
+                        .filter(|p| {
+                            p.name.to_lowercase().contains(&q)
+                                || p.desc
+                                    .as_deref()
+                                    .is_some_and(|d| d.to_lowercase().contains(&q))
+                        })
+                        .collect::<Vec<_>>()
+                })
+            } else {
+                backend_ref.search_filtered(&query, cli.repo, cli.aur).await
+            };
+            match search_res {
                 Ok(results) if cli.json => emit_json(&results),
                 Ok(results) if results.is_empty() => {
                     println!(
@@ -1120,15 +1135,41 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
             }
         },
 
-        Commands::Files { package } => match backend_ref.list_files(&package).await {
-            Ok(files) if cli.json => emit_json(&files),
-            Ok(files) => {
-                for file in files {
-                    if !safe_println(&file) {
-                        break;
+        Commands::Files { remote, package } => {
+            let res = if remote {
+                backend_ref.list_remote_files(&package).await
+            } else {
+                backend_ref.list_files(&package).await
+            };
+            match res {
+                Ok(files) if cli.json => emit_json(&files),
+                Ok(files) => {
+                    for file in files {
+                        if !safe_println(&file) {
+                            break;
+                        }
                     }
                 }
+                Err(e) => {
+                    eprintln!("{} {}", "✗".red(), e);
+                    std::process::exit(1);
+                }
             }
+        }
+
+        Commands::Changelog { package } => match backend_ref.get_changelog(&package).await {
+            Ok(text) if cli.json => {
+                #[derive(serde::Serialize)]
+                struct ChangelogJson<'a> {
+                    package: &'a str,
+                    changelog: &'a str,
+                }
+                emit_json(&ChangelogJson {
+                    package: &package,
+                    changelog: &text,
+                });
+            }
+            Ok(text) => print_or_page(&text),
             Err(e) => {
                 eprintln!("{} {}", "✗".red(), e);
                 std::process::exit(1);
@@ -1250,16 +1291,71 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
             explicit,
             deps,
             foreign,
+            query,
             filter,
+            target,
         } => {
+            let q_lower = query.as_deref().map(str::to_lowercase);
+            let matches_query = |name: &str, desc: Option<&str>| -> bool {
+                match q_lower.as_deref() {
+                    None => true,
+                    Some(q) => {
+                        name.to_lowercase().contains(q)
+                            || desc.is_some_and(|d| d.to_lowercase().contains(q))
+                    }
+                }
+            };
             match filter.as_deref() {
+                Some("repo") => {
+                    let Some(repo_name) = target.as_deref() else {
+                        eprintln!("{} usage: haj list repo <repository>", "✗".red());
+                        std::process::exit(1);
+                    };
+                    match backend_ref.list_repo_packages(repo_name).await {
+                        Ok(mut pkgs) => {
+                            pkgs.retain(|p| matches_query(&p.name, p.desc.as_deref()));
+                            if cli.json {
+                                emit_json(&pkgs);
+                                return Ok(());
+                            }
+                            for pkg in &pkgs {
+                                let name_colored = styled_name(pkg);
+                                let repo_colored = styled_repo(pkg);
+                                if !safe_println(&format!(
+                                    "  {:<35} {:<25} {}",
+                                    name_colored,
+                                    pkg.version.clone().dim(),
+                                    repo_colored
+                                )) {
+                                    break;
+                                }
+                            }
+                            let _ = safe_println(&format!(
+                                "\n{} {} packages in '{}'.",
+                                "✓".green(),
+                                pkgs.len().to_string().bold(),
+                                repo_name
+                            ));
+                        }
+                        Err(e) => {
+                            eprintln!("{} {}", "✗".red(), e);
+                            std::process::exit(1);
+                        }
+                    }
+                    return Ok(());
+                }
                 Some("orphans" | "orphan") => {
                     match backend_ref.list_orphans().await {
-                        Ok(orphans) if cli.json => emit_json(&orphans),
-                        Ok(orphans) if orphans.is_empty() => {
-                            println!("{} no orphaned packages found.", "✓".green());
-                        }
-                        Ok(orphans) => {
+                        Ok(mut orphans) => {
+                            orphans.retain(|p| matches_query(&p.name, p.desc.as_deref()));
+                            if cli.json {
+                                emit_json(&orphans);
+                                return Ok(());
+                            }
+                            if orphans.is_empty() {
+                                println!("{} no orphaned packages found.", "✓".green());
+                                return Ok(());
+                            }
                             for pkg in &orphans {
                                 if !safe_println(&format!(
                                     "  {:<35} {:<25} {:.2} mb",
@@ -1283,7 +1379,10 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                         Vec::new()
                     } else {
                         match backend_ref.check_native_updates().await {
-                            Ok(u) => filter_ignored_updates(u, &cli.ignore),
+                            Ok(u) => filter_ignored_updates(u, &cli.ignore)
+                                .into_iter()
+                                .filter(|(n, _, _)| matches_query(n, None))
+                                .collect(),
                             Err(e) => {
                                 eprintln!("{} failed to check native updates: {e}", "✗".red());
                                 std::process::exit(1);
@@ -1294,7 +1393,10 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                         Vec::new()
                     } else {
                         match backend_ref.check_external_updates().await {
-                            Ok(u) => filter_ignored_updates(u, &cli.ignore),
+                            Ok(u) => filter_ignored_updates(u, &cli.ignore)
+                                .into_iter()
+                                .filter(|(n, _, _)| matches_query(n, None))
+                                .collect(),
                             Err(e) => {
                                 eprintln!("{} failed to check external updates: {e}", "✗".red());
                                 std::process::exit(1);
@@ -1345,7 +1447,7 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                     if !matches!(f, "explicit" | "deps" | "dep" | "auto" | "aur" | "foreign") =>
                 {
                     eprintln!(
-                        "{} unknown filter '{}'; expected explicit, deps, aur, orphans, or updates.",
+                        "{} unknown filter '{}'; expected explicit, deps, aur, orphans, updates, or repo.",
                         "✗".red(),
                         f
                     );
@@ -1362,8 +1464,12 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                 .list_installed_filtered(explicit, deps, foreign)
                 .await
             {
-                Ok(pkgs) if cli.json => emit_json(&pkgs),
-                Ok(pkgs) => {
+                Ok(mut pkgs) => {
+                    pkgs.retain(|p| matches_query(&p.name, p.desc.as_deref()));
+                    if cli.json {
+                        emit_json(&pkgs);
+                        return Ok(());
+                    }
                     for pkg in &pkgs {
                         let name_colored = styled_name(pkg);
                         let repo_colored = styled_repo(pkg);

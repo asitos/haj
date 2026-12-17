@@ -995,6 +995,65 @@ impl PackageManager for PacmanBackend {
             .await
     }
 
+    async fn list_remote_files(&self, package: &str) -> Result<Vec<String>, BackendError> {
+        let mut cmd = tokio::process::Command::new("pacman");
+        cmd.env("LC_ALL", "C").arg("-Fl");
+        if let Some(ref cfg) = self.config {
+            cmd.args(["--config", cfg]);
+        }
+        if let Some(ref root) = self.root {
+            cmd.args(["--root", root]);
+        }
+        let output = cmd
+            .args(["--", package])
+            .output()
+            .await
+            .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+        classify_locate_output(
+            output.status.success(),
+            output.status.code().unwrap_or(1),
+            &String::from_utf8_lossy(&output.stdout),
+            &String::from_utf8_lossy(&output.stderr),
+        )
+    }
+
+    async fn get_changelog(&self, package: &str) -> Result<String, BackendError> {
+        let mut cmd = tokio::process::Command::new("pacman");
+        cmd.env("LC_ALL", "C").arg("-Qc");
+        if let Some(ref cfg) = self.config {
+            cmd.args(["--config", cfg]);
+        }
+        if let Some(ref root) = self.root {
+            cmd.args(["--root", root]);
+        }
+        let output = cmd
+            .args(["--", package])
+            .output()
+            .await
+            .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(BackendError::NotFound(if stderr.is_empty() {
+                format!("no changelog found for '{package}'")
+            } else {
+                stderr
+            }));
+        }
+        if stdout.trim().is_empty() {
+            return Err(BackendError::NotFound(format!(
+                "package '{package}' has no changelog"
+            )));
+        }
+        Ok(stdout)
+    }
+
+    async fn list_repo_packages(&self, repo: &str) -> Result<Vec<PackageModel>, BackendError> {
+        let repo_owned = repo.to_string();
+        self.run_blocking(move |root, config| ops::list_repo_packages(&repo_owned, root, config))
+            .await
+    }
+
     async fn locate_file(&self, file: &str) -> Result<Vec<String>, BackendError> {
         let mut cmd = tokio::process::Command::new("pacman");
         cmd.env("LC_ALL", "C").arg("-F");

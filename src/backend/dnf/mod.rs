@@ -641,6 +641,63 @@ impl PackageManager for DnfBackend {
         Ok(stdout.lines().map(str::to_string).collect())
     }
 
+    async fn list_remote_files(&self, package: &str) -> Result<Vec<String>, BackendError> {
+        let output = self
+            .cmd()
+            .args(["repoquery", "-l", package])
+            .output()
+            .await
+            .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+        if !output.status.success() {
+            return Err(BackendError::ExecutionError(
+                output.status.code().unwrap_or(1),
+                String::from_utf8_lossy(&output.stderr).to_string(),
+            ));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(stdout.lines().map(str::to_string).collect())
+    }
+
+    async fn get_changelog(&self, package: &str) -> Result<String, BackendError> {
+        let output = self
+            .cmd()
+            .args(["changelog", package])
+            .output()
+            .await
+            .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+        if !output.status.success() {
+            return Err(BackendError::ExecutionError(
+                output.status.code().unwrap_or(1),
+                String::from_utf8_lossy(&output.stderr).to_string(),
+            ));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    async fn list_repo_packages(&self, repo: &str) -> Result<Vec<PackageModel>, BackendError> {
+        let inst = self.installed_rpm_map().await.unwrap_or_default();
+        let installed_names: HashSet<String> = inst.keys().cloned().collect();
+        let out = self
+            .cmd()
+            .args([
+                "repoquery",
+                "--repo",
+                repo,
+                "--qf",
+                "%{name}\t%{epoch}:%{version}-%{release}\t%{reponame}\t%{size}\t%{summary}\n",
+            ])
+            .output()
+            .await
+            .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+        if !out.status.success() {
+            return Ok(Vec::new());
+        }
+        Ok(parser::parse_dnf4_repoquery(
+            &String::from_utf8_lossy(&out.stdout),
+            &installed_names,
+        ))
+    }
+
     async fn locate_file(&self, file: &str) -> Result<Vec<String>, BackendError> {
         let output = self
             .cmd()

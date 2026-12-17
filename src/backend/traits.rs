@@ -391,7 +391,22 @@ pub trait PackageManager: Send + Sync {
 
     async fn owns_file(&self, path: &str) -> Result<Option<PackageModel>, BackendError>;
     async fn list_files(&self, package: &str) -> Result<Vec<String>, BackendError>;
+    async fn list_remote_files(&self, _package: &str) -> Result<Vec<String>, BackendError> {
+        Err(BackendError::NotSupported(
+            "remote file listing is not supported by this backend.".into(),
+        ))
+    }
     async fn locate_file(&self, file: &str) -> Result<Vec<String>, BackendError>;
+    async fn get_changelog(&self, _package: &str) -> Result<String, BackendError> {
+        Err(BackendError::NotSupported(
+            "package changelog is not supported by this backend.".into(),
+        ))
+    }
+    async fn list_repo_packages(&self, _repo: &str) -> Result<Vec<PackageModel>, BackendError> {
+        Err(BackendError::NotSupported(
+            "per-repository package listing is not supported by this backend.".into(),
+        ))
+    }
 
     fn build_clean(&self) -> Result<CommandPlan, BackendError>;
     fn build_clean_keep(&self, _keep: usize) -> Result<CommandPlan, BackendError> {

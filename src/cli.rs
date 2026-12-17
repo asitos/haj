@@ -301,13 +301,19 @@ Arguments:
   <query>  the search term to query
 
 Options:
+  -Q, --installed      search only locally installed packages
   -a, --aur            restrict operations to the aur
   -r, --repo           restrict operations to arch repositories
       --from <SOURCE>  restrict operations to 'aur' or 'repo'
   -v, --verbose        enable verbose debug logging
   -h, --help           print help"
     )]
-    Search { query: String },
+    Search {
+        /// Search only locally installed packages
+        #[arg(short = 'Q', long)]
+        installed: bool,
+        query: String,
+    },
 
     #[command(
         aliases = ["info", "about", "describe"],
@@ -354,25 +360,28 @@ Options:
         help_template = "\
 \x1b[36;1mhaj list (alias: ls)\x1b[0m
 
-Usage: haj list [OPTIONS] [filter]
+Usage: haj list [OPTIONS] [filter] [target]
 
 Description:
-  list installed packages or query subsets (explicit, deps, aur, orphans, updates)
+  list installed packages, updates, or repository contents
 
 Examples:
   haj list explicit
-  haj list aur
   haj list updates
+  haj list repo core
+  haj list -q python
 
 Arguments:
-  [filter]        optional filter word (explicit|deps|aur|foreign|orphans|updates)
+  [filter]             explicit|deps|aur|foreign|orphans|updates|repo
+  [target]             repository name when filter is 'repo'
 
 Options:
-  -e, --explicit  show only packages installed explicitly
-  -p, --deps      show only packages installed as dependencies
-  -f, --foreign   show only foreign/AUR packages
-  -v, --verbose   enable verbose debug logging
-  -h, --help      print help"
+  -e, --explicit       show only packages installed explicitly
+  -p, --deps           show only packages installed as dependencies
+  -f, --foreign        show only foreign/AUR packages
+  -q, --query <QUERY>  filter listed packages by name or description
+  -v, --verbose        enable verbose debug logging
+  -h, --help           print help"
     )]
     List {
         /// show only packages installed explicitly
@@ -384,8 +393,13 @@ Options:
         /// show only foreign/aur packages
         #[arg(short = 'f', long)]
         foreign: bool,
-        /// natural filter keyword (explicit|deps|aur|foreign|orphans|updates)
+        /// filter results by substring match
+        #[arg(short = 'q', long, value_name = "QUERY")]
+        query: Option<String>,
+        /// natural filter keyword (explicit|deps|aur|foreign|orphans|updates|repo)
         filter: Option<String>,
+        /// target name when filter is 'repo'
+        target: Option<String>,
     },
 
     #[command(
@@ -564,16 +578,41 @@ Options:
 Usage: haj files [OPTIONS] <package>
 
 Description:
-  list all files installed by a specific package ('haj list files <pkg>')
+  list all files owned by an installed or remote package
 
 Arguments:
   <package>  the name of the package
 
 Options:
+  -R, --remote   query remote repository files (pacman -Fl / apt-file list)
   -v, --verbose  enable verbose debug logging
   -h, --help     print help"
     )]
-    Files { package: String },
+    Files {
+        /// Query remote repository file list instead of local installed files
+        #[arg(short = 'R', long)]
+        remote: bool,
+        package: String,
+    },
+
+    #[command(
+        alias = "cl",
+        help_template = "\
+\x1b[36;1mhaj changelog (alias: cl)\x1b[0m
+
+Usage: haj changelog [OPTIONS] <package>
+
+Description:
+  display package changelog entries
+
+Arguments:
+  <package>  the package name to inspect
+
+Options:
+  -v, --verbose  enable verbose debug logging
+  -h, --help     print help"
+    )]
+    Changelog { package: String },
 
     #[command(
         alias = "l",
@@ -874,6 +913,8 @@ const KNOWN_VERBS: &[&str] = &[
     "snapshot",
     "restore",
     "replay",
+    "changelog",
+    "cl",
     "shell",
     "sh",
     "repl",
@@ -898,13 +939,15 @@ fn takes_flag_value(arg: &str) -> bool {
             | "--keep"
             | "-t"
             | "--release"
+            | "-q"
+            | "--query"
     ) {
         return true;
     }
     !arg.starts_with("--")
         && arg.starts_with('-')
         && arg.len() > 2
-        && matches!(arg.as_bytes().last(), Some(b'i' | b'c' | b'l' | b'k' | b't'))
+        && matches!(arg.as_bytes().last(), Some(b'i' | b'c' | b'l' | b'k' | b't' | b'q'))
 }
 
 /// Rewrites natural English command phrases into canonical CLI tokens before Clap parsing,

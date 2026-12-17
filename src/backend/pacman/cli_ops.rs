@@ -1186,6 +1186,38 @@ pub async fn check_synced_native_updates(
     )
 }
 
+pub fn list_repo_packages(
+    repo: &str,
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<PackageModel>, BackendError> {
+    let out = pacman_output(&["-Sl", repo], root, config)?;
+    if !out.status.success() {
+        return Ok(Vec::new());
+    }
+    let local_out = pacman_output(&["-Q"], root, config)?;
+    let mut local_map = HashMap::new();
+    if local_out.status.success() {
+        for line in String::from_utf8_lossy(&local_out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(n), Some(v)) = (parts.next(), parts.next()) {
+                local_map.insert(
+                    n.to_string(),
+                    PackageModel {
+                        name: n.to_string(),
+                        version: v.to_string(),
+                        repo: "local".to_string(),
+                        is_installed: true,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+    }
+    let (pkgs, _, _) = parse_sl_packages(&String::from_utf8_lossy(&out.stdout), &local_map);
+    Ok(pkgs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
