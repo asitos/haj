@@ -162,7 +162,11 @@ fn tx_options_from_cli(cli: &Cli, noconfirm: bool) -> crate::backend::TxOptions 
     }
 }
 
-async fn run_orphan_sweep(backend_ref: &dyn crate::backend::traits::PackageManager, cli: &Cli) {
+async fn run_orphan_sweep(
+    backend_ref: &dyn crate::backend::traits::PackageManager,
+    cli: &Cli,
+    purge: bool,
+) {
     match backend_ref.list_orphans().await {
         Ok(orphans) => {
             if orphans.is_empty() {
@@ -193,7 +197,9 @@ async fn run_orphan_sweep(backend_ref: &dyn crate::backend::traits::PackageManag
                 return;
             }
 
-            match backend_ref.build_clean_orphans_with_opts(&tx_options_from_cli(cli, true)) {
+            let mut opts = tx_options_from_cli(cli, true);
+            opts.purge = purge;
+            match backend_ref.build_clean_orphans_with_opts(&opts) {
                 Ok(plan) => {
                     crate::core::process::execute_or_exit(
                         &plan,
@@ -426,7 +432,7 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
             commands::process_installation(pkgs_to_install, backend_ref, &cli).await;
         }
 
-        Commands::Remove { packages } => {
+        Commands::Remove { purge, packages } => {
             if !cli.noconfirm && !cli.dry_run {
                 println!("{}", "targets to remove:".bold().white());
                 for p in &packages {
@@ -440,7 +446,9 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
             }
 
             let pkgs: Vec<&str> = packages.iter().map(|s| s.as_str()).collect();
-            match backend_ref.build_remove_with_opts(&pkgs, &tx_options_from_cli(&cli, true)) {
+            let mut opts = tx_options_from_cli(&cli, true);
+            opts.purge = purge;
+            match backend_ref.build_remove_with_opts(&pkgs, &opts) {
                 Ok(plan) => {
                     crate::core::process::execute_or_exit(
                         &plan,
@@ -818,9 +826,13 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
             }
         }
 
-        Commands::Clean { target, keep } => {
+        Commands::Clean {
+            target,
+            keep,
+            purge,
+        } => {
             if matches!(target.as_deref(), Some("orphans" | "orphan")) {
-                run_orphan_sweep(backend_ref, &cli).await;
+                run_orphan_sweep(backend_ref, &cli, purge).await;
                 maybe_print_post_tx_diff(backend_ref, pre_installed).await;
                 return Ok(());
             }
@@ -993,7 +1005,7 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
             }
         },
 
-        Commands::Orphan => run_orphan_sweep(backend_ref, &cli).await,
+        Commands::Orphan { purge } => run_orphan_sweep(backend_ref, &cli, purge).await,
 
         Commands::Owns { file_path } => match backend_ref.owns_file(&file_path).await {
             Ok(Some(pkg)) if cli.json => emit_json(&pkg),
@@ -1628,7 +1640,7 @@ fn is_mutating_command(cmd: &Commands, dry_run: bool) -> bool {
         | Commands::Upgrade { .. }
         | Commands::Downgrade { .. }
         | Commands::Load { .. }
-        | Commands::Orphan
+        | Commands::Orphan { .. }
         | Commands::Group { .. }
         | Commands::Restore { .. } => true,
         Commands::Clean { target, .. } => matches!(target.as_deref(), Some("orphans" | "orphan")),

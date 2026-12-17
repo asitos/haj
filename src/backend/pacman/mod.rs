@@ -557,7 +557,8 @@ impl PackageManager for PacmanBackend {
         packages: &[&str],
         opts: &TxOptions,
     ) -> Result<CommandPlan, BackendError> {
-        let mut args = vec!["-Rs".to_string(), "--noconfirm".to_string()];
+        let flag = if opts.purge { "-Rns" } else { "-Rs" };
+        let mut args = vec![flag.to_string(), "--noconfirm".to_string()];
         args.extend(packages.iter().map(|s| s.to_string()));
         let merged = self.merge_opts(Some(opts));
         Ok(pacman_plan(args, Some(&merged), false))
@@ -1388,5 +1389,22 @@ mod tests {
             classify_locate_output(false, 1, "", "error: failed to initialize alpm library\n")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn test_pacman_purge_flag_in_remove_plan() {
+        let backend = PacmanBackend::default();
+        let rm = backend.build_remove(&["htop"]).unwrap();
+        assert_eq!(rm.args[0], "-Rs");
+        let purge = backend
+            .build_remove_with_opts(
+                &["htop"],
+                &TxOptions {
+                    purge: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(purge.args[0], "-Rns");
     }
 }

@@ -200,6 +200,7 @@ Arguments:
   <packages>...  list of packages to remove
 
 Options:
+  -P, --purge          also delete package configuration files
   -y, --noconfirm      bypass all confirmation prompts
       --root <PATH>    specify an alternate installation root
   -v, --verbose        enable verbose debug logging
@@ -207,6 +208,9 @@ Options:
   -h, --help           print help"
     )]
     Remove {
+        /// Delete package configuration files along with packages
+        #[arg(short = 'P', long)]
+        purge: bool,
         #[arg(required = true)]
         packages: Vec<String>,
     },
@@ -453,6 +457,7 @@ Arguments:
 
 Options:
   -k, --keep <KEEP>  number of package versions to keep in cache [default: 3]
+  -P, --purge        also delete configuration files when cleaning orphans
   -y, --noconfirm    bypass all confirmation prompts
   -d, --dry-run      preview a command without modifying the system
   -v, --verbose      enable verbose debug logging
@@ -464,6 +469,9 @@ Options:
         /// number of package versions to keep in cache
         #[arg(short = 'k', long, default_value_t = 3)]
         keep: usize,
+        /// delete package configuration files when cleaning orphans
+        #[arg(short = 'P', long)]
+        purge: bool,
     },
 
     #[command(
@@ -477,12 +485,17 @@ Description:
   detect and optionally remove orphaned package dependencies
 
 Options:
+  -P, --purge      also delete package configuration files
   -y, --noconfirm  bypass all confirmation prompts
   -d, --dry-run    preview a command without modifying the system
   -v, --verbose    enable verbose debug logging
   -h, --help       print help"
     )]
-    Orphan,
+    Orphan {
+        /// Delete configuration files along with orphaned packages
+        #[arg(short = 'P', long)]
+        purge: bool,
+    },
 
     #[command(
         aliases = ["ow", "owner", "which"],

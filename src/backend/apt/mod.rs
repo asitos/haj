@@ -682,7 +682,8 @@ impl PackageManager for AptBackend {
         opts: &TxOptions,
     ) -> Result<CommandPlan, BackendError> {
         let merged = self.merge_opts(Some(opts));
-        let mut args = vec!["remove".to_string(), "--auto-remove".to_string()];
+        let sub = if merged.purge { "purge" } else { "remove" };
+        let mut args = vec![sub.to_string(), "--auto-remove".to_string()];
         if merged.noconfirm {
             args.push("-y".to_string());
         }
@@ -789,6 +790,9 @@ impl PackageManager for AptBackend {
     fn build_clean_orphans_with_opts(&self, opts: &TxOptions) -> Result<CommandPlan, BackendError> {
         let merged = self.merge_opts(Some(opts));
         let mut args = vec!["autoremove".to_string()];
+        if merged.purge {
+            args.push("--purge".to_string());
+        }
         if merged.noconfirm {
             args.push("-y".to_string());
         }
@@ -1306,6 +1310,25 @@ mod tests {
         assert!(up.args.contains(&"--with-new-pkgs".to_string()));
         let rm = backend.build_remove(&["htop"]).unwrap();
         assert!(rm.args.contains(&"--auto-remove".to_string()));
+        let purge = backend
+            .build_remove_with_opts(
+                &["htop"],
+                &TxOptions {
+                    noconfirm: true,
+                    purge: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(purge.args[0], "purge");
+        let purge_orphans = backend
+            .build_clean_orphans_with_opts(&TxOptions {
+                noconfirm: true,
+                purge: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(purge_orphans.args.contains(&"--purge".to_string()));
 
         let plans = vec![
             backend.build_install(&["htop"]).unwrap(),
