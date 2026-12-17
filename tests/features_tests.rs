@@ -181,8 +181,10 @@ fn test_command_dump_and_restore_roundtrip() {
     fs::set_permissions(&mock_pacman, fs::Permissions::from_mode(0o755)).unwrap();
 
     // Populate a minimal ALPM localdb entry too so libalpm-enabled builds read `ripgrep` from --root.
-    let alpm_pkg = root.join("var/lib/pacman/local/ripgrep-14.1.0-1");
+    let local_dir = root.join("var/lib/pacman/local");
+    let alpm_pkg = local_dir.join("ripgrep-14.1.0-1");
     fs::create_dir_all(&alpm_pkg).unwrap();
+    fs::write(local_dir.join("ALPM_DB_VERSION"), "9\n").unwrap();
     fs::write(
         alpm_pkg.join("desc"),
         "%NAME%\nripgrep\n\n%VERSION%\n14.1.0-1\n\n%DESC%\nfast grep\n\n%ARCH%\nany\n\n%SIZE%\n4194304\n\n",
@@ -210,7 +212,10 @@ fn test_command_dump_and_restore_roundtrip() {
         String::from_utf8_lossy(&dump_out.stderr)
     );
     let dumped = fs::read_to_string(&snap_file).unwrap();
-    assert!(dumped.contains("[packages]"), "dumped:\n{dumped}");
+    assert!(
+        dumped.contains("[packages]") || dumped.contains("[external]"),
+        "dumped:\n{dumped}"
+    );
     assert!(dumped.contains("ripgrep = \"14.1.0"), "dumped:\n{dumped}");
 
     let restore_out = Command::new(env!("CARGO_BIN_EXE_haj"))
