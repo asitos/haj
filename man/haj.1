@@ -84,6 +84,15 @@ Launch configuration merge tool (\fBpacdiff\fR on pacman backends, honoring \fBD
 \fBpkgbuild\fR (\fBpb\fR) \fIpkg\fR
 Fetch and open an AUR package's \fIPKGBUILD\fR in your configured editor.
 .TP
+\fBdoctor\fR (\fBcheck\fR, \fBdiagnose\fR) [\fB\-\-zero\-exit\fR]
+Run read\-only diagnostics on privilege escalation, active lock files, sync freshness, and backend database/dependency health.
+.TP
+\fBdump\fR (\fBbackup\fR, \fBsnapshot\fR) [\fB\-\-no\-header\fR] [\fIoutput_path\fR]
+Export explicitly installed packages into a portable TOML manifest (written to stdout or \fB\-\fR by default).
+.TP
+\fBrestore\fR (\fBreplay\fR) \fIinput_path\fR
+Install missing packages from a TOML manifest created by \fBhaj dump\fR (or read from stdin with \fB\-\fR).
+.TP
 \fBcompletions\fR \fIshell\fR
 Print shell completion script (\fBbash\fR, \fBzsh\fR, \fBfish\fR).
 .TP
@@ -112,6 +121,23 @@ Equivalent to \fBhaj downgrade bash 5.2.026\-1\fR.
 .TP
 .B haj mark vim as dep
 Equivalent to \fBhaj mark vim dep\fR.
+.TP
+.B haj check health
+.TQ
+.B haj check system
+.TQ
+.B haj system health
+Equivalent to \fBhaj doctor\fR.
+.TP
+.B haj dump packages
+.TQ
+.B haj backup packages packages.toml
+Equivalent to \fBhaj dump\fR and \fBhaj backup packages.toml\fR.
+.TP
+.B haj restore packages from packages.toml
+.TQ
+.B haj restore from \-
+Equivalent to \fBhaj restore packages.toml\fR and \fBhaj restore \-\fR.
 .TP
 .B haj \fIquery...\fR
 Any unrecognized words trigger an interactive search\-and\-install prompt.
@@ -146,6 +172,9 @@ Enable verbose subprocess output.
 .TP
 \fB\-d\fR, \fB\-\-dry\-run\fR
 Preview commands and target changes without modifying the system.
+.TP
+\fB\-\-json\fR
+Emit JSON output on read\-only commands (\fBsearch\fR, \fBshow\fR, \fBlist\fR, \fBstats\fR, \fBhistory\fR, \fBowns\fR, \fBfiles\fR, \fBlocate\fR, \fBdoctor\fR, \fBdump\fR).
 .TP
 \fB\-V\fR, \fB\-\-version\fR
 Print version information and exit.
@@ -211,6 +240,12 @@ Find package owning a binary:
 .TP
 Clean package cache keeping 2 recent versions:
 \fBhaj clean cache \-k 2\fR
+.TP
+Check system and backend health diagnostics:
+\fBhaj doctor\fR
+.TP
+Export and restore an explicit package manifest:
+\fBhaj dump packages.toml && haj restore packages.toml\fR
 .SH SEE ALSO
 .BR pacman (8),
 .BR apt-get (8),
