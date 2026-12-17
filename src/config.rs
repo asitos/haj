@@ -83,7 +83,7 @@ enum TomlScalar {
     Str(String),
 }
 
-fn strip_toml_comment(line: &str) -> &str {
+pub(crate) fn strip_toml_comment(line: &str) -> &str {
     let mut in_double = false;
     let mut in_single = false;
     let mut escaped = false;
@@ -148,6 +148,13 @@ fn parse_toml_scalar(raw: &str) -> Result<TomlScalar, String> {
         return Ok(TomlScalar::Str(inner.to_string()));
     }
     Err(format!("invalid config value: {val}"))
+}
+
+pub(crate) fn parse_toml_string(raw: &str) -> Result<String, String> {
+    match parse_toml_scalar(raw)? {
+        TomlScalar::Str(s) => Ok(s),
+        TomlScalar::Bool(_) => Err("expected quoted string".to_string()),
+    }
 }
 
 fn expect_bool(v: TomlScalar, key: &str) -> Result<bool, String> {

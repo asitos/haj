@@ -126,3 +126,95 @@ fn test_command_doctor_reports_health_and_respects_zero_exit() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_command_dump_and_restore_roundtrip() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!("haj_test_snapshot_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+
+    // Mock apt-get / dpkg-query / apt-mark so this roundtrip runs independently of host distro.
+    let mock_dpkg_query = root.join("dpkg-query");
+    fs::write(
+        &mock_dpkg_query,
+        "#!/bin/sh\nprintf 'ripgrep\\t14.1.0\\tinstall ok installed\\t4096\\n'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&mock_dpkg_query, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mock_apt_mark = root.join("apt-mark");
+    fs::write(&mock_apt_mark, "#!/bin/sh\nprintf 'ripgrep\\n'\n").unwrap();
+    fs::set_permissions(&mock_apt_mark, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mock_apt_get = root.join("apt-get");
+    fs::write(&mock_apt_get, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&mock_apt_get, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Empty mock PATH except our temp root + system coreutils? Just prepend root; if pacman absent, apt wins.
+    // To force deterministic backend even on Arch, use PATH without /usr/bin/pacman or with mock apt tools:
+    // Actually if host has /usr/bin/pacman, detect_backend checks PATH first, then /usr/bin/pacman.
+    // So provide mock pacman as well so output works cleanly on both Arch and Ubuntu!
+    let mock_pacman = root.join("pacman");
+    fs::write(
+        &mock_pacman,
+        "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in\n    -Qmq) exit 0 ;;\n    -Qi) printf 'Name            : ripgrep\\nVersion         : 14.1.0-1\\nDescription     : fast grep\\nInstalled Size  : 4.00 MiB\\nInstall Reason  : Explicitly installed\\n\\n' ; exit 0 ;;\n    -Qq) printf 'ripgrep\\n' ; exit 0 ;;\n    -Q) printf 'ripgrep 14.1.0-1\\n' ; exit 0 ;;\n  esac\ndone\nexit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&mock_pacman, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Populate a minimal ALPM localdb entry too so libalpm-enabled builds read `ripgrep` from --root.
+    let alpm_pkg = root.join("var/lib/pacman/local/ripgrep-14.1.0-1");
+    fs::create_dir_all(&alpm_pkg).unwrap();
+    fs::write(
+        alpm_pkg.join("desc"),
+        "%NAME%\nripgrep\n\n%VERSION%\n14.1.0-1\n\n%DESC%\nfast grep\n\n%ARCH%\nany\n\n%SIZE%\n4194304\n\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("var/lib/pacman/sync")).unwrap();
+
+    let path_env = format!("{}:{}", root.display(), std::env::var("PATH").unwrap_or_default());
+    let snap_file = root.join("packages.toml");
+
+    let dump_out = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "dump",
+            "--no-header",
+            snap_file.to_str().unwrap(),
+        ])
+        .output()
+        .expect("Failed to run haj dump");
+    assert!(
+        dump_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&dump_out.stderr)
+    );
+    let dumped = fs::read_to_string(&snap_file).unwrap();
+    assert!(dumped.contains("[packages]"), "dumped:\n{dumped}");
+    assert!(dumped.contains("ripgrep = \"14.1.0"), "dumped:\n{dumped}");
+
+    let restore_out = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "restore",
+            "--dry-run",
+            snap_file.to_str().unwrap(),
+        ])
+        .output()
+        .expect("Failed to run haj restore");
+    assert!(
+        restore_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&restore_out.stderr)
+    );
+    let restore_stdout = String::from_utf8_lossy(&restore_out.stdout);
+    assert!(restore_stdout.contains("already installed"));
+
+    let _ = fs::remove_dir_all(&root);
+}

@@ -6,6 +6,7 @@ pub mod downgrade;
 pub mod package;
 pub mod pacman;
 pub mod process;
+pub mod snapshot;
 pub mod ui;
 
 use crossterm::style::Stylize;

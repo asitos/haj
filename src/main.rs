@@ -1388,6 +1388,120 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                 std::process::exit(1);
             }
         }
+
+        Commands::Dump {
+            no_header,
+            output_path,
+        } => {
+            let explicit = match backend_ref.list_installed_filtered(true, false, false).await {
+                Ok(pkgs) => pkgs,
+                Err(e) => {
+                    eprintln!("{} {}", "✗".red(), e);
+                    std::process::exit(1);
+                }
+            };
+            let snap = core::snapshot::build_snapshot(
+                backend_ref.name(),
+                explicit,
+                cli.repo,
+                cli.aur,
+            );
+            let toml_text = core::snapshot::format_snapshot_toml(&snap, !no_header);
+            let total = snap.packages.len() + snap.external.len();
+            match output_path.as_deref() {
+                None | Some("-") => {
+                    print!("{toml_text}");
+                }
+                Some(path) => {
+                    if cli.dry_run {
+                        println!(
+                            "{} would write {} packages to {}",
+                            "[dry run]".bold().yellow(),
+                            total,
+                            path
+                        );
+                    } else if let Err(e) = std::fs::write(path, &toml_text) {
+                        eprintln!("{} failed to write '{path}': {e}", "✗".red());
+                        std::process::exit(1);
+                    } else {
+                        println!(
+                            "{} exported {} packages to {}",
+                            "✓".green(),
+                            total.to_string().bold(),
+                            path.cyan()
+                        );
+                    }
+                }
+            }
+        }
+
+        Commands::Restore { input_path } => {
+            let raw = if input_path == "-" {
+                std::io::read_to_string(std::io::stdin())
+            } else {
+                std::fs::read_to_string(&input_path)
+            };
+            let contents = match raw {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("{} failed to read '{input_path}': {e}", "✗".red());
+                    std::process::exit(1);
+                }
+            };
+            let snap = match core::snapshot::parse_snapshot_toml(&contents) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("{} invalid snapshot '{input_path}': {e}", "✗".red());
+                    std::process::exit(1);
+                }
+            };
+            if !snap.backend.is_empty() && snap.backend != backend_ref.name() {
+                println!(
+                    "{} snapshot backend is '{}', current is '{}'; matching package names where available.",
+                    "::".yellow(),
+                    snap.backend,
+                    backend_ref.name()
+                );
+            }
+            let installed = match backend_ref.list_installed().await {
+                Ok(pkgs) => pkgs,
+                Err(e) => {
+                    eprintln!("{} {}", "✗".red(), e);
+                    std::process::exit(1);
+                }
+            };
+            let plan = core::snapshot::plan_restore(&snap, &installed, cli.repo, cli.aur);
+            let mut targets = plan.to_install_native;
+            if !plan.to_install_external.is_empty() {
+                if backend_ref.capabilities().supports_external {
+                    targets.extend(plan.to_install_external);
+                } else {
+                    println!(
+                        "{} skipping {} [external] package(s) not supported by '{}' backend.",
+                        "::".yellow(),
+                        plan.to_install_external.len(),
+                        backend_ref.name()
+                    );
+                }
+            }
+            if targets.is_empty() {
+                println!(
+                    "{} all {} snapshot packages are already installed.",
+                    "✓".green(),
+                    plan.already_installed
+                );
+                return Ok(());
+            }
+            println!(
+                "{} {} already installed; {} package(s) to restore.",
+                "::".blue(),
+                plan.already_installed,
+                targets.len()
+            );
+            let mut restore_cli = cli.clone();
+            restore_cli.needed = true;
+            commands::process_installation(targets, backend_ref, &restore_cli).await;
+        }
     }
 
     Ok(())
