@@ -144,6 +144,66 @@ fn test_command_doctor_reports_health_and_respects_zero_exit() {
 }
 
 #[test]
+fn test_command_clean_foreign_and_shell_repl() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!("haj_test_shell_foreign_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let local_dir = root.join("var/lib/pacman/local");
+    let alpm_pkg = local_dir.join("localpkg-1.0-1");
+    fs::create_dir_all(&alpm_pkg).unwrap();
+    fs::create_dir_all(root.join("var/lib/pacman/sync")).unwrap();
+    fs::write(local_dir.join("ALPM_DB_VERSION"), "9\n").unwrap();
+    fs::write(
+        alpm_pkg.join("desc"),
+        "%NAME%\nlocalpkg\n\n%VERSION%\n1.0-1\n\n%ARCH%\nany\n\n%SIZE%\n1024\n\n",
+    )
+    .unwrap();
+
+    let mock_pacman = root.join("pacman");
+    fs::write(
+        &mock_pacman,
+        "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in\n    -Qmq) printf 'localpkg\\n' ; exit 0 ;;\n    -Qi) printf 'Name            : localpkg\\nVersion         : 1.0-1\\nInstalled Size  : 1.00 MiB\\n\\n' ; exit 0 ;;\n    -Qq|-Q|-Qeq) printf 'localpkg\\n' ; exit 0 ;;\n    -Qdq|-Qdtq|-Qdttq) exit 0 ;;\n  esac\ndone\nexit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&mock_pacman, fs::Permissions::from_mode(0o755)).unwrap();
+    let path_env = format!("{}:{}", root.display(), std::env::var("PATH").unwrap_or_default());
+
+    let foreign_out = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args(["--root", root.to_str().unwrap(), "--dry-run", "clean", "foreign"])
+        .output()
+        .expect("Failed to run haj clean foreign");
+    assert!(foreign_out.status.success());
+    assert!(String::from_utf8_lossy(&foreign_out.stdout).contains("localpkg"));
+
+    let mut shell_child = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args(["--root", root.to_str().unwrap(), "--dry-run", "shell"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("Failed to spawn haj shell");
+    shell_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"stats\nexit\n")
+        .unwrap();
+    let shell_out = shell_child.wait_with_output().unwrap();
+    assert!(shell_out.status.success());
+    let s = String::from_utf8_lossy(&shell_out.stdout);
+    let e = String::from_utf8_lossy(&shell_out.stderr);
+    assert!(
+        s.contains("haj>") && s.contains("explicit"),
+        "stdout:\n{s}\nstderr:\n{e}"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn test_command_dump_and_restore_roundtrip() {
     use std::os::unix::fs::PermissionsExt;
 

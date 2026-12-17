@@ -162,6 +162,37 @@ fn tx_options_from_cli(cli: &Cli, noconfirm: bool) -> crate::backend::TxOptions 
     }
 }
 
+fn confirm_pkg_sweep(
+    header: &str,
+    empty_msg: &str,
+    prompt_msg: &str,
+    pkgs: &[core::package::PackageModel],
+    cli: &Cli,
+) -> bool {
+    if pkgs.is_empty() {
+        println!("{} {empty_msg}", "✓".green());
+        return false;
+    }
+    println!("{}", header.bold().white());
+    let mut total_mb = 0.0;
+    for pkg in pkgs {
+        println!(
+            "  {:<25} {} ({:.2} mb)",
+            pkg.name.clone().magenta(),
+            pkg.version.clone().dim(),
+            pkg.size_mb
+        );
+        total_mb += pkg.size_mb;
+    }
+    println!("\n{:<15} {:.2} mb\n", "total size:", total_mb);
+
+    if !cli.dry_run && !cli.noconfirm && !core::ui::prompt_confirm(prompt_msg) {
+        println!("{} aborted.", "✗".red());
+        return false;
+    }
+    true
+}
+
 async fn run_orphan_sweep(
     backend_ref: &dyn crate::backend::traits::PackageManager,
     cli: &Cli,
@@ -169,34 +200,15 @@ async fn run_orphan_sweep(
 ) {
     match backend_ref.list_orphans().await {
         Ok(orphans) => {
-            if orphans.is_empty() {
-                println!(
-                    "{} no orphaned packages found. system is clean!",
-                    "✓".green()
-                );
+            if !confirm_pkg_sweep(
+                "orphans found:",
+                "no orphaned packages found. system is clean!",
+                "remove all orphaned packages? [Y/n]",
+                &orphans,
+                cli,
+            ) {
                 return;
             }
-            println!("{}", "orphans found:".bold().white());
-            let mut total_mb = 0.0;
-            for pkg in &orphans {
-                println!(
-                    "  {:<25} {} ({:.2} mb)",
-                    pkg.name.clone().magenta(),
-                    pkg.version.clone().dim(),
-                    pkg.size_mb
-                );
-                total_mb += pkg.size_mb;
-            }
-            println!("\n{:<15} {:.2} mb\n", "wasted space:", total_mb);
-
-            if !cli.dry_run
-                && !cli.noconfirm
-                && !core::ui::prompt_confirm("remove all orphaned packages? [Y/n]")
-            {
-                println!("{} aborted.", "✗".red());
-                return;
-            }
-
             let mut opts = tx_options_from_cli(cli, true);
             opts.purge = purge;
             match backend_ref.build_clean_orphans_with_opts(&opts) {
@@ -212,6 +224,50 @@ async fn run_orphan_sweep(
                 }
                 Err(e) => {
                     println!("{} {}", "::".blue(), e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("{} {}", "✗".red(), e);
+            std::process::exit(1);
+        }
+    }
+}
+
+async fn run_foreign_sweep(
+    backend_ref: &dyn crate::backend::traits::PackageManager,
+    cli: &Cli,
+    purge: bool,
+) {
+    match backend_ref.list_installed_filtered(false, false, true).await {
+        Ok(foreign) => {
+            if !confirm_pkg_sweep(
+                "foreign/local packages found:",
+                "no foreign packages found.",
+                "remove all listed foreign packages? [Y/n]",
+                &foreign,
+                cli,
+            ) {
+                return;
+            }
+            let names: Vec<String> = foreign.into_iter().map(|p| p.name).collect();
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            let mut opts = tx_options_from_cli(cli, true);
+            opts.purge = purge;
+            match backend_ref.build_remove_with_opts(&refs, &opts) {
+                Ok(plan) => {
+                    crate::core::process::execute_or_exit(
+                        &plan,
+                        "removing foreign packages...",
+                        "foreign packages removed.",
+                        cli.dry_run,
+                        cli.verbose,
+                    )
+                    .await;
+                }
+                Err(e) => {
+                    println!("{} {}", "✗".red(), e);
                     std::process::exit(1);
                 }
             }
@@ -868,11 +924,16 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                 maybe_print_post_tx_diff(backend_ref, pre_installed).await;
                 return Ok(());
             }
+            if matches!(target.as_deref(), Some("foreign" | "extra" | "extras")) {
+                run_foreign_sweep(backend_ref, &cli, purge).await;
+                maybe_print_post_tx_diff(backend_ref, pre_installed).await;
+                return Ok(());
+            }
             if let Some(ref t) = target
                 && t != "cache"
             {
                 println!(
-                    "{} unknown clean target '{}'; expected 'cache' or 'orphans'.",
+                    "{} unknown clean target '{}'; expected 'cache', 'orphans', or 'foreign'.",
                     "✗".red(),
                     t
                 );
@@ -1642,6 +1703,10 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
             restore_cli.needed = true;
             commands::process_installation(targets, backend_ref, &restore_cli).await;
         }
+
+        Commands::Shell => {
+            run_interactive_shell(&cli);
+        }
     }
 
     maybe_print_post_tx_diff(backend_ref, pre_installed).await;
@@ -1661,6 +1726,118 @@ fn emit_json<T: serde::Serialize>(val: &T) {
     }
 }
 
+fn split_shell_tokens(line: &str) -> Result<Vec<String>, String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    for ch in line.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                cur.push(ch);
+            }
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            } else {
+                cur.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '\\' => escaped = true,
+            c if c.is_whitespace() => {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if in_single || in_double {
+        return Err("unterminated quote".to_string());
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+    Ok(tokens)
+}
+
+fn run_interactive_shell(cli: &Cli) {
+    use std::io::BufRead;
+
+    let Ok(exe) = std::env::current_exe() else {
+        eprintln!("{} cannot resolve haj executable", "✗".red());
+        std::process::exit(1);
+    };
+    let stdin = std::io::stdin();
+    let mut lines = stdin.lock().lines();
+    loop {
+        print!("{} ", "haj>".cyan().bold());
+        let _ = std::io::stdout().flush();
+        let Some(Ok(line)) = lines.next() else {
+            println!();
+            break;
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if matches!(trimmed, "exit" | "quit" | "q") {
+            break;
+        }
+        let tokens = match split_shell_tokens(trimmed) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("{} {e}", "✗".red());
+                continue;
+            }
+        };
+        if matches!(
+            tokens.first().map(String::as_str),
+            Some("shell" | "sh" | "repl" | "tui" | "t")
+        ) {
+            eprintln!("{} cannot nest interactive shell or tui", "✗".red());
+            continue;
+        }
+        let mut args = Vec::new();
+        if let Some(ref root) = cli.root {
+            args.push("--root".to_string());
+            args.push(root.clone());
+        }
+        if let Some(ref cfg) = cli.config {
+            args.push("--config".to_string());
+            args.push(cfg.clone());
+        }
+        if cli.dry_run {
+            args.push("--dry-run".to_string());
+        }
+        if cli.noconfirm {
+            args.push("--noconfirm".to_string());
+        }
+        if cli.verbose {
+            args.push("--verbose".to_string());
+        }
+        args.extend(tokens);
+        let _ = std::process::Command::new(&exe).args(&args).status();
+    }
+}
+
 fn is_mutating_command(cmd: &Commands, dry_run: bool) -> bool {
     if dry_run {
         return false;
@@ -1675,7 +1852,10 @@ fn is_mutating_command(cmd: &Commands, dry_run: bool) -> bool {
         | Commands::Orphan { .. }
         | Commands::Group { .. }
         | Commands::Restore { .. } => true,
-        Commands::Clean { target, .. } => matches!(target.as_deref(), Some("orphans" | "orphan")),
+        Commands::Clean { target, .. } => matches!(
+            target.as_deref(),
+            Some("orphans" | "orphan" | "foreign" | "extra" | "extras")
+        ),
         _ => false,
     }
 }
@@ -1928,5 +2108,14 @@ mod tests {
         let mut conflict =
             crate::cli::parse_cli_from(["haj", "--aur", "--repo", "search", "fd"]).unwrap();
         assert!(super::apply_config_defaults(&mut conflict, &cfg).is_err());
+    }
+
+    #[test]
+    fn test_split_shell_tokens() {
+        assert_eq!(
+            super::split_shell_tokens("search \"terminal emulator\" -r").unwrap(),
+            vec!["search", "terminal emulator", "-r"]
+        );
+        assert!(super::split_shell_tokens("search \"unterminated").is_err());
     }
 }

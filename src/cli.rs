@@ -465,19 +465,20 @@ Options:
 Usage: haj clean [OPTIONS] [target]
 
 Description:
-  clean the package cache (default) or orphaned dependencies
+  clean the package cache (default), orphaned dependencies, or foreign packages
 
 Examples:
   haj clean
   haj clean cache -k 2
   haj clean orphans
+  haj clean foreign
 
 Arguments:
-  [target]           optional target: 'cache' (default) or 'orphans'
+  [target]           optional target: 'cache' (default), 'orphans', or 'foreign'
 
 Options:
   -k, --keep <KEEP>  number of package versions to keep in cache [default: 3]
-  -P, --purge        also delete configuration files when cleaning orphans
+  -P, --purge        also delete configuration files when cleaning orphans/foreign
   -y, --noconfirm    bypass all confirmation prompts
   -d, --dry-run      preview a command without modifying the system
   -v, --verbose      enable verbose debug logging
@@ -768,6 +769,25 @@ Options:
         zero_exit: bool,
     },
 
+    #[command(
+        aliases = ["sh", "repl"],
+        help_template = "\
+\x1b[36;1mhaj shell (aliases: sh, repl)\x1b[0m
+
+Usage: haj shell [OPTIONS]
+
+Description:
+  start an interactive command shell to run multiple haj commands in one session
+
+Options:
+      --root <PATH>  inherit alternate installation root
+  -c, --config <PATH>  inherit alternate package manager config
+  -d, --dry-run      run shell commands in dry-run preview mode
+  -v, --verbose      enable verbose debug logging
+  -h, --help         print help"
+    )]
+    Shell,
+
     #[command(hide = true)]
     Completions {
         #[arg(value_enum)]
@@ -854,6 +874,9 @@ const KNOWN_VERBS: &[&str] = &[
     "snapshot",
     "restore",
     "replay",
+    "shell",
+    "sh",
+    "repl",
     "completions",
     "help",
 ];
