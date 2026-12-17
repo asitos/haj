@@ -59,8 +59,16 @@ _haj_completions() {
             COMPREPLY=( $(compgen -W "$(_haj_repo_pkgs)" -- "$cur") )
             return 0
             ;;
-        remove|rm|toss|uninstall|delete|drop|mark|m|show|info|about|describe|files|lf)
+        remove|rm|toss|uninstall|delete|drop|mark|m|show|info|about|describe|files|lf|changelog|cl|verify|unhold|unpin)
             COMPREPLY=( $(compgen -W "$(_haj_installed_pkgs)" -- "$cur") )
+            return 0
+            ;;
+        hold|pin|source|src)
+            COMPREPLY=( $(compgen -W "$(_haj_repo_pkgs)" -- "$cur") )
+            return 0
+            ;;
+        inspect|probe|lint)
+            COMPREPLY=( $(compgen -f -- "$cur") )
             return 0
             ;;
         downgrade|sink|rollback)
@@ -88,11 +96,11 @@ _haj_completions() {
             return 0
             ;;
         list|ls)
-            COMPREPLY=( $(compgen -W "-e --explicit -p --deps -f --foreign" -- "$cur") )
+            COMPREPLY=( $(compgen -W "-e --explicit -p --deps -f --foreign -q --query explicit deps aur foreign orphans updates repo" -- "$cur") )
             return 0
             ;;
         clean|c)
-            COMPREPLY=( $(compgen -W "-k --keep" -- "$cur") )
+            COMPREPLY=( $(compgen -W "-k --keep --purge cache orphans foreign" -- "$cur") )
             return 0
             ;;
         history|h)
@@ -100,7 +108,11 @@ _haj_completions() {
             return 0
             ;;
         upgrade|jump)
-            COMPREPLY=( $(compgen -W "--no-sync" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--no-sync --full" -- "$cur") )
+            return 0
+            ;;
+        install|add|i|a)
+            COMPREPLY=( $(compgen -W "--asdeps --reinstall --release $(_haj_repo_pkgs)" -- "$cur") )
             return 0
             ;;
         doctor|check|diagnose)
@@ -126,7 +138,7 @@ _haj_completions() {
 
     # Complete commands
     if [ $COMP_CWORD -eq 1 ]; then
-        opts="tui update refresh upgrade install add remove uninstall drop search find show about group list stats load fetch download downgrade sink rollback owns which files locate where history orphan orphans prune clean mark diff pacnew pkgbuild pb doctor check diagnose dump backup snapshot restore replay"
+        opts="tui update refresh upgrade install add remove uninstall drop search find show about group list stats load fetch download downgrade sink rollback owns which files locate where provides changelog history orphan orphans prune clean mark hold unhold holds verify fix undo inspect source lint diff pacnew pkgbuild pb doctor check diagnose dump backup snapshot restore replay shell"
         COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
         return 0
     fi

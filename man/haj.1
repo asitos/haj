@@ -24,26 +24,26 @@ Launch the interactive terminal dashboard (stats, browser, news, history, groups
 \fBupdate\fR (\fBup\fR, \fBsync\fR, \fBrefresh\fR)
 Synchronize remote package repository metadata.
 .TP
-\fBupgrade\fR (\fBjump\fR) [\fB\-\-no\-sync\fR] [\fIpkg\fR...]
-Upgrade all installed packages (plus external/AUR updates on Arch) or specific packages.
+\fBupgrade\fR (\fBjump\fR) [\fB\-\-no\-sync\fR] [\fB\-\-full\fR] [\fIpkg\fR...]
+Upgrade all installed packages (including dependency\-changing upgrades with \fB\-\-full\fR / \fBdist\-upgrade\fR / \fBdistro\-sync\fR) or specific packages.
 .TP
-\fBinstall\fR, \fBadd\fR (\fBi\fR, \fBa\fR) \fIpkg\fR...
-Install packages from repositories or AUR, or load local archive files.
+\fBinstall\fR, \fBadd\fR (\fBi\fR, \fBa\fR) [\fB\-\-asdeps\fR] [\fB\-\-reinstall\fR] [\fB\-\-release\fR \fIREL\fR] \fIpkg\fR...
+Install packages from repositories or AUR (or load local archives), optionally marking as dependencies, reinstalling, or pinning a target release/repo.
 .TP
-\fBremove\fR (\fBrm\fR, \fBtoss\fR, \fBuninstall\fR, \fBdelete\fR, \fBdrop\fR) \fIpkg\fR...
-Remove installed packages along with unneeded dependencies.
+\fBremove\fR (\fBrm\fR, \fBtoss\fR, \fBuninstall\fR, \fBdelete\fR, \fBdrop\fR) [\fB\-\-purge\fR] \fIpkg\fR...
+Remove installed packages along with unneeded dependencies (add \fB\-\-purge\fR to delete config files as well).
 .TP
-\fBsearch\fR (\fBs\fR, \fBfind\fR) \fIquery\fR...
-Search native repositories and external sources (AUR on Arch).
+\fBsearch\fR (\fBs\fR, \fBfind\fR) [\fB\-Q\fR|\fB\-\-installed\fR] \fIquery\fR...
+Search native repositories and external sources, or restrict to locally installed packages with \fB\-Q\fR.
 .TP
 \fBshow\fR (\fBinfo\fR, \fBabout\fR, \fBdescribe\fR) \fIpkg\fR
-Display package metadata, dependencies, optional dependencies, reverse dependencies, and install reason.
+Display package metadata, dependencies, optional dependencies, reverse dependencies, provides, conflicts, replaces, and install reason.
 .TP
 \fBgroup\fR (\fBg\fR) \fIname\fR
 List members of a package group/meta\-package and interactively install missing ones.
 .TP
-\fBlist\fR (\fBls\fR) [\fB\-e\fR|\fB\-p\fR|\fB\-f\fR] [\fBexplicit\fR|\fBdeps\fR|\fBaur\fR|\fBforeign\fR|\fBorphans\fR|\fBupdates\fR]
-List installed packages or pending updates.
+\fBlist\fR (\fBls\fR) [\fB\-e\fR|\fB\-p\fR|\fB\-f\fR] [\fB\-q\fR \fIPAT\fR] [\fBexplicit\fR|\fBdeps\fR|\fBaur\fR|\fBforeign\fR|\fBorphans\fR|\fBupdates\fR|\fBrepo\fR \fINAME\fR]
+List installed packages, updates, or repository packages, optionally filtered by substring (\fB\-q\fR).
 .TP
 \fBstats\fR (\fBst\fR)
 Print explicit, dependency, total, and orphan package counts.
@@ -60,23 +60,56 @@ Downgrade an installed package to a cached or specified older version.
 \fBowns\fR (\fBow\fR, \fBowner\fR, \fBwhich\fR) \fIpath\fR
 Identify which installed package owns a filesystem path.
 .TP
-\fBfiles\fR (\fBlf\fR) \fIpkg\fR
-List files installed by a package.
+\fBfiles\fR (\fBlf\fR) [\fB\-R\fR|\fB\-\-remote\fR] \fIpkg\fR
+List files installed by a package, or remote repository files with \fB\-R\fR (\fBpacman \-Fl\fR / \fBapt\-file list\fR).
 .TP
 \fBlocate\fR (\fBloc\fR, \fBwhere\fR, \fBfind\-file\fR) \fIquery\fR
 Search remote repository file indexes for a filename or path.
 .TP
+\fBprovides\fR (\fBwp\fR, \fBwhatprovides\fR) \fItarget\fR
+Find packages that provide a capability, library, or virtual package.
+.TP
+\fBchangelog\fR (\fBcl\fR) \fIpkg\fR
+Display package changelog entries.
+.TP
 \fBhistory\fR (\fBh\fR) [\fB\-l\fR \fIn\fR]
 Show recent package installations, upgrades, downgrades, and removals.
 .TP
-\fBorphan\fR (\fBo\fR, \fBorphans\fR, \fBautoremove\fR, \fBprune\fR)
-List unused orphaned dependencies and interactively remove them.
+\fBundo\fR [\fIsteps\fR]
+Roll back the last \fIsteps\fR (default 1) package transactions recorded in history.
 .TP
-\fBclean\fR (\fBc\fR) [\fBcache\fR|\fBorphans\fR] [\fB\-k\fR \fIn\fR]
-Clean cached packages (keeping \fIn\fR versions when supported) or sweep orphans.
+\fBorphan\fR (\fBo\fR, \fBorphans\fR, \fBautoremove\fR, \fBprune\fR) [\fB\-\-purge\fR]
+List unused orphaned dependencies and interactively remove them (purge config files with \fB\-\-purge\fR).
+.TP
+\fBclean\fR (\fBc\fR) [\fBcache\fR|\fBorphans\fR|\fBforeign\fR] [\fB\-\-purge\fR] [\fB\-k\fR \fIn\fR]
+Clean cached packages (keeping \fIn\fR versions when supported), sweep orphans, or remove foreign/extra packages.
 .TP
 \fBmark\fR (\fBm\fR) \fIpkg\fR [\fB\-\-as\-explicit\fR|\fB\-\-as\-deps\fR|\fBexplicit\fR|\fBdep\fR]
 Set or toggle whether a package is marked explicitly installed or as a dependency.
+.TP
+\fBhold\fR (\fBpin\fR) \fIpkg\fR...
+Persistently hold packages from upgrades (\fBIgnorePkg\fR on pacman, \fBapt\-mark hold\fR on APT, \fBexclude\fR on DNF).
+.TP
+\fBunhold\fR (\fBunpin\fR) \fIpkg\fR...
+Remove persistent upgrade holds from packages.
+.TP
+\fBholds\fR (\fBpinned\fR)
+List persistently held packages.
+.TP
+\fBverify\fR [\fB\-t\fR|\fB\-\-thorough\fR] [\fIpkg\fR]
+Verify installed package file presence (\fBpacman \-Qk\fR / \fBdpkg \-\-verify\fR) or checksums with \fB\-t\fR (\fB\-Qkk\fR / \fBdebsums \-s\fR).
+.TP
+\fBfix\fR (\fBrepair\fR)
+Repair broken dependencies or reinstall packages with missing/corrupt files.
+.TP
+\fBinspect\fR (\fBprobe\fR) [\fB\-f\fR|\fB\-\-files\fR] [\fB\-x\fR|\fB\-\-extract\fR \fIDIR\fR] \fIarchive\fR
+Inspect metadata, list files (\fB\-f\fR), or extract (\fB\-x\fR) an uninstalled package archive.
+.TP
+\fBsource\fR (\fBsrc\fR) [\fB\-\-build\-deps\fR] [\fB\-\-build\fR] \fIpkg\fR
+Fetch package source, install build dependencies, or compile from source.
+.TP
+\fBlint\fR \fItarget\fR
+Run distribution package linter (\fBnamcap\fR, \fBlintian\fR, or \fBrpmlint\fR) on a PKGBUILD or package archive.
 .TP
 \fBdiff\fR (\fBpn\fR, \fBpacnew\fR, \fBmerge\fR)
 Launch configuration merge tool (\fBpacdiff\fR on pacman backends, honoring \fBDIFFPROG\fR or \fBgeneral.diff_prog\fR).
@@ -92,6 +125,9 @@ Export explicitly installed packages into a portable TOML manifest (written to s
 .TP
 \fBrestore\fR (\fBreplay\fR) \fIinput_path\fR
 Install missing packages from a TOML manifest created by \fBhaj dump\fR (or read from stdin with \fB\-\fR).
+.TP
+\fBshell\fR (\fBsh\fR, \fBrepl\fR)
+Launch an interactive CLI command shell reading commands from stdin.
 .TP
 \fBcompletions\fR \fIshell\fR
 Print shell completion script (\fBbash\fR, \fBzsh\fR, \fBfish\fR).
@@ -139,6 +175,11 @@ Equivalent to \fBhaj dump\fR and \fBhaj backup packages.toml\fR.
 .B haj restore from \-
 Equivalent to \fBhaj restore packages.toml\fR and \fBhaj restore \-\fR.
 .TP
+.B haj what provides sh
+.TQ
+.B haj list holds
+Equivalent to \fBhaj provides sh\fR and \fBhaj holds\fR.
+.TP
 .B haj \fIquery...\fR
 Any unrecognized words trigger an interactive search\-and\-install prompt.
 .SH OPTIONS
@@ -174,7 +215,7 @@ Enable verbose subprocess output.
 Preview commands and target changes without modifying the system.
 .TP
 \fB\-\-json\fR
-Emit JSON output on read\-only commands (\fBsearch\fR, \fBshow\fR, \fBlist\fR, \fBstats\fR, \fBhistory\fR, \fBowns\fR, \fBfiles\fR, \fBlocate\fR, \fBdoctor\fR, \fBdump\fR).
+Emit JSON output on read\-only commands (\fBsearch\fR, \fBshow\fR, \fBlist\fR, \fBstats\fR, \fBhistory\fR, \fBowns\fR, \fBfiles\fR, \fBlocate\fR, \fBprovides\fR, \fBchangelog\fR, \fBverify\fR, \fBholds\fR, \fBinspect\fR, \fBlint\fR, \fBdoctor\fR, \fBdump\fR).
 .TP
 \fB\-V\fR, \fB\-\-version\fR
 Print version information and exit.

@@ -106,6 +106,18 @@ _haj() {
                 'snapshot:export explicitly installed packages to TOML'
                 'restore:install missing packages from a TOML manifest'
                 'replay:install missing packages from a TOML manifest'
+                'changelog:display package changelog entries'
+                'provides:find packages providing a capability'
+                'verify:verify installed package file integrity'
+                'fix:repair broken dependencies or missing files'
+                'undo:roll back recent package transactions'
+                'hold:persistently hold packages from upgrades'
+                'unhold:remove persistent package holds'
+                'holds:list persistently held packages'
+                'inspect:inspect or extract an uninstalled package archive'
+                'source:fetch source or build package from source'
+                'lint:run distro package linter (namcap/lintian/rpmlint)'
+                'shell:launch interactive CLI command shell'
             )
             _describe -t commands 'haj commands' subcmds
             ;;
@@ -114,8 +126,14 @@ _haj() {
                 install|add|i|a|fetch|f|download|get|pkgbuild|pb)
                     _haj_all_packages
                     ;;
-                remove|rm|toss|uninstall|delete|drop|mark|m|show|info|about|describe|files|lf)
+                remove|rm|toss|uninstall|delete|drop|mark|m|show|info|about|describe|files|lf|changelog|cl|verify|unhold|unpin)
                     _haj_installed_packages
+                    ;;
+                hold|pin|source|src)
+                    _haj_all_packages
+                    ;;
+                inspect|probe|lint)
+                    _files
                     ;;
                 downgrade|sink|rollback)
                     _haj_downgrades

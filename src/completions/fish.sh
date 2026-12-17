@@ -101,12 +101,24 @@ complete -c haj -n '__fish_haj_needs_command' -a 'pkgbuild' -d 'read and print t
 complete -c haj -n '__fish_haj_needs_command' -a 'doctor check diagnose' -d 'run system and backend health diagnostics'
 complete -c haj -n '__fish_haj_needs_command' -a 'dump backup snapshot' -d 'export explicitly installed packages to TOML'
 complete -c haj -n '__fish_haj_needs_command' -a 'restore replay' -d 'install missing packages from a TOML manifest'
+complete -c haj -n '__fish_haj_needs_command' -a 'changelog cl' -d 'display package changelog entries'
+complete -c haj -n '__fish_haj_needs_command' -a 'provides wp whatprovides' -d 'find packages providing a capability'
+complete -c haj -n '__fish_haj_needs_command' -a 'verify' -d 'verify installed package files'
+complete -c haj -n '__fish_haj_needs_command' -a 'fix repair' -d 'repair broken dependencies or missing files'
+complete -c haj -n '__fish_haj_needs_command' -a 'undo' -d 'roll back recent package transactions'
+complete -c haj -n '__fish_haj_needs_command' -a 'hold pin' -d 'persistently hold packages from upgrades'
+complete -c haj -n '__fish_haj_needs_command' -a 'unhold unpin' -d 'remove persistent upgrade holds'
+complete -c haj -n '__fish_haj_needs_command' -a 'holds pinned' -d 'list persistently held packages'
+complete -c haj -n '__fish_haj_needs_command' -a 'inspect probe' -d 'inspect or extract package archive'
+complete -c haj -n '__fish_haj_needs_command' -a 'source src' -d 'fetch or build package source'
+complete -c haj -n '__fish_haj_needs_command' -a 'lint' -d 'run distribution package linter'
+complete -c haj -n '__fish_haj_needs_command' -a 'shell sh repl' -d 'launch interactive CLI command shell'
 
 
 # --- DYNAMIC COMPLETIONS ---
 
-complete -c haj -n '__fish_seen_subcommand_from install add i a fetch f download get pkgbuild pb' -f -a '(__fish_haj_repo_packages)'
-complete -c haj -n '__fish_seen_subcommand_from remove rm toss uninstall delete drop mark m show info about describe files lf' -f -a '(__fish_haj_installed_packages)'
+complete -c haj -n '__fish_seen_subcommand_from install add i a fetch f download get pkgbuild pb hold pin source src' -f -a '(__fish_haj_repo_packages)'
+complete -c haj -n '__fish_seen_subcommand_from remove rm toss uninstall delete drop mark m show info about describe files lf changelog cl verify unhold unpin' -f -a '(__fish_haj_installed_packages)'
 complete -c haj -n '__fish_seen_subcommand_from downgrade sink rollback' -f -a '(__fish_haj_downgrades)'
 complete -c haj -n '__fish_seen_subcommand_from group g' -f -a '(__fish_haj_groups)'
 complete -c haj -n '__fish_seen_subcommand_from load l' -f -a '(__fish_complete_suffix pkg.tar.zst; __fish_complete_suffix pkg.tar.xz; __fish_complete_suffix pkg.tar.gz; __fish_complete_suffix pkg.tar.bz2; __fish_complete_suffix pkg.tar.lz4; __fish_complete_suffix pkg.tar.lzo; __fish_complete_suffix pkg.tar; __fish_complete_suffix deb; __fish_complete_suffix rpm)'

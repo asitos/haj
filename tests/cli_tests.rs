@@ -227,7 +227,10 @@ fn test_cli_short_help_is_compact_and_help_subcommand_works() {
         assert!(comp.status.success());
         let text = str::from_utf8(&comp.stdout).unwrap();
         let json_opt = if shell == "fish" { "-l json" } else { "--json" };
-        for needle in ["doctor", "dump", "restore", json_opt] {
+        for needle in [
+            "doctor", "dump", "restore", "verify", "fix", "undo", "hold", "provides", "inspect",
+            "source", "lint", "shell", json_opt,
+        ] {
             assert!(
                 text.contains(needle),
                 "{shell} completion missing '{needle}'"
