@@ -133,6 +133,41 @@ fn apt_plan(exec: &str, args: Vec<String>, requires_root: bool) -> CommandPlan {
     CommandPlan::new(exec, args, requires_root).with_env(apt_locale_env(requires_root))
 }
 
+fn parse_deb_archive_filename(filename: &str) -> Option<(String, String)> {
+    let stem = filename.strip_suffix(".deb")?;
+    let mut parts = stem.rsplitn(3, '_');
+    let _arch = parts.next().filter(|s| !s.is_empty())?;
+    let raw_ver = parts.next().filter(|s| !s.is_empty())?;
+    let name = parts.next().filter(|s| !s.is_empty())?;
+    Some((name.to_string(), raw_ver.replace("%3a", ":")))
+}
+
+fn list_deb_candidates_in_dir(
+    dir: &std::path::Path,
+    package: &str,
+) -> Vec<(std::path::PathBuf, String)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let fname = entry.file_name().to_string_lossy().to_string();
+        if let Some((name, ver)) = parse_deb_archive_filename(&fname)
+            && name == package
+        {
+            out.push((path, ver));
+        }
+    }
+    out.sort_by(|a, b| {
+        crate::core::pacman::vercmp(&b.1, &a.1)
+    });
+    out
+}
+
 fn format_apt_local_path(path: &std::path::Path) -> String {
     let raw = path.to_string_lossy();
     if path.is_absolute() || raw.contains('/') {
@@ -667,6 +702,9 @@ impl PackageManager for AptBackend {
         if merged.needed {
             args.push("--no-upgrade".to_string());
         }
+        if merged.allow_downgrades {
+            args.push("--allow-downgrades".to_string());
+        }
         apply_apt_opts(&mut args, &merged);
         args.push(format_apt_local_path(path));
         Ok(apt_plan("apt-get", args, true))
@@ -758,6 +796,28 @@ impl PackageManager for AptBackend {
 
     fn locate_empty_hint(&self) -> Option<&'static str> {
         Some("you may need to update file index via 'apt-file update'")
+    }
+
+    fn list_downgrade_candidates(&self, package: &str) -> Vec<(std::path::PathBuf, String)> {
+        let cache_dir =
+            crate::backend::traits::rooted_path(self.root.as_deref(), "/var/cache/apt/archives");
+        list_deb_candidates_in_dir(&cache_dir, package)
+    }
+
+    fn select_downgrade_target(&self, package: &str) -> Option<std::path::PathBuf> {
+        let candidates = self.list_downgrade_candidates(package);
+        let mut cmd = std::process::Command::new("dpkg-query");
+        if let Some(ref r) = self.root {
+            cmd.args(["--root", r]);
+        }
+        let current = cmd
+            .args(["-W", "-f=${Version}", "--", package])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty());
+        crate::core::downgrade::prompt_downgrade_selection(package, current.as_deref(), &candidates)
     }
 
     fn build_interactive_downgrade(&self, _package: &str) -> Result<CommandPlan, BackendError> {
@@ -1027,6 +1087,24 @@ mod tests {
             )
             .unwrap();
         assert!(needed.args.contains(&"--no-upgrade".to_string()));
+
+        let local_down = backend
+            .build_install_local_with_opts(
+                std::path::Path::new("/var/cache/apt/archives/vim_2%3a9.1-1_amd64.deb"),
+                &TxOptions {
+                    noconfirm: true,
+                    allow_downgrades: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(local_down.args.contains(&"--allow-downgrades".to_string()));
+
+        assert_eq!(
+            parse_deb_archive_filename("vim_2%3a9.1.0-1ubuntu1_amd64.deb"),
+            Some(("vim".to_string(), "2:9.1.0-1ubuntu1".to_string()))
+        );
+        assert_eq!(parse_deb_archive_filename("broken.deb"), None);
     }
 
     #[cfg(unix)]

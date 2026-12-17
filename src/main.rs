@@ -158,7 +158,7 @@ fn tx_options_from_cli(cli: &Cli, noconfirm: bool) -> crate::backend::TxOptions 
         ignore: cli.ignore.clone(),
         root: cli.root.clone(),
         config: cli.config.clone(),
-        allow_conflict_removal: false,
+        ..Default::default()
     }
 }
 
@@ -711,7 +711,8 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
         },
 
         Commands::Downgrade { package, version } => {
-            let down_opts = tx_options_from_cli(&cli, true);
+            let mut down_opts = tx_options_from_cli(&cli, true);
+            down_opts.allow_downgrades = true;
             if let Some(v) = version {
                 match backend_ref.build_downgrade_with_opts(&package, &v, &down_opts) {
                     Ok(plan) => {

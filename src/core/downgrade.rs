@@ -112,6 +112,70 @@ pub fn find_cached_version_with_paths(
         .map(|(path, _)| path)
 }
 
+pub(crate) fn prompt_downgrade_selection(
+    package: &str,
+    current_version: Option<&str>,
+    candidate_entries: &[(PathBuf, String)],
+) -> Option<PathBuf> {
+    if let Some(cur_ver) = current_version {
+        println!(
+            "{} currently installed: {} v{}",
+            "::".blue(),
+            package.bold(),
+            cur_ver.yellow()
+        );
+    }
+
+    if candidate_entries.is_empty() {
+        println!("{} no cached versions found for '{package}'.", "✗".red());
+        return None;
+    }
+
+    let aur_root = crate::config::resolve_aur_cache_dir();
+    println!("{}", "\navailable versions:".bold().white());
+    for (i, (path, ver)) in candidate_entries.iter().enumerate() {
+        let is_aur = path.starts_with(&aur_root);
+        let tag = if is_aur { " (aur)" } else { "" };
+        let status_tag = if let Some(cur_ver) = current_version {
+            let cmp = crate::core::pacman::vercmp(ver.as_str(), cur_ver);
+            match cmp {
+                Ordering::Equal => " [current]".yellow().to_string(),
+                Ordering::Less => " [downgrade]".cyan().to_string(),
+                Ordering::Greater => " [upgrade]".green().to_string(),
+            }
+        } else {
+            String::new()
+        };
+        println!(
+            "  {}) {} v{}{}{}",
+            (i + 1).to_string().cyan(),
+            package.magenta().bold(),
+            ver.clone().green(),
+            status_tag,
+            tag.dim()
+        );
+    }
+
+    print!(
+        "\n{} select a version [1-{}]: ",
+        "❓".magenta().bold(),
+        candidate_entries.len()
+    );
+    let _ = std::io::stdout().flush();
+    let mut input = String::new();
+    let _ = std::io::stdin().read_line(&mut input);
+
+    if let Ok(idx) = input.trim().parse::<usize>()
+        && idx > 0
+        && idx <= candidate_entries.len()
+    {
+        return Some(candidate_entries[idx - 1].0.clone());
+    }
+
+    println!("{} invalid selection or aborted.", "✗".red());
+    None
+}
+
 pub fn select_downgrade_target_with_paths(
     root: Option<&str>,
     config: Option<&str>,
@@ -154,64 +218,8 @@ pub fn select_downgrade_target_with_paths(
             })
     };
 
-    if let Some(ref cur_ver) = current_version {
-        println!(
-            "{} currently installed: {} v{}",
-            "::".blue(),
-            package.bold(),
-            cur_ver.clone().yellow()
-        );
-    }
-
     let candidate_entries = list_candidates_with_paths(root, config, package);
-    if candidate_entries.is_empty() {
-        println!("{} no cached versions found for '{package}'.", "✗".red());
-        return None;
-    }
-
-    let aur_root = crate::config::resolve_aur_cache_dir();
-    println!("{}", "\navailable versions:".bold().white());
-    for (i, (path, ver)) in candidate_entries.iter().enumerate() {
-        let is_aur = path.starts_with(&aur_root);
-        let tag = if is_aur { " (aur)" } else { "" };
-        let status_tag = if let Some(ref cur_ver) = current_version {
-            let cmp = crate::core::pacman::vercmp(ver.as_str(), cur_ver.as_str());
-            match cmp {
-                Ordering::Equal => " [current]".yellow().to_string(),
-                Ordering::Less => " [downgrade]".cyan().to_string(),
-                Ordering::Greater => " [upgrade]".green().to_string(),
-            }
-        } else {
-            String::new()
-        };
-        println!(
-            "  {}) {} v{}{}{}",
-            (i + 1).to_string().cyan(),
-            package.magenta().bold(),
-            ver.clone().green(),
-            status_tag,
-            tag.dim()
-        );
-    }
-
-    print!(
-        "\n{} select a version [1-{}]: ",
-        "❓".magenta().bold(),
-        candidate_entries.len()
-    );
-    let _ = std::io::stdout().flush();
-    let mut input = String::new();
-    let _ = std::io::stdin().read_line(&mut input);
-
-    if let Ok(idx) = input.trim().parse::<usize>()
-        && idx > 0
-        && idx <= candidate_entries.len()
-    {
-        return Some(candidate_entries[idx - 1].0.clone());
-    }
-
-    println!("{} invalid selection or aborted.", "✗".red());
-    None
+    prompt_downgrade_selection(package, current_version.as_deref(), &candidate_entries)
 }
 
 #[cfg(test)]

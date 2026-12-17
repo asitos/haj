@@ -352,6 +352,7 @@ pub async fn process_installation_with_opts(
             root: cli.root.clone(),
             config: cli.config.clone(),
             allow_conflict_removal,
+            ..Default::default()
         };
         let plans_res = if sync_system {
             backend.build_install_upgraded_with_opts(&native_pkgs_str, &tx_opts)
@@ -429,6 +430,7 @@ pub async fn process_installation_with_opts(
                         root: cli.root.clone(),
                         config: cli.config.clone(),
                         allow_conflict_removal,
+                        ..Default::default()
                     };
                     match backend.build_install_local_with_opts(&pkg_path, &local_opts) {
                         Ok(plan) => {

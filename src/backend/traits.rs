@@ -44,6 +44,7 @@ pub struct TxOptions {
     pub root: Option<String>,
     pub config: Option<String>,
     pub allow_conflict_removal: bool,
+    pub allow_downgrades: bool,
 }
 
 impl TxOptions {
