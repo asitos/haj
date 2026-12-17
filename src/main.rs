@@ -847,10 +847,20 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                             "{} 'paccache' (pacman-contrib) not found; falling back to 'pacman -Sc' (exact -k {keep} retention requires paccache).",
                             "::".yellow()
                         );
+                    } else if backend_ref.name() == "apt" && keep > 0 {
+                        println!(
+                            "{} apt uses 'apt-get autoclean' (exact -k {keep} version retention unsupported; removes obsolete archives, use -k 0 to wipe all).",
+                            "::".yellow()
+                        );
                     }
+                    let clean_msg = if backend_ref.name() == "apt" && keep > 0 {
+                        "cleaning obsolete apt package cache...".to_string()
+                    } else {
+                        format!("scrubbing package cache (keeping {keep})...")
+                    };
                     crate::core::process::execute_or_exit(
                         &plan,
-                        &format!("scrubbing package cache (keeping {keep})..."),
+                        &clean_msg,
                         "cache scrubbed successfully.",
                         cli.dry_run,
                         cli.verbose,
