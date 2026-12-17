@@ -698,6 +698,30 @@ impl PackageManager for DnfBackend {
         ))
     }
 
+    async fn what_provides(&self, capability: &str) -> Result<Vec<PackageModel>, BackendError> {
+        let inst = self.installed_rpm_map().await.unwrap_or_default();
+        let installed_names: HashSet<String> = inst.keys().cloned().collect();
+        let out = self
+            .cmd()
+            .args([
+                "repoquery",
+                "--whatprovides",
+                capability,
+                "--qf",
+                "%{name}\t%{epoch}:%{version}-%{release}\t%{reponame}\t%{size}\t%{summary}\n",
+            ])
+            .output()
+            .await
+            .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+        if !out.status.success() {
+            return Ok(Vec::new());
+        }
+        Ok(parser::parse_dnf4_repoquery(
+            &String::from_utf8_lossy(&out.stdout),
+            &installed_names,
+        ))
+    }
+
     async fn locate_file(&self, file: &str) -> Result<Vec<String>, BackendError> {
         let output = self
             .cmd()

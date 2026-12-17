@@ -331,6 +331,9 @@ pub fn native_or_local_details(
             depends: field_tokens(&sync_stanza, "Depends On"),
             required_by,
             opt_depends: field_optdeps(&sync_stanza),
+            provides: field_raw_tokens(&sync_stanza, "Provides"),
+            conflicts: field_raw_tokens(&sync_stanza, "Conflicts With"),
+            replaces: field_raw_tokens(&sync_stanza, "Replaces"),
             votes: None,
         }));
     }
@@ -343,6 +346,9 @@ pub fn native_or_local_details(
             depends: field_tokens(&local, "Depends On"),
             required_by: field_tokens(&local, "Required By"),
             opt_depends: field_optdeps(&local),
+            provides: field_raw_tokens(&local, "Provides"),
+            conflicts: field_raw_tokens(&local, "Conflicts With"),
+            replaces: field_raw_tokens(&local, "Replaces"),
             votes: None,
         }));
     }
@@ -1218,6 +1224,72 @@ pub fn list_repo_packages(
     Ok(pkgs)
 }
 
+fn stanza_provides_match(stanza: &Stanza, capability: &str) -> bool {
+    let (cap_name, constraint) = crate::core::conflicts::parse_aur_conflict(capability);
+    let name = field_str(stanza, "Name").unwrap_or_default();
+    let ver = field_str(stanza, "Version").unwrap_or_default();
+    if name == cap_name
+        && crate::core::conflicts::version_satisfies_constraint(&ver, constraint.as_deref())
+    {
+        return true;
+    }
+    field_raw_tokens(stanza, "Provides").into_iter().any(|raw| {
+        let (p_name, p_ver) = raw
+            .split_once('=')
+            .map_or((raw.as_str(), None), |(n, v)| (n, Some(v)));
+        crate::core::conflicts::provides_entry_matches(
+            p_name,
+            p_ver,
+            cap_name,
+            constraint.as_deref(),
+        )
+    })
+}
+
+pub fn what_provides(
+    capability: &str,
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<PackageModel>, BackendError> {
+    let local_out = pacman_output(&["-Qi"], root, config)?;
+    let sync_out = pacman_output(&["-Si"], root, config)?;
+
+    let mut installed_names = HashSet::new();
+    let mut local_matches = Vec::new();
+    if local_out.status.success() {
+        for st in parse_stanzas(&String::from_utf8_lossy(&local_out.stdout)) {
+            if let Some(name) = field_str(&st, "Name") {
+                installed_names.insert(name);
+            }
+            if stanza_provides_match(&st, capability) {
+                local_matches.push(model_from_stanza(&st, "local".to_string(), true));
+            }
+        }
+    }
+
+    let mut results = Vec::new();
+    let mut seen = HashSet::new();
+    if sync_out.status.success() {
+        for st in parse_stanzas(&String::from_utf8_lossy(&sync_out.stdout)) {
+            if stanza_provides_match(&st, capability)
+                && let Some(name) = field_str(&st, "Name")
+                && seen.insert(name.clone())
+            {
+                let repo = field_str(&st, "Repository").unwrap_or_else(|| "sync".to_string());
+                let is_inst = installed_names.contains(&name);
+                results.push(model_from_stanza(&st, repo, is_inst));
+            }
+        }
+    }
+    for m in local_matches {
+        if seen.insert(m.name.clone()) {
+            results.push(m);
+        }
+    }
+    results.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(results)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1419,5 +1491,30 @@ extra bar 2.0-1 [installed: 1.0-1]
         assert_eq!(updates_count, 1);
         assert!(!pkgs[0].is_upgradable);
         assert!(pkgs[1].is_upgradable);
+    }
+
+    #[test]
+    fn test_stanza_provides_conflicts_and_replaces() {
+        let info = "\
+Repository      : core
+Name            : bash
+Version         : 5.3.20-2
+Provides        : sh=5.3
+Conflicts With  : oldsh
+Replaces        : sh-legacy
+";
+        let stanzas = parse_stanzas(info);
+        assert_eq!(field_raw_tokens(&stanzas[0], "Provides"), vec!["sh=5.3"]);
+        assert_eq!(
+            field_raw_tokens(&stanzas[0], "Conflicts With"),
+            vec!["oldsh"]
+        );
+        assert_eq!(
+            field_raw_tokens(&stanzas[0], "Replaces"),
+            vec!["sh-legacy"]
+        );
+        assert!(stanza_provides_match(&stanzas[0], "sh"));
+        assert!(stanza_provides_match(&stanzas[0], "sh=5.3"));
+        assert!(!stanza_provides_match(&stanzas[0], "zsh"));
     }
 }

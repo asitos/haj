@@ -162,6 +162,9 @@ pub fn native_or_local_details(
                 .iter()
                 .map(|d| d.name().to_string())
                 .collect(),
+            provides: pkg.provides().iter().map(|d| d.to_string()).collect(),
+            conflicts: pkg.conflicts().iter().map(|d| d.to_string()).collect(),
+            replaces: pkg.replaces().iter().map(|d| d.to_string()).collect(),
             votes: None,
         }));
     }
@@ -191,6 +194,9 @@ pub fn native_or_local_details(
                 .iter()
                 .map(|d| d.name().to_string())
                 .collect(),
+            provides: pkg.provides().iter().map(|d| d.to_string()).collect(),
+            conflicts: pkg.conflicts().iter().map(|d| d.to_string()).collect(),
+            replaces: pkg.replaces().iter().map(|d| d.to_string()).collect(),
             votes: None,
         }));
     }
@@ -734,6 +740,76 @@ pub fn list_repo_packages(
         });
     }
     Ok(out)
+}
+
+pub fn what_provides(
+    capability: &str,
+    root: Option<&str>,
+    config: Option<&str>,
+) -> Result<Vec<PackageModel>, BackendError> {
+    let handle = init_alpm_backend(root, config)?;
+    let localdb = handle.localdb();
+    let (cap_name, constraint) = crate::core::conflicts::parse_aur_conflict(capability);
+    let mut results = Vec::new();
+    let mut seen = HashSet::new();
+
+    for db in handle.syncdbs() {
+        for pkg in db.pkgs() {
+            let matches_name = pkg.name() == cap_name
+                && crate::core::conflicts::version_satisfies_constraint(
+                    pkg.version().as_str(),
+                    constraint.as_deref(),
+                );
+            let matches_prov = pkg.provides().iter().any(|prov| {
+                crate::core::conflicts::provides_entry_matches(
+                    prov.name(),
+                    prov.version().map(|v| v.as_str()),
+                    cap_name,
+                    constraint.as_deref(),
+                )
+            });
+            if (matches_name || matches_prov) && seen.insert(pkg.name().to_string()) {
+                let is_installed = localdb.pkg(pkg.name()).is_ok();
+                results.push(PackageModel {
+                    name: pkg.name().to_string(),
+                    version: pkg.version().to_string(),
+                    repo: db.name().to_string(),
+                    is_installed,
+                    is_upgradable: false,
+                    size_mb: pkg.isize() as f64 / 1_048_576.0,
+                    desc: pkg.desc().map(str::to_string),
+                });
+            }
+        }
+    }
+    for pkg in localdb.pkgs() {
+        let matches_name = pkg.name() == cap_name
+            && crate::core::conflicts::version_satisfies_constraint(
+                pkg.version().as_str(),
+                constraint.as_deref(),
+            );
+        let matches_prov = pkg.provides().iter().any(|prov| {
+            crate::core::conflicts::provides_entry_matches(
+                prov.name(),
+                prov.version().map(|v| v.as_str()),
+                cap_name,
+                constraint.as_deref(),
+            )
+        });
+        if (matches_name || matches_prov) && seen.insert(pkg.name().to_string()) {
+            results.push(PackageModel {
+                name: pkg.name().to_string(),
+                version: pkg.version().to_string(),
+                repo: "local".to_string(),
+                is_installed: true,
+                is_upgradable: false,
+                size_mb: pkg.isize() as f64 / 1_048_576.0,
+                desc: pkg.desc().map(str::to_string),
+            });
+        }
+    }
+    results.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(results)
 }
 
 pub async fn check_synced_native_updates(

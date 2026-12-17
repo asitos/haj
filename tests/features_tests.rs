@@ -331,7 +331,7 @@ fn test_command_query_files_changelog_and_repo_list() {
     .unwrap();
     fs::write(
         repo_src.join("desc"),
-        "%NAME%\nripgrep\n\n%VERSION%\n14.1.0-1\n\n%DESC%\nfast line grepper\n\n%ARCH%\nany\n\n%CSIZE%\n1024\n\n%ISIZE%\n4194304\n\n",
+        "%NAME%\nripgrep\n\n%VERSION%\n14.1.0-1\n\n%DESC%\nfast line grepper\n\n%ARCH%\nany\n\n%CSIZE%\n1024\n\n%ISIZE%\n4194304\n\n%PROVIDES%\nrg-compat=1\n\n%CONFLICTS%\nrg-old\n\n%REPLACES%\nrg-legacy\n\n",
     )
     .unwrap();
     let tar_status = Command::new("tar")
@@ -356,7 +356,7 @@ fn test_command_query_files_changelog_and_repo_list() {
     let mock_pacman = root.join("pacman");
     fs::write(
         &mock_pacman,
-        "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in\n    -Fl) printf 'ripgrep usr/bin/rg\\n' ; exit 0 ;;\n    -Qc) printf '2026-01-01 14.1.0 release\\n' ; exit 0 ;;\n    -Sl) printf 'extra ripgrep 14.1.0-1 [installed]\\n' ; exit 0 ;;\n    -Q) printf 'ripgrep 14.1.0-1\\n' ; exit 0 ;;\n    -Qi) printf 'Name            : ripgrep\\nVersion         : 14.1.0-1\\nDescription     : fast line grepper\\nInstalled Size  : 4.00 MiB\\n\\n' ; exit 0 ;;\n  esac\ndone\nexit 0\n",
+        "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in\n    -Fl) printf 'ripgrep usr/bin/rg\\n' ; exit 0 ;;\n    -Qc) printf '2026-01-01 14.1.0 release\\n' ; exit 0 ;;\n    -Sl) printf 'extra ripgrep 14.1.0-1 [installed]\\n' ; exit 0 ;;\n    -Q) printf 'ripgrep 14.1.0-1\\n' ; exit 0 ;;\n    -Si) printf 'Repository      : extra\\nName            : ripgrep\\nVersion         : 14.1.0-1\\nDescription     : fast line grepper\\nProvides        : rg-compat=1\\nConflicts With  : rg-old\\nReplaces        : rg-legacy\\nInstalled Size  : 4.00 MiB\\n\\n' ; exit 0 ;;\n    -Qi) printf 'Name            : ripgrep\\nVersion         : 14.1.0-1\\nDescription     : fast line grepper\\nProvides        : rg-compat=1\\nConflicts With  : rg-old\\nReplaces        : rg-legacy\\nInstalled Size  : 4.00 MiB\\n\\n' ; exit 0 ;;\n  esac\ndone\nexit 0\n",
     )
     .unwrap();
     fs::set_permissions(&mock_pacman, fs::Permissions::from_mode(0o755)).unwrap();
@@ -446,6 +446,41 @@ fn test_command_query_files_changelog_and_repo_list() {
     let cl_json: serde_json::Value =
         serde_json::from_slice(&changelog.stdout).expect("valid json from changelog");
     assert!(cl_json["changelog"].as_str().unwrap().contains("14.1.0 release"));
+
+    let show_json_out = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--json",
+            "show",
+            "ripgrep",
+        ])
+        .output()
+        .unwrap();
+    assert!(show_json_out.status.success());
+    let show_json: serde_json::Value =
+        serde_json::from_slice(&show_json_out.stdout).expect("valid json from show");
+    assert_eq!(show_json["provides"], serde_json::json!(["rg-compat=1"]));
+    assert_eq!(show_json["conflicts"], serde_json::json!(["rg-old"]));
+    assert_eq!(show_json["replaces"], serde_json::json!(["rg-legacy"]));
+
+    let provides_out = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "provides",
+            "rg-compat",
+        ])
+        .output()
+        .unwrap();
+    assert!(provides_out.status.success());
+    assert!(String::from_utf8_lossy(&provides_out.stdout).contains("ripgrep"));
 
     let _ = fs::remove_dir_all(&root);
 }

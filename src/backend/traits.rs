@@ -176,6 +176,12 @@ pub struct PackageDetails {
     pub depends: Vec<String>,
     pub required_by: Vec<String>,
     pub opt_depends: Vec<String>,
+    #[serde(default)]
+    pub provides: Vec<String>,
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+    #[serde(default)]
+    pub replaces: Vec<String>,
     pub votes: Option<u64>,
 }
 
@@ -405,6 +411,11 @@ pub trait PackageManager: Send + Sync {
     async fn list_repo_packages(&self, _repo: &str) -> Result<Vec<PackageModel>, BackendError> {
         Err(BackendError::NotSupported(
             "per-repository package listing is not supported by this backend.".into(),
+        ))
+    }
+    async fn what_provides(&self, _capability: &str) -> Result<Vec<PackageModel>, BackendError> {
+        Err(BackendError::NotSupported(
+            "provides query is not supported by this backend.".into(),
         ))
     }
 

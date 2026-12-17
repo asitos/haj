@@ -228,6 +228,9 @@ pub fn parse_dnf_info_details(stdout: &str, package: &str) -> Option<PackageDeta
         depends: Vec::new(),
         required_by: Vec::new(),
         opt_depends: Vec::new(),
+        provides: Vec::new(),
+        conflicts: Vec::new(),
+        replaces: Vec::new(),
         votes: None,
     })
 }

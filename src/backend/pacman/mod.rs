@@ -358,6 +358,9 @@ impl PackageManager for PacmanBackend {
                 depends: pkg.depends,
                 required_by: Vec::new(),
                 opt_depends: pkg.opt_depends,
+                provides: pkg.provides,
+                conflicts: pkg.conflicts,
+                replaces: Vec::new(),
                 votes: Some(pkg.num_votes),
             }));
         }
@@ -1051,6 +1054,12 @@ impl PackageManager for PacmanBackend {
     async fn list_repo_packages(&self, repo: &str) -> Result<Vec<PackageModel>, BackendError> {
         let repo_owned = repo.to_string();
         self.run_blocking(move |root, config| ops::list_repo_packages(&repo_owned, root, config))
+            .await
+    }
+
+    async fn what_provides(&self, capability: &str) -> Result<Vec<PackageModel>, BackendError> {
+        let cap_owned = capability.to_string();
+        self.run_blocking(move |root, config| ops::what_provides(&cap_owned, root, config))
             .await
     }
 

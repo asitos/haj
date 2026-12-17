@@ -1101,6 +1101,23 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                         println!("  {} {}", prefix.dim(), opt.clone().dim());
                     }
                 }
+                for (label, items) in [
+                    ("provides:", &d.provides),
+                    ("conflicts:", &d.conflicts),
+                    ("replaces:", &d.replaces),
+                ] {
+                    if !items.is_empty() {
+                        println!("\n{}", label.bold().white());
+                        for (i, item) in items.iter().enumerate() {
+                            let prefix = if i == items.len() - 1 {
+                                "└─"
+                            } else {
+                                "├─"
+                            };
+                            println!("  {} {}", prefix.dim(), item.clone().yellow());
+                        }
+                    }
+                }
                 println!();
             }
             Ok(None) => {
@@ -1170,6 +1187,29 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                 });
             }
             Ok(text) => print_or_page(&text),
+            Err(e) => {
+                eprintln!("{} {}", "✗".red(), e);
+                std::process::exit(1);
+            }
+        },
+
+        Commands::Provides { target } => match backend_ref.what_provides(&target).await {
+            Ok(pkgs) if cli.json => emit_json(&pkgs),
+            Ok(pkgs) if pkgs.is_empty() => {
+                println!(
+                    "{} no packages provide '{}'.",
+                    "✗".red(),
+                    target.bold()
+                );
+            }
+            Ok(pkgs) => {
+                for pkg in pkgs {
+                    let line = print_search_entry(&pkg, &target, None);
+                    if !safe_println(line.trim_end_matches('\n')) {
+                        break;
+                    }
+                }
+            }
             Err(e) => {
                 eprintln!("{} {}", "✗".red(), e);
                 std::process::exit(1);

@@ -50,6 +50,9 @@ pub fn parse_apt_cache_show_details(stdout: &str, package: &str) -> Option<Packa
     let mut desc = None;
     let mut depends = Vec::new();
     let mut opt_depends = Vec::new();
+    let mut provides = Vec::new();
+    let mut conflicts = Vec::new();
+    let mut replaces = Vec::new();
 
     for line in stdout.lines() {
         if line.trim().is_empty() {
@@ -88,6 +91,15 @@ pub fn parse_apt_cache_show_details(stdout: &str, package: &str) -> Option<Packa
             .or_else(|| line.strip_prefix("Suggests: "))
         {
             opt_depends.extend(split_dep_list(opt));
+        } else if let Some(prov) = line.strip_prefix("Provides: ") {
+            provides.extend(split_dep_list(prov));
+        } else if let Some(conf) = line
+            .strip_prefix("Conflicts: ")
+            .or_else(|| line.strip_prefix("Breaks: "))
+        {
+            conflicts.extend(split_dep_list(conf));
+        } else if let Some(repl) = line.strip_prefix("Replaces: ") {
+            replaces.extend(split_dep_list(repl));
         }
     }
 
@@ -111,9 +123,43 @@ pub fn parse_apt_cache_show_details(stdout: &str, package: &str) -> Option<Packa
             depends,
             required_by: Vec::new(),
             opt_depends,
+            provides,
+            conflicts,
+            replaces,
             votes: None,
         })
     }
+}
+
+pub fn parse_apt_cache_showpkg_provides(stdout: &str) -> Vec<(String, String)> {
+    let mut in_reverse_provides = false;
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed == "Reverse Provides:" {
+            in_reverse_provides = true;
+            continue;
+        }
+        if !in_reverse_provides {
+            continue;
+        }
+        if trimmed.is_empty() || (trimmed.ends_with(':') && !trimmed.contains(' ')) {
+            if !out.is_empty() {
+                break;
+            }
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        if let (Some(pkg_raw), Some(ver_raw)) = (parts.next(), parts.next()) {
+            let name = strip_arch(pkg_raw);
+            let ver = ver_raw.trim().to_string();
+            if !name.is_empty() && seen.insert(name.clone()) {
+                out.push((name, ver));
+            }
+        }
+    }
+    out
 }
 
 pub fn parse_apt_cache_show(stdout: &str, package: &str) -> Option<PackageModel> {
@@ -887,5 +933,45 @@ Sources\tnoble\tnoble\tmain\t/var/lib/apt/lists/noble_main_Sources
             vec!["/var/lib/apt/lists/noble-updates_universe_Packages"]
         );
         assert!(parse_apt_indextargets(idx, "nonexistent").is_empty());
+    }
+
+    #[test]
+    fn test_parse_apt_cache_show_details_and_showpkg_provides() {
+        let show = "\
+Package: dash
+Version: 0.5.12-6
+Installed-Size: 180
+Provides: mail-shell, sh
+Conflicts: ash
+Breaks: bash (<< 5.0)
+Replaces: ash-legacy
+Depends: libc6 (>= 2.34)
+Description: POSIX-compliant shell
+";
+        let d = parse_apt_cache_show_details(show, "dash").unwrap();
+        assert_eq!(d.provides, vec!["mail-shell", "sh"]);
+        assert_eq!(d.conflicts, vec!["ash", "bash (<< 5.0)"]);
+        assert_eq!(d.replaces, vec!["ash-legacy"]);
+
+        let showpkg = "\
+Package: awk
+Versions:
+
+Reverse Depends:
+  base-files,awk
+Dependencies:
+Provides:
+Reverse Provides:
+gawk 1:5.2.1-2 -
+mawk:amd64 1.3.4-20240123-1 -
+gawk 1:5.2.1-2 -
+";
+        assert_eq!(
+            parse_apt_cache_showpkg_provides(showpkg),
+            vec![
+                ("gawk".to_string(), "1:5.2.1-2".to_string()),
+                ("mawk".to_string(), "1.3.4-20240123-1".to_string()),
+            ]
+        );
     }
 }

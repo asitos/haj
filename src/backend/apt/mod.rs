@@ -1185,6 +1185,39 @@ impl PackageManager for AptBackend {
         Ok(pkgs)
     }
 
+    async fn what_provides(&self, capability: &str) -> Result<Vec<PackageModel>, BackendError> {
+        let (showpkg_res, installed_map) = tokio::join!(
+            self.cmd("apt-cache")
+                .args(["showpkg", "--", capability])
+                .output(),
+            installed_packages_map(self.root.as_deref(), self.config.as_deref())
+        );
+        let output =
+            showpkg_res.map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
+        if !output.status.success() {
+            return Ok(Vec::new());
+        }
+        let mut results: Vec<PackageModel> = parser::parse_apt_cache_showpkg_provides(
+            &String::from_utf8_lossy(&output.stdout),
+        )
+        .into_iter()
+        .map(|(name, version)| {
+            let inst = installed_map.get(&name);
+            PackageModel {
+                name: name.clone(),
+                version: inst.map_or(version, |p| p.version.clone()),
+                repo: "apt".to_string(),
+                is_installed: inst.is_some(),
+                is_upgradable: false,
+                size_mb: inst.map_or(0.0, |p| p.size_mb),
+                desc: inst.and_then(|p| p.desc.clone()),
+            }
+        })
+        .collect();
+        results.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(results)
+    }
+
     async fn locate_file(&self, query: &str) -> Result<Vec<String>, BackendError> {
         let output = self
             .cmd("apt-file")
