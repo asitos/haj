@@ -703,7 +703,7 @@ impl PackageManager for AptBackend {
 
     fn build_upgrade_with_opts(&self, opts: &TxOptions) -> Result<CommandPlan, BackendError> {
         let merged = self.merge_opts(Some(opts));
-        let mut args = vec!["upgrade".to_string()];
+        let mut args = vec!["upgrade".to_string(), "--with-new-pkgs".to_string()];
         if merged.noconfirm {
             args.push("-y".to_string());
         }
@@ -939,7 +939,13 @@ impl PackageManager for AptBackend {
     async fn check_native_updates(&self) -> Result<Vec<(String, String, String)>, BackendError> {
         let output = self
             .cmd("apt-get")
-            .args(["-s", "-o", "Debug::NoLocking=true", "upgrade"])
+            .args([
+                "-s",
+                "-o",
+                "Debug::NoLocking=true",
+                "upgrade",
+                "--with-new-pkgs",
+            ])
             .output()
             .await
             .map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
@@ -1273,11 +1279,14 @@ mod tests {
         );
         assert_eq!(parse_deb_archive_filename("broken.deb"), None);
 
+        let up = backend.build_upgrade().unwrap();
+        assert!(up.args.contains(&"--with-new-pkgs".to_string()));
+
         let plans = vec![
             backend.build_install(&["htop"]).unwrap(),
             backend.build_remove(&["htop"]).unwrap(),
             backend.build_update().unwrap(),
-            backend.build_upgrade().unwrap(),
+            up,
             backend.build_fetch(&["htop"]).unwrap(),
             backend.build_clean().unwrap(),
             backend.build_clean_keep(2).unwrap(),
