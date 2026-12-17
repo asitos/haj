@@ -652,6 +652,27 @@ Options:
     )]
     Pkgbuild { package: String },
 
+    #[command(
+        aliases = ["check", "diagnose"],
+        help_template = "\
+\x1b[36;1mhaj doctor (aliases: check, diagnose)\x1b[0m
+
+Usage: haj doctor [OPTIONS]
+
+Description:
+  run read-only health diagnostics on privilege escalation, locks, sync state, and package databases
+
+Options:
+      --zero-exit  always exit 0 even when checks report problems
+  -v, --verbose    enable verbose debug logging
+  -h, --help       print help"
+    )]
+    Doctor {
+        /// Always exit 0 even if checks report problems
+        #[arg(long)]
+        zero_exit: bool,
+    },
+
     #[command(hide = true)]
     Completions {
         #[arg(value_enum)]
@@ -730,6 +751,9 @@ const KNOWN_VERBS: &[&str] = &[
     "merge",
     "pkgbuild",
     "pb",
+    "doctor",
+    "check",
+    "diagnose",
     "completions",
     "help",
 ];
@@ -798,6 +822,12 @@ pub fn normalize_args(raw: Vec<String>) -> Vec<String> {
     } else if rest.len() >= 2 && rest[0] == "list" && rest[1] == "files" {
         rest.drain(0..2);
         rest.insert(0, "files".to_string());
+    } else if rest.len() >= 2
+        && ((rest[0] == "check" && matches!(rest[1].as_str(), "health" | "system"))
+            || (rest[0] == "system" && rest[1] == "health"))
+    {
+        rest.drain(0..2);
+        rest.insert(0, "doctor".to_string());
     }
 
     let verb = rest[0].as_str();

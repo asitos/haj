@@ -1362,9 +1362,108 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                 println!("PKGBUILD inspection is not supported by this backend.");
             }
         }
+
+        Commands::Doctor { zero_exit } => {
+            let checks = run_doctor_checks(backend_ref, cli.root.as_deref()).await;
+            let mut failed = false;
+            println!(
+                "{} running system diagnostics ({})...\n",
+                "::".blue(),
+                backend_ref.name().cyan().bold()
+            );
+            for chk in &checks {
+                if chk.ok {
+                    println!("  {} {:<22} {}", "✓".green(), chk.name.as_str().bold(), chk.detail);
+                } else {
+                    failed = true;
+                    println!(
+                        "  {} {:<22} {}",
+                        "✗".red(),
+                        chk.name.as_str().bold(),
+                        chk.detail.as_str().red()
+                    );
+                }
+            }
+            if failed && !zero_exit {
+                std::process::exit(1);
+            }
+        }
     }
 
     Ok(())
+}
+
+async fn run_doctor_checks(
+    backend_ref: &dyn crate::backend::traits::PackageManager,
+    root: Option<&str>,
+) -> Vec<crate::backend::traits::DoctorCheck> {
+    let mut checks = Vec::new();
+
+    let priv_cmd = crate::core::resolve_privilege_cmd();
+    let priv_ok = crate::core::is_root() || crate::core::binary_in_path(&priv_cmd);
+    let priv_detail = if crate::core::is_root() {
+        "running as root".to_string()
+    } else if !priv_ok {
+        format!("privilege escalator '{priv_cmd}' not found in PATH")
+    } else if crate::core::has_cached_privilege_ticket().await {
+        format!("{priv_cmd} ready (cached)")
+    } else {
+        format!("{priv_cmd} available (prompts on write)")
+    };
+    checks.push(crate::backend::traits::DoctorCheck {
+        name: "privilege".to_string(),
+        ok: priv_ok,
+        detail: priv_detail,
+    });
+
+    if let Some(lock_rel) = backend_ref.lock_file_path() {
+        let lock_path = crate::backend::traits::rooted_path(root, lock_rel);
+        let locked = lock_path.exists();
+        checks.push(crate::backend::traits::DoctorCheck {
+            name: "database lock".to_string(),
+            ok: !locked,
+            detail: if locked {
+                format!("lock file present: {}", lock_path.display())
+            } else {
+                "no active lock".to_string()
+            },
+        });
+    }
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let sync_chk = match backend_ref.last_sync_timestamp() {
+        None => crate::backend::traits::DoctorCheck {
+            name: "sync freshness".to_string(),
+            ok: false,
+            detail: "no sync metadata found (run 'haj update')".to_string(),
+        },
+        Some(ts) => {
+            let days = now.saturating_sub(ts) / 86_400;
+            if days > 7 {
+                crate::backend::traits::DoctorCheck {
+                    name: "sync freshness".to_string(),
+                    ok: false,
+                    detail: format!("package index is stale ({days}d old; run 'haj update')"),
+                }
+            } else {
+                crate::backend::traits::DoctorCheck {
+                    name: "sync freshness".to_string(),
+                    ok: true,
+                    detail: if days == 0 {
+                        "synced today".to_string()
+                    } else {
+                        format!("last synced {days}d ago")
+                    },
+                }
+            }
+        }
+    };
+    checks.push(sync_chk);
+
+    checks.extend(backend_ref.doctor_checks().await);
+    checks
 }
 
 #[cfg(test)]

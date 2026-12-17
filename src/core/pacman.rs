@@ -154,7 +154,7 @@ pub(crate) fn resolve_ignore_pkgs(root: Option<&str>, config: Option<&str>) -> V
     meta.ignore_pkgs
 }
 
-fn resolve_db_and_repos(
+pub(crate) fn resolve_db_and_repos(
     root: Option<&str>,
     config: Option<&str>,
 ) -> (PathBuf, Option<Vec<String>>) {

@@ -174,6 +174,13 @@ pub struct PackageDetails {
     pub votes: Option<u64>,
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct DoctorCheck {
+    pub name: String,
+    pub ok: bool,
+    pub detail: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct SystemStats {
     pub explicit: usize,
@@ -451,6 +458,10 @@ pub trait PackageManager: Send + Sync {
 
     fn last_sync_timestamp(&self) -> Option<i64> {
         None
+    }
+
+    async fn doctor_checks(&self) -> Vec<DoctorCheck> {
+        Vec::new()
     }
 }
 

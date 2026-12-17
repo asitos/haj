@@ -771,6 +771,33 @@ impl PackageManager for DnfBackend {
             .map(|p| crate::backend::traits::rooted_path(self.root.as_deref(), p))
             .find_map(|p| crate::backend::traits::newest_mtime_epoch(&p, None, true))
     }
+
+    async fn doctor_checks(&self) -> Vec<crate::backend::traits::DoctorCheck> {
+        let mut checks = Vec::new();
+        match self.cmd().arg("check").output().await {
+            Ok(out) => {
+                let ok = out.status.success();
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                checks.push(crate::backend::traits::DoctorCheck {
+                    name: "dnf dependency check".to_string(),
+                    ok,
+                    detail: if ok {
+                        "dependency tree consistent".to_string()
+                    } else if err.is_empty() {
+                        format!("{} check exited {}", self.exec, out.status.code().unwrap_or(1))
+                    } else {
+                        err.lines().next().unwrap_or("dnf check failed").to_string()
+                    },
+                });
+            }
+            Err(e) => checks.push(crate::backend::traits::DoctorCheck {
+                name: "dnf dependency check".to_string(),
+                ok: false,
+                detail: format!("failed to run {} check: {e}", self.exec),
+            }),
+        }
+        checks
+    }
 }
 
 #[cfg(test)]

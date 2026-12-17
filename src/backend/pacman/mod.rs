@@ -907,6 +907,62 @@ impl PackageManager for PacmanBackend {
         crate::backend::traits::newest_mtime_epoch(&sync_dir, Some("db"), false)
     }
 
+    async fn doctor_checks(&self) -> Vec<crate::backend::traits::DoctorCheck> {
+        let mut checks = Vec::new();
+        let mut cmd = tokio::process::Command::new("pacman");
+        cmd.env("LC_ALL", "C").arg("-Dk");
+        if let Some(ref cfg) = self.config {
+            cmd.args(["--config", cfg]);
+        }
+        if let Some(ref root) = self.root {
+            cmd.args(["--root", root]);
+        }
+        match cmd.output().await {
+            Ok(out) => {
+                let ok = out.status.success();
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                checks.push(crate::backend::traits::DoctorCheck {
+                    name: "pacman database".to_string(),
+                    ok,
+                    detail: if ok {
+                        "local & sync databases consistent".to_string()
+                    } else if err.is_empty() {
+                        format!("pacman -Dk exited {}", out.status.code().unwrap_or(1))
+                    } else {
+                        err.lines().next().unwrap_or("pacman -Dk failed").to_string()
+                    },
+                });
+            }
+            Err(e) => checks.push(crate::backend::traits::DoctorCheck {
+                name: "pacman database".to_string(),
+                ok: false,
+                detail: format!("failed to run pacman -Dk: {e}"),
+            }),
+        }
+
+        let eff_root = self.root.clone();
+        let eff_cfg = self.config.clone();
+        if let Ok(freshness) = self
+            .run_blocking(move |r, c| {
+                let (db_root, repos) =
+                    crate::core::pacman::resolve_db_and_repos(eff_root.as_deref().or(r), eff_cfg.as_deref().or(c));
+                Ok(crate::core::pacman::inspect_sync_freshness_in(
+                    &db_root.join("sync"),
+                    repos.as_deref(),
+                ))
+            })
+            .await
+            && !freshness.missing_repos.is_empty()
+        {
+            checks.push(crate::backend::traits::DoctorCheck {
+                name: "configured repos".to_string(),
+                ok: false,
+                detail: format!("missing sync db for: {}", freshness.missing_repos.join(", ")),
+            });
+        }
+        checks
+    }
+
     async fn get_orphan_count(&self) -> Result<usize, BackendError> {
         self.run_blocking(ops::get_orphan_count).await
     }

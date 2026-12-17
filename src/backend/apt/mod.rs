@@ -1,7 +1,7 @@
 pub mod parser;
 use crate::backend::traits::{
-    BackendError, Capabilities, CommandPlan, ConflictInfo, ExternalResolution, HistoryEntry,
-    InstallSummary, LogEntry, PackageDetails, PackageManager, SystemStats, TxOptions,
+    BackendError, Capabilities, CommandPlan, ConflictInfo, DoctorCheck, ExternalResolution,
+    HistoryEntry, InstallSummary, LogEntry, PackageDetails, PackageManager, SystemStats, TxOptions,
 };
 use crate::core::package::PackageModel;
 use async_trait::async_trait;
@@ -1126,6 +1126,77 @@ impl PackageManager for AptBackend {
     fn last_sync_timestamp(&self) -> Option<i64> {
         let dir = crate::backend::traits::rooted_path(self.root.as_deref(), "/var/lib/apt/lists");
         crate::backend::traits::newest_mtime_epoch(&dir, None, false)
+    }
+
+    async fn doctor_checks(&self) -> Vec<DoctorCheck> {
+        let mut checks = Vec::new();
+        let (audit_res, apt_check_res) = tokio::join!(
+            self.cmd("dpkg").arg("--audit").output(),
+            self.cmd("apt-get")
+                .args(["-o", "Debug::NoLocking=true", "check"])
+                .output()
+        );
+
+        match audit_res {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let ok = out.status.success() && stdout.is_empty();
+                let detail = if ok {
+                    "no broken dpkg packages".to_string()
+                } else if !stdout.is_empty() {
+                    stdout.lines().next().unwrap_or("dpkg audit warning").to_string()
+                } else {
+                    stderr
+                };
+                checks.push(DoctorCheck {
+                    name: "dpkg audit".to_string(),
+                    ok,
+                    detail,
+                });
+            }
+            Err(e) => checks.push(DoctorCheck {
+                name: "dpkg audit".to_string(),
+                ok: false,
+                detail: format!("failed to run dpkg --audit: {e}"),
+            }),
+        }
+
+        match apt_check_res {
+            Ok(out) => {
+                let ok = out.status.success();
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                checks.push(DoctorCheck {
+                    name: "apt dependency check".to_string(),
+                    ok,
+                    detail: if ok {
+                        "dependency tree consistent".to_string()
+                    } else if stderr.is_empty() {
+                        format!("apt-get check exited {}", out.status.code().unwrap_or(1))
+                    } else {
+                        stderr.lines().next().unwrap_or("apt-get check failed").to_string()
+                    },
+                });
+            }
+            Err(e) => checks.push(DoctorCheck {
+                name: "apt dependency check".to_string(),
+                ok: false,
+                detail: format!("failed to run apt-get check: {e}"),
+            }),
+        }
+
+        let mint_path =
+            crate::backend::traits::rooted_path(self.root.as_deref(), "/usr/local/bin/apt");
+        if is_mint_apt_wrapper(&mint_path) {
+            checks.push(DoctorCheck {
+                name: "mint apt wrapper".to_string(),
+                ok: true,
+                detail: "detected /usr/local/bin/apt; safely bypassed via apt-get/apt-cache"
+                    .to_string(),
+            });
+        }
+
+        checks
     }
 }
 
