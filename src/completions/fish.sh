@@ -69,6 +69,7 @@ complete -c haj -s c -l config -r -d 'specify an alternate pacman config file'
 complete -c haj -l root -r -d 'specify an alternate installation root'
 complete -c haj -s v -l verbose -d 'enable verbose debug logging'
 complete -c haj -s d -l dry-run -d 'preview a command without modifying the system'
+complete -c haj -l json -d 'emit JSON output on read commands'
 complete -c haj -s V -l version -d 'show version info'
 complete -c haj -s h -l help -d 'display help message'
 
@@ -97,6 +98,9 @@ complete -c haj -n '__fish_haj_needs_command' -a 'clean' -d 'clean the package c
 complete -c haj -n '__fish_haj_needs_command' -a 'mark' -d 'change a package install reason'
 complete -c haj -n '__fish_haj_needs_command' -a 'diff' -d 'interactively manage and merge .pacnew files'
 complete -c haj -n '__fish_haj_needs_command' -a 'pkgbuild' -d 'read and print the PKGBUILD file of a package from the AUR'
+complete -c haj -n '__fish_haj_needs_command' -a 'doctor check diagnose' -d 'run system and backend health diagnostics'
+complete -c haj -n '__fish_haj_needs_command' -a 'dump backup snapshot' -d 'export explicitly installed packages to TOML'
+complete -c haj -n '__fish_haj_needs_command' -a 'restore replay' -d 'install missing packages from a TOML manifest'
 
 
 # --- DYNAMIC COMPLETIONS ---
@@ -107,6 +111,7 @@ complete -c haj -n '__fish_seen_subcommand_from downgrade sink rollback' -f -a '
 complete -c haj -n '__fish_seen_subcommand_from group g' -f -a '(__fish_haj_groups)'
 complete -c haj -n '__fish_seen_subcommand_from load l' -f -a '(__fish_complete_suffix pkg.tar.zst; __fish_complete_suffix pkg.tar.xz; __fish_complete_suffix pkg.tar.gz; __fish_complete_suffix pkg.tar.bz2; __fish_complete_suffix pkg.tar.lz4; __fish_complete_suffix pkg.tar.lzo; __fish_complete_suffix pkg.tar; __fish_complete_suffix deb; __fish_complete_suffix rpm)'
 complete -c haj -n '__fish_seen_subcommand_from owns ow' -F
+complete -c haj -n '__fish_seen_subcommand_from dump backup snapshot restore replay' -F
 
 
 # --- COMMAND-SPECIFIC OPTIONS ---
@@ -117,3 +122,5 @@ complete -c haj -n '__fish_seen_subcommand_from list ls' -s f -l foreign -d 'sho
 complete -c haj -n '__fish_seen_subcommand_from clean c' -s k -l keep -d 'number of package versions to keep'
 complete -c haj -n '__fish_seen_subcommand_from history h' -s l -l limit -d 'number of recent changes to show'
 complete -c haj -n '__fish_seen_subcommand_from upgrade jump' -l no-sync -d 'do not sync remote repositories first'
+complete -c haj -n '__fish_seen_subcommand_from doctor check diagnose' -l zero-exit -d 'always exit 0 even when checks report problems'
+complete -c haj -n '__fish_seen_subcommand_from dump backup snapshot' -l no-header -d 'omit generated metadata comment header'

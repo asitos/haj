@@ -103,18 +103,30 @@ _haj_completions() {
             COMPREPLY=( $(compgen -W "--no-sync" -- "$cur") )
             return 0
             ;;
+        doctor|check|diagnose)
+            COMPREPLY=( $(compgen -W "--zero-exit" -- "$cur") )
+            return 0
+            ;;
+        dump|backup|snapshot)
+            COMPREPLY=( $(compgen -W "--no-header" -- "$cur"; compgen -f -- "$cur") )
+            return 0
+            ;;
+        restore|replay)
+            COMPREPLY=( $(compgen -f -- "$cur") )
+            return 0
+            ;;
     esac
 
     # Complete global options if they start with -
     if [[ "$cur" == -* ]]; then
-        opts="-a --aur -r --repo --from -y --noconfirm -n --needed -i --ignore -c --config --root -v --verbose -d --dry-run -V --version -h --help"
+        opts="-a --aur -r --repo --from -y --noconfirm -n --needed -i --ignore -c --config --root -v --verbose -d --dry-run --json -V --version -h --help"
         COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
         return 0
     fi
 
     # Complete commands
     if [ $COMP_CWORD -eq 1 ]; then
-        opts="tui update refresh upgrade install add remove uninstall drop search find show about group list stats load fetch download downgrade sink rollback owns which files locate where history orphan orphans prune clean mark diff pacnew pkgbuild pb"
+        opts="tui update refresh upgrade install add remove uninstall drop search find show about group list stats load fetch download downgrade sink rollback owns which files locate where history orphan orphans prune clean mark diff pacnew pkgbuild pb doctor check diagnose dump backup snapshot restore replay"
         COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
         return 0
     fi

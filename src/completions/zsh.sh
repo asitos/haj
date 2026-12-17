@@ -64,6 +64,7 @@ _haj() {
         '--root[specify an alternate installation root]:root dir:_files -/' \
         '(-v --verbose)'{-v,--verbose}'[enable verbose debug logging]' \
         '(-d --dry-run)'{-d,--dry-run}'[preview a command without modifying the system]' \
+        '--json[emit JSON output on read commands]' \
         '(-V --version)'{-V,--version}'[show version info]' \
         '(-h --help)'{-h,--help}'[display help message]' \
         '1: :->cmds' \
@@ -97,6 +98,14 @@ _haj() {
                 'diff:interactively manage and merge .pacnew files'
                 'pkgbuild:read and print the PKGBUILD file of a package from the AUR'
                 'pb:read and print the PKGBUILD file of a package from the AUR'
+                'doctor:run system and backend health diagnostics'
+                'check:run system and backend health diagnostics'
+                'diagnose:run system and backend health diagnostics'
+                'dump:export explicitly installed packages to TOML'
+                'backup:export explicitly installed packages to TOML'
+                'snapshot:export explicitly installed packages to TOML'
+                'restore:install missing packages from a TOML manifest'
+                'replay:install missing packages from a TOML manifest'
             )
             _describe -t commands 'haj commands' subcmds
             ;;
@@ -137,6 +146,18 @@ _haj() {
                 upgrade|jump)
                     _arguments \
                         '--no-sync[do not sync remote repositories first]'
+                    ;;
+                doctor|check|diagnose)
+                    _arguments \
+                        '--zero-exit[always exit 0 even when checks report problems]'
+                    ;;
+                dump|backup|snapshot)
+                    _arguments \
+                        '--no-header[omit generated metadata comment header]' \
+                        '*:manifest file:_files -g "*.toml"'
+                    ;;
+                restore|replay)
+                    _files -g "*.toml"
                     ;;
             esac
             ;;

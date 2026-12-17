@@ -195,4 +195,20 @@ fn test_cli_short_help_is_compact_and_help_subcommand_works() {
         .output()
         .expect("Failed to execute haj help search");
     assert!(sub_out.status.success());
+
+    for shell in ["bash", "zsh", "fish"] {
+        let comp = Command::new(env!("CARGO_BIN_EXE_haj"))
+            .args(["completions", shell])
+            .output()
+            .expect("Failed to generate completions");
+        assert!(comp.status.success());
+        let text = str::from_utf8(&comp.stdout).unwrap();
+        let json_opt = if shell == "fish" { "-l json" } else { "--json" };
+        for needle in ["doctor", "dump", "restore", json_opt] {
+            assert!(
+                text.contains(needle),
+                "{shell} completion missing '{needle}'"
+            );
+        }
+    }
 }
