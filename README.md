@@ -208,29 +208,42 @@ docker run --rm -it \
 |---------|---------|--------|
 | `tui` | `t` | launch the interactive package manager dashboard |
 | `update` | `up`, `sync`, `refresh` | synchronize remote repositories |
-| `upgrade [pkg]` | `jump` | upgrade system or specific packages (`--no-sync`) |
-| `install <pkg\|file>` | `add`, `i`, `a` | install packages or local archive (`--from aur\|repo`) |
-| `remove <pkg>` | `rm`, `toss`, `uninstall`, `delete`, `drop` | remove packages & unneeded dependencies |
-| `search <query>` | `s`, `find` | search official repositories & aur |
-| `show <pkg>` | `info`, `about`, `describe` | show detailed package information |
+| `upgrade [pkg]` | `jump` | upgrade system or packages (`--no-sync`, `--full`) |
+| `install <pkg\|file>` | `add`, `i`, `a` | install packages or local archive (`--from aur\|repo`, `--asdeps`, `--reinstall`, `--release <rel>`) |
+| `remove <pkg>` | `rm`, `toss`, `uninstall`, `delete`, `drop` | remove packages & unneeded deps (`--purge`) |
+| `search <query>` | `s`, `find` | search repositories & aur (`-Q` / `--installed` for local only) |
+| `show <pkg>` | `info`, `about`, `describe` | show detailed package info (depends, provides, conflicts, replaces) |
 | `group <name>` | `g` | browse and install package groups / meta-packages |
-| `list [filter]` | `ls` | list installed packages (`explicit`, `deps`, `aur`, `foreign`, `orphans`, `updates`) |
+| `list [filter]` | `ls` | list packages (`explicit`, `deps`, `aur`, `foreign`, `orphans`, `updates`, `repo <name>`, `-q <pat>`) |
 | `stats` | `st` | show system health and package statistics |
-| `load <file>` | `l` | install a local package archive (`.pkg.tar.*`; wip `.deb` / `.rpm`) |
+| `load <file>` | `l` | install a local package archive (`.pkg.tar.*`, `.deb`, `.rpm`) |
 | `fetch <pkg>` | `f`, `download`, `get` | download packages without installing |
 | `downgrade <pkg> [to <ver>]` | `sink`, `rollback` | downgrade an installed package |
 | `owns <file>` | `ow`, `owner`, `which` | find which installed package owns a file (`who owns <path>`) |
-| `files [in\|of] <pkg>` | `lf` | list files installed by a package (`list files <pkg>`) |
-| `locate <query>` | `loc`, `where`, `find-file` | search repositories for a file (`pacman -F`) |
+| `files [-R] <pkg>` | `lf` | list installed or remote (`-R`) package files (`list files <pkg>`) |
+| `locate <query>` | `loc`, `where`, `find-file` | search repositories for a file (`pacman -F` / `apt-file`) |
+| `provides <target>` | `wp`, `whatprovides` | find packages providing a capability (`what provides sh`) |
+| `changelog <pkg>` | `cl` | display package changelog entries |
 | `history` | `h` | show recent package changes (`-l <n>`) |
-| `orphan` | `o`, `orphans`, `autoremove`, `prune` | detect or remove orphaned dependencies |
-| `clean [cache\|orphans]` | `c` | clean package cache (`-k <n>`) or orphans |
+| `undo [steps]` | — | roll back last `N` package transactions from history |
+| `orphan [--purge]` | `o`, `orphans`, `autoremove`, `prune` | detect or remove orphaned dependencies (`--purge`) |
+| `clean [cache\|orphans\|foreign]` | `c` | clean package cache (`-k <n>`), orphans, or foreign packages (`--purge`) |
 | `mark <pkg> [as explicit\|dep]` | `m` | set or toggle a package's install reason |
+| `hold <pkg>...` / `unhold` / `holds` | `pin` / `unpin` / `pinned` | manage persistent upgrade holds (`IgnorePkg` / `apt-mark hold` / `exclude`) |
+| `verify [-t] [pkg]` | — | verify installed file presence or checksums (`-t`) |
+| `fix` | `repair` | repair broken dependencies or missing package files |
+| `inspect [-f] [-x <dir>] <file>` | `probe` | inspect metadata, list files (`-f`), or extract (`-x`) a local archive |
+| `source [--build-deps] [--build] <pkg>` | `src` | fetch source, install build deps, or build package |
+| `lint <target>` | — | run distro package linter (`namcap`, `lintian`, `rpmlint`) |
 | `diff` | `pn`, `pacnew`, `merge` | interactively manage and merge `.pacnew` config files |
 | `pkgbuild <pkg>` | `pb` | read the `PKGBUILD` of an aur package |
+| `doctor [--zero-exit]` | `check`, `diagnose` | run system & backend health checks |
+| `dump [path]` | `backup`, `snapshot` | export explicitly installed packages to TOML |
+| `restore <path>` | `replay` | install missing packages from TOML snapshot |
+| `shell` | `sh`, `repl` | launch interactive cli command shell |
 
 - `-a`, `--aur` : restrict operations to the aur.
-- `-r`, `--repo` : restrict operations to arch repositories.
+- `-r`, `--repo` : restrict operations to native repositories.
 - `--from <source>` : restrict operations to `aur` or `repo`.
 - `-y`, `--noconfirm` : bypass all confirmation prompts.
 - `-n`, `--needed` : do not reinstall up-to-date packages (skips up-to-date AUR builds too).
@@ -238,6 +251,7 @@ docker run --rm -it \
 - `-c`, `--config <path>` : specify an alternate package manager config file (`pacman.conf`; wip `apt`/`dnf.conf`).
 - `--root <path>` : specify an alternate installation root.
 - `--no-sync` : do not sync package databases before upgrading (`upgrade`).
+- `--json` : emit machine-readable json output on read-only commands.
 - `-v`, `--verbose` : enable verbose debug logging.
 - `-d`, `--dry-run` : preview a command without modifying the system.
 - `-h` / `--help` : `-h` prints concise short help; `--help` prints full reference (or run `man haj`).
@@ -274,18 +288,28 @@ haj sync
 haj upgrade
 haj upgrade --no-sync
 
-# inspect packages, files, and ownership
+# inspect packages, files, provides, and ownership
 haj about neovim
 haj who owns /usr/bin/bash
 haj list files of bash
+haj what provides sh
+haj list repo extra -q grep
+haj changelog bash
 haj list updates
 haj list explicit
 
-# manage marks, downgrades, cache, and orphans
+# manage marks, holds, verify, snapshots, cache, and orphans
 haj mark bash as explicit
+haj hold linux mesa
+haj list holds
+haj verify -t bash
+haj fix
+haj undo
+haj dump packages.toml
+haj restore packages.toml
 haj downgrade bash to 5.2.026-1
 haj clean cache -k 2
-haj clean orphans
+haj clean orphans --purge
 haj prune
 ```
 
