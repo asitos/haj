@@ -434,6 +434,7 @@ pub fn parse_dnf_history_list(stdout: &str, limit: usize) -> Vec<HistoryEntry> {
             action: action.to_string(),
             package: cmd,
             version: String::new(),
+            prev_version: None,
         });
         if entries.len() >= limit {
             break;

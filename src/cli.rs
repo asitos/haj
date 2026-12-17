@@ -733,6 +733,72 @@ Options:
     Diff,
 
     #[command(
+        help_template = "\
+\x1b[36;1mhaj verify\x1b[0m
+
+Usage: haj verify [OPTIONS] [package]
+
+Description:
+  verify installed package file presence and integrity (pacman -Qk / dpkg --verify)
+
+Arguments:
+  [package]  optional installed package name
+
+Options:
+  -t, --thorough  check checksums/mtimes (pacman -Qkk / debsums -s)
+  -v, --verbose   enable verbose debug logging
+  -h, --help      print help"
+    )]
+    Verify {
+        /// Check file checksums/mtimes thoroughly
+        #[arg(short = 't', long)]
+        thorough: bool,
+        package: Option<String>,
+    },
+
+    #[command(
+        alias = "repair",
+        help_template = "\
+\x1b[36;1mhaj fix (alias: repair)\x1b[0m
+
+Usage: haj fix [OPTIONS]
+
+Description:
+  repair broken dependencies or missing package files
+
+Options:
+  -y, --noconfirm  bypass all confirmation prompts
+  -d, --dry-run    preview repair actions without modifying the system
+  -v, --verbose    enable verbose debug logging
+  -h, --help       print help"
+    )]
+    Fix,
+
+    #[command(
+        help_template = "\
+\x1b[36;1mhaj undo\x1b[0m
+
+Usage: haj undo [OPTIONS] [steps]
+
+Description:
+  roll back the last N package transactions from history
+
+Arguments:
+  [steps]  number of recent transactions to undo [default: 1]
+
+Options:
+  -y, --noconfirm  bypass all confirmation prompts
+  -d, --dry-run    preview undo plan without modifying the system
+  -v, --verbose    enable verbose debug logging
+  -h, --help       print help"
+    )]
+    Undo {
+        /// Number of recent transactions to undo
+        #[arg(default_value_t = 1)]
+        steps: usize,
+    },
+
+    #[command(
         alias = "pb",
         help_template = "\
 \x1b[36;1mhaj pkgbuild (alias: pb)\x1b[0m
@@ -937,6 +1003,10 @@ const KNOWN_VERBS: &[&str] = &[
     "provides",
     "wp",
     "whatprovides",
+    "verify",
+    "fix",
+    "repair",
+    "undo",
     "shell",
     "sh",
     "repl",

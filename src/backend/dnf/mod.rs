@@ -2,7 +2,7 @@ pub mod parser;
 
 use crate::backend::traits::{
     BackendError, Capabilities, CommandPlan, ConflictInfo, ExternalResolution, HistoryEntry,
-    InstallSummary, LogEntry, PackageDetails, PackageManager, SystemStats, TxOptions,
+    InstallSummary, LogEntry, PackageDetails, PackageManager, SystemStats, TxOptions, VerifyIssue,
 };
 use crate::core::package::PackageModel;
 use async_trait::async_trait;
@@ -720,6 +720,52 @@ impl PackageManager for DnfBackend {
             &String::from_utf8_lossy(&out.stdout),
             &installed_names,
         ))
+    }
+
+    async fn verify_packages(
+        &self,
+        package: Option<&str>,
+        _thorough: bool,
+    ) -> Result<Vec<VerifyIssue>, BackendError> {
+        let mut cmd = self.rpm_cmd();
+        if let Some(pkg) = package {
+            cmd.args(["-V", pkg]);
+        } else {
+            cmd.arg("-Va");
+        }
+        let out = cmd
+            .output()
+            .await
+            .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+        let issues = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| VerifyIssue {
+                package: package.unwrap_or("").to_string(),
+                detail: l.trim().to_string(),
+            })
+            .collect();
+        Ok(issues)
+    }
+
+    fn build_fix(&self, opts: &TxOptions) -> Result<Vec<CommandPlan>, BackendError> {
+        let mut args = vec!["check".to_string()];
+        if opts.noconfirm {
+            args.push("-y".to_string());
+        }
+        Ok(vec![CommandPlan::new(self.exec, args, false)])
+    }
+
+    fn build_rollback_plans(
+        &self,
+        _steps: usize,
+        opts: &TxOptions,
+    ) -> Result<Vec<CommandPlan>, BackendError> {
+        let mut args = vec!["history".to_string(), "undo".to_string(), "last".to_string()];
+        if opts.noconfirm {
+            args.push("-y".to_string());
+        }
+        Ok(vec![CommandPlan::new(self.exec, args, true)])
     }
 
     async fn locate_file(&self, file: &str) -> Result<Vec<String>, BackendError> {

@@ -1436,24 +1436,28 @@ mod tests {
                 action: "installed".into(),
                 package: "ripgrep".into(),
                 version: "14.1.0".into(),
+                ..Default::default()
             },
             HistoryEntry {
                 timestamp: "2026-10-01 12:00:05".into(),
                 action: "installed".into(),
                 package: "fd".into(),
                 version: "10.0.0".into(),
+                ..Default::default()
             },
             HistoryEntry {
                 timestamp: "2026-09-29 09:30:00".into(),
                 action: "downgraded".into(),
                 package: "curl".into(),
                 version: "8.5.0".into(),
+                ..Default::default()
             },
             HistoryEntry {
                 timestamp: "2026-09-28 08:00:00".into(),
                 action: "reinstalled".into(),
                 package: "git".into(),
                 version: "2.45.0".into(),
+                ..Default::default()
             },
         ];
         let txs = transactions_from_history(entries);

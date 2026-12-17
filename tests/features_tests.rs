@@ -484,3 +484,56 @@ fn test_command_query_files_changelog_and_repo_list() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_command_verify_fix_and_rollback() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!("haj_test_verify_fix_rb_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("var/log")).unwrap();
+    fs::write(
+        root.join("var/log/pacman.log"),
+        "[2026-10-01T12:00:00+0000] [ALPM] installed htop (3.3.0-1)\n",
+    )
+    .unwrap();
+
+    let mock_pacman = root.join("pacman");
+    fs::write(
+        &mock_pacman,
+        "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in\n    -Qk) echo 'warning: nano: /usr/bin/nano (No such file or directory)' >&2 ; echo 'nano: 10 total files, 1 missing file' ; exit 1 ;;\n  esac\ndone\nexit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&mock_pacman, fs::Permissions::from_mode(0o755)).unwrap();
+    let path_env = format!("{}:{}", root.display(), std::env::var("PATH").unwrap_or_default());
+
+    let verify_out = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args(["--root", root.to_str().unwrap(), "--json", "verify"])
+        .output()
+        .unwrap();
+    assert!(!verify_out.status.success());
+    let issues: serde_json::Value =
+        serde_json::from_slice(&verify_out.stdout).expect("valid json from haj verify");
+    assert_eq!(issues[0]["package"], "nano");
+
+    let fix_out = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args(["--root", root.to_str().unwrap(), "--dry-run", "fix"])
+        .output()
+        .unwrap();
+    assert!(fix_out.status.success());
+    let fix_stdout = String::from_utf8_lossy(&fix_out.stdout);
+    assert!(fix_stdout.contains("nano") && fix_stdout.contains("[dry run]"));
+
+    let rb_out = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args(["--root", root.to_str().unwrap(), "--dry-run", "undo"])
+        .output()
+        .unwrap();
+    assert!(rb_out.status.success());
+    let rb_stdout = String::from_utf8_lossy(&rb_out.stdout);
+    assert!(rb_stdout.contains("remove:") && rb_stdout.contains("htop"));
+
+    let _ = fs::remove_dir_all(&root);
+}

@@ -1,6 +1,6 @@
 use crate::backend::traits::{
     BackendError, Capabilities, CommandPlan, ConflictInfo, ExternalResolution, HistoryEntry,
-    InstallSummary, LogEntry, PackageDetails, PackageManager, SystemStats, TxOptions,
+    InstallSummary, LogEntry, PackageDetails, PackageManager, SystemStats, TxOptions, VerifyIssue,
 };
 use crate::core::package::PackageModel;
 use async_trait::async_trait;
@@ -45,11 +45,21 @@ where
         if let Some((action, body)) = parsed
             && let Some((pkg, ver)) = body.split_once(' ')
         {
+            let ver_str = ver.trim().to_string();
+            let prev_version = if action == "upgraded" || action == "downgraded" {
+                ver_str
+                    .trim_matches(|c| c == '(' || c == ')')
+                    .split_once(" -> ")
+                    .map(|(old, _)| old.trim().to_string())
+            } else {
+                None
+            };
             matched.push(HistoryEntry {
                 timestamp: ts,
                 action: action.to_string(),
                 package: pkg.to_string(),
-                version: ver.trim().to_string(),
+                version: ver_str,
+                prev_version,
             });
         }
     }
@@ -58,6 +68,36 @@ where
     let mut entries = matched[start..].to_vec();
     entries.reverse();
     entries
+}
+
+fn parse_pacman_verify(stdout: &str, stderr: &str) -> Vec<VerifyIssue> {
+    let mut issues = Vec::new();
+    for line in stderr.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("warning: ")
+            && let Some((pkg, detail)) = rest.split_once(": ")
+        {
+            issues.push(VerifyIssue {
+                package: pkg.trim().to_string(),
+                detail: detail.trim().to_string(),
+            });
+        }
+    }
+    if issues.is_empty() {
+        for line in stdout.lines() {
+            let trimmed = line.trim();
+            if let Some((pkg, rest)) = trimmed.split_once(": ")
+                && ((rest.contains("missing file") && !rest.contains("0 missing file"))
+                    || (rest.contains("altered file") && !rest.contains("0 altered file")))
+            {
+                issues.push(VerifyIssue {
+                    package: pkg.trim().to_string(),
+                    detail: rest.trim().to_string(),
+                });
+            }
+        }
+    }
+    issues
 }
 
 #[derive(Default)]
@@ -1063,6 +1103,42 @@ impl PackageManager for PacmanBackend {
             .await
     }
 
+    async fn verify_packages(
+        &self,
+        package: Option<&str>,
+        thorough: bool,
+    ) -> Result<Vec<VerifyIssue>, BackendError> {
+        let mut cmd = tokio::process::Command::new("pacman");
+        cmd.env("LC_ALL", "C")
+            .arg(if thorough { "-Qkk" } else { "-Qk" });
+        if let Some(ref cfg) = self.config {
+            cmd.args(["--config", cfg]);
+        }
+        if let Some(ref root) = self.root {
+            cmd.args(["--root", root]);
+        }
+        if let Some(pkg) = package {
+            cmd.args(["--", pkg]);
+        }
+        let out = cmd
+            .output()
+            .await
+            .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if !out.status.success() && stderr.contains("error:") && !stderr.contains("warning:") {
+            let msg = stderr
+                .lines()
+                .find(|l| l.contains("error:"))
+                .unwrap_or("pacman verify failed");
+            return Err(BackendError::ExecutionError(
+                out.status.code().unwrap_or(1),
+                msg.to_string(),
+            ));
+        }
+        Ok(parse_pacman_verify(&stdout, &stderr))
+    }
+
     async fn locate_file(&self, file: &str) -> Result<Vec<String>, BackendError> {
         let mut cmd = tokio::process::Command::new("pacman");
         cmd.env("LC_ALL", "C").arg("-F");
@@ -1501,5 +1577,29 @@ mod tests {
         assert!(deps_inst.args.contains(&"--asdeps".to_string()));
         assert!(!deps_inst.args.contains(&"--needed".to_string()));
         assert!(deps_inst.args.contains(&"extra/htop".to_string()));
+    }
+
+    #[test]
+    fn test_parse_pacman_verify_and_history_prev_version() {
+        let warn_out = parse_pacman_verify(
+            "bash: 100 total files, 1 missing file\nripgrep: 10 total files, 0 missing files\n",
+            "warning: bash: /usr/bin/bash (No such file or directory)\n",
+        );
+        assert_eq!(warn_out.len(), 1);
+        assert_eq!(warn_out[0].package, "bash");
+        assert!(warn_out[0].detail.contains("/usr/bin/bash"));
+
+        let summary_only = parse_pacman_verify(
+            "nano: 40 total files, 2 missing files\nvim: 80 total files, 0 missing files\n",
+            "",
+        );
+        assert_eq!(summary_only.len(), 1);
+        assert_eq!(summary_only[0].package, "nano");
+
+        let lines = vec![
+            "[2026-11-25T18:37:00+0530] [ALPM] upgraded foo (1.0-1 -> 2.0-1)".to_string(),
+        ];
+        let parsed = parse_pacman_history_lines(lines, 5);
+        assert_eq!(parsed[0].prev_version.as_deref(), Some("1.0-1"));
     }
 }

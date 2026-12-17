@@ -1,5 +1,5 @@
 use crate::backend::traits::{
-    ConflictInfo, HistoryEntry, InstallSummary, PackageDetails, TransactionAction,
+    ConflictInfo, HistoryEntry, InstallSummary, PackageDetails, TransactionAction, VerifyIssue,
 };
 use crate::core::package::PackageModel;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
@@ -544,6 +544,18 @@ fn push_apt_history_list(
             let inner = parts[1].trim_end_matches(')');
             let mut pieces = inner.split(',').map(str::trim);
             let first = pieces.next().unwrap_or("");
+            let prev_version = if upgrade_mode && pieces.clone().next().is_some() {
+                let second = pieces.next().unwrap_or("");
+                if !first.is_empty() && !second.is_empty() && second != "automatic" {
+                    Some(first.to_string())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let mut pieces = inner.split(',').map(str::trim);
+            let first = pieces.next().unwrap_or("");
             let ver = if upgrade_mode {
                 pieces.next().unwrap_or(first)
             } else {
@@ -555,9 +567,50 @@ fn push_apt_history_list(
                 action: action.to_string(),
                 package: name,
                 version: ver,
+                prev_version,
             });
         }
     }
+}
+
+pub fn parse_dpkg_verify(stdout: &str) -> Vec<VerifyIssue> {
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            // dpkg --verify lines look like: `??5?????? c /etc/foo.conf` or `missing     /usr/bin/foo`
+            let path = trimmed.split_whitespace().last().unwrap_or(trimmed);
+            Some(VerifyIssue {
+                package: String::new(),
+                detail: format!("{trimmed} ({path})"),
+            })
+        })
+        .collect()
+}
+
+pub fn parse_debsums_output(stdout: &str, stderr: &str) -> Vec<VerifyIssue> {
+    let mut issues = Vec::new();
+    for line in stdout.lines().chain(stderr.lines()) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // debsums formats: `debsums: changed file /etc/foo (from bar package)` or `debsums: missing file /usr/bin/x (from pkg package)`
+        let pkg = trimmed
+            .split("(from ")
+            .nth(1)
+            .and_then(|s| s.split_whitespace().next())
+            .map(strip_arch)
+            .unwrap_or_default();
+        issues.push(VerifyIssue {
+            package: pkg,
+            detail: trimmed.to_string(),
+        });
+    }
+    issues
 }
 
 pub fn parse_history_log(content: &str) -> Vec<HistoryEntry> {
@@ -973,5 +1026,26 @@ gawk 1:5.2.1-2 -
                 ("mawk".to_string(), "1.3.4-20240123-1".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn test_parse_apt_verify_and_history_prev_version() {
+        let dpkg_v = "??5?????? c /etc/nanorc\nmissing     /usr/bin/nano\n";
+        let v_issues = parse_dpkg_verify(dpkg_v);
+        assert_eq!(v_issues.len(), 2);
+        assert!(v_issues[0].detail.contains("/etc/nanorc"));
+        assert!(v_issues[1].detail.contains("/usr/bin/nano"));
+
+        let debsums_err =
+            "debsums: changed file /etc/nanorc (from nano package)\ndebsums: missing file /usr/bin/foo (from foo-bin package)\n";
+        let d_issues = parse_debsums_output("", debsums_err);
+        assert_eq!(d_issues.len(), 2);
+        assert_eq!(d_issues[0].package, "nano");
+        assert_eq!(d_issues[1].package, "foo-bin");
+
+        let log = "Start-Date: 2026-01-01  12:00:00\nUpgrade: curl:amd64 (7.81.0-1, 8.5.0-1)\nEnd-Date: 2026-01-01  12:00:05\n";
+        let parsed = parse_history_log(log);
+        assert_eq!(parsed[0].version, "8.5.0-1");
+        assert_eq!(parsed[0].prev_version.as_deref(), Some("7.81.0-1"));
     }
 }

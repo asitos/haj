@@ -1728,6 +1728,43 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
             }
         }
 
+        Commands::Verify { thorough, package } => {
+            match backend_ref.verify_packages(package.as_deref(), thorough).await {
+                Ok(issues) if cli.json => {
+                    emit_json(&issues);
+                    if !issues.is_empty() {
+                        std::process::exit(1);
+                    }
+                }
+                Ok(issues) if issues.is_empty() => {
+                    println!("{} all verified package files are intact.", "✓".green());
+                }
+                Ok(issues) => {
+                    for issue in &issues {
+                        if issue.package.is_empty() {
+                            println!("{} {}", "!".yellow(), issue.detail);
+                        } else {
+                            println!(
+                                "{} {} {}",
+                                "!".yellow(),
+                                issue.package.as_str().cyan().bold(),
+                                issue.detail
+                            );
+                        }
+                    }
+                    std::process::exit(1);
+                }
+                Err(e) => {
+                    eprintln!("{} {}", "✗".red(), e);
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        Commands::Fix => run_fix(backend_ref, &cli).await,
+
+        Commands::Undo { steps } => run_rollback(backend_ref, steps, &cli).await,
+
         Commands::Dump {
             no_header,
             output_path,
@@ -1997,6 +2034,8 @@ fn is_mutating_command(cmd: &Commands, dry_run: bool) -> bool {
         | Commands::Load { .. }
         | Commands::Orphan { .. }
         | Commands::Group { .. }
+        | Commands::Fix
+        | Commands::Undo { .. }
         | Commands::Restore { .. } => true,
         Commands::Clean { target, .. } => matches!(
             target.as_deref(),
@@ -2118,6 +2157,307 @@ async fn run_doctor_checks(
 
     checks.extend(backend_ref.doctor_checks().await);
     checks
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct RollbackPlan {
+    removes: Vec<String>,
+    installs: Vec<String>,
+    downgrades: Vec<(String, String)>,
+    skipped: Vec<(String, String)>,
+}
+
+fn plan_rollback_entries(
+    entries: &[crate::backend::traits::HistoryEntry],
+    steps: usize,
+) -> RollbackPlan {
+    use std::collections::BTreeMap;
+
+    #[derive(Clone)]
+    enum Op {
+        Remove,
+        Install,
+        Downgrade(String),
+        Skip(String),
+    }
+
+    if steps == 0 || entries.is_empty() {
+        return RollbackPlan::default();
+    }
+
+    let mut groups: Vec<&[crate::backend::traits::HistoryEntry]> = Vec::new();
+    let mut start = 0usize;
+    while start < entries.len() && groups.len() < steps {
+        let key: String = entries[start].timestamp.chars().take(16).collect();
+        let mut end = start + 1;
+        while end < entries.len() && entries[end].timestamp.chars().take(16).eq(key.chars()) {
+            end += 1;
+        }
+        groups.push(&entries[start..end]);
+        start = end;
+    }
+
+    let mut per_pkg: BTreeMap<String, Op> = BTreeMap::new();
+    for group in groups {
+        for e in group {
+            let op = match e.action.as_str() {
+                "installed" | "install" => Op::Remove,
+                "removed" | "remove" => Op::Install,
+                "upgraded" | "upgrade" | "downgraded" => match &e.prev_version {
+                    Some(prev) if !prev.is_empty() => Op::Downgrade(prev.clone()),
+                    _ => Op::Skip(format!("no previous version recorded for {}", e.action)),
+                },
+                _ => continue,
+            };
+            per_pkg.insert(e.package.clone(), op);
+        }
+    }
+
+    let mut plan = RollbackPlan::default();
+    for (pkg, op) in per_pkg {
+        match op {
+            Op::Remove => plan.removes.push(pkg),
+            Op::Install => plan.installs.push(pkg),
+            Op::Downgrade(ver) => plan.downgrades.push((pkg, ver)),
+            Op::Skip(reason) => plan.skipped.push((pkg, reason)),
+        }
+    }
+    plan
+}
+
+async fn run_fix(
+    backend_ref: &dyn crate::backend::traits::PackageManager,
+    cli: &Cli,
+) {
+    let opts = tx_options_from_cli(cli, true);
+    match backend_ref.build_fix(&opts) {
+        Ok(plans) => {
+            if !cli.dry_run
+                && !cli.noconfirm
+                && !core::ui::prompt_confirm("run backend repair steps now? [Y/n]")
+            {
+                println!("{} aborted.", "✗".red());
+                return;
+            }
+            for plan in &plans {
+                crate::core::process::execute_or_exit(
+                    plan,
+                    "repairing package database and dependencies...",
+                    "repair step completed.",
+                    cli.dry_run,
+                    cli.verbose,
+                )
+                .await;
+            }
+        }
+        Err(crate::backend::traits::BackendError::NotSupported(_)) => {
+            let issues = backend_ref
+                .verify_packages(None, false)
+                .await
+                .unwrap_or_default();
+            let mut affected: Vec<String> = Vec::new();
+            for issue in &issues {
+                if !issue.package.is_empty() && !affected.contains(&issue.package) {
+                    affected.push(issue.package.clone());
+                }
+            }
+            if affected.is_empty() {
+                let doc = run_doctor_checks(backend_ref, cli.root.as_deref()).await;
+                let broken: Vec<_> = doc.into_iter().filter(|c| !c.ok).collect();
+                if broken.is_empty() {
+                    println!("{} no repairable package issues detected.", "✓".green());
+                } else {
+                    for chk in broken {
+                        println!("{} {}: {}", "!".yellow(), chk.name.bold(), chk.detail);
+                    }
+                }
+                return;
+            }
+            println!(
+                "{} affected packages with missing/corrupt files: {}",
+                "::".blue(),
+                affected.join(", ").cyan()
+            );
+            if !cli.dry_run
+                && !cli.noconfirm
+                && !core::ui::prompt_confirm("reinstall affected package(s)? [Y/n]")
+            {
+                println!("{} aborted.", "✗".red());
+                return;
+            }
+            let refs: Vec<&str> = affected.iter().map(String::as_str).collect();
+            let mut fix_opts = tx_options_from_cli(cli, true);
+            fix_opts.reinstall = true;
+            fix_opts.needed = false;
+            match backend_ref.build_install_with_opts(&refs, &fix_opts) {
+                Ok(plan) => {
+                    crate::core::process::execute_or_exit(
+                        &plan,
+                        "reinstalling affected packages...",
+                        "repair completed successfully.",
+                        cli.dry_run,
+                        cli.verbose,
+                    )
+                    .await;
+                }
+                Err(e) => {
+                    eprintln!("{} {}", "✗".red(), e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("{} {}", "✗".red(), e);
+            std::process::exit(1);
+        }
+    }
+}
+
+async fn run_rollback(
+    backend_ref: &dyn crate::backend::traits::PackageManager,
+    steps: usize,
+    cli: &Cli,
+) {
+    let opts = tx_options_from_cli(cli, true);
+    match backend_ref.build_rollback_plans(steps, &opts) {
+        Ok(plans) => {
+            if !cli.dry_run
+                && !cli.noconfirm
+                && !core::ui::prompt_confirm("execute backend transaction undo? [Y/n]")
+            {
+                println!("{} aborted.", "✗".red());
+                return;
+            }
+            for plan in &plans {
+                crate::core::process::execute_or_exit(
+                    plan,
+                    "rolling back transaction...",
+                    "rollback completed.",
+                    cli.dry_run,
+                    cli.verbose,
+                )
+                .await;
+            }
+            return;
+        }
+        Err(crate::backend::traits::BackendError::NotSupported(_)) => {}
+        Err(e) => {
+            eprintln!("{} {}", "✗".red(), e);
+            std::process::exit(1);
+        }
+    }
+
+    let history = match backend_ref.get_history(200).await {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("{} {}", "✗".red(), e);
+            std::process::exit(1);
+        }
+    };
+    let plan = plan_rollback_entries(&history, steps);
+    for (pkg, reason) in &plan.skipped {
+        println!(
+            "{} skipping {}: {}",
+            "!".yellow(),
+            pkg.as_str().bold(),
+            reason
+        );
+    }
+    if plan.removes.is_empty() && plan.installs.is_empty() && plan.downgrades.is_empty() {
+        println!("{} nothing actionable to roll back.", "✗".red());
+        return;
+    }
+
+    println!(
+        "{} rollback plan (last {} transaction(s)):",
+        "::".blue(),
+        steps
+    );
+    if !plan.removes.is_empty() {
+        println!("  {} {}", "remove:".red().bold(), plan.removes.join(", "));
+    }
+    if !plan.installs.is_empty() {
+        println!(
+            "  {} {}",
+            "reinstall:".green().bold(),
+            plan.installs.join(", ")
+        );
+    }
+    if !plan.downgrades.is_empty() {
+        let items: Vec<String> = plan
+            .downgrades
+            .iter()
+            .map(|(p, v)| format!("{p} -> {v}"))
+            .collect();
+        println!("  {} {}", "downgrade:".yellow().bold(), items.join(", "));
+    }
+
+    if !cli.dry_run
+        && !cli.noconfirm
+        && !core::ui::prompt_confirm("proceed with rollback? [Y/n]")
+    {
+        println!("{} aborted.", "✗".red());
+        return;
+    }
+
+    if !plan.removes.is_empty() {
+        let refs: Vec<&str> = plan.removes.iter().map(String::as_str).collect();
+        match backend_ref.build_remove_with_opts(&refs, &opts) {
+            Ok(p) => {
+                crate::core::process::execute_or_exit(
+                    &p,
+                    "removing rolled-back packages...",
+                    "removed rolled-back packages.",
+                    cli.dry_run,
+                    cli.verbose,
+                )
+                .await;
+            }
+            Err(e) => {
+                eprintln!("{} {}", "✗".red(), e);
+                std::process::exit(1);
+            }
+        }
+    }
+    if !plan.installs.is_empty() {
+        let refs: Vec<&str> = plan.installs.iter().map(String::as_str).collect();
+        match backend_ref.build_install_with_opts(&refs, &opts) {
+            Ok(p) => {
+                crate::core::process::execute_or_exit(
+                    &p,
+                    "reinstalling removed packages...",
+                    "reinstalled removed packages.",
+                    cli.dry_run,
+                    cli.verbose,
+                )
+                .await;
+            }
+            Err(e) => {
+                eprintln!("{} {}", "✗".red(), e);
+                std::process::exit(1);
+            }
+        }
+    }
+    for (pkg, ver) in &plan.downgrades {
+        let mut down_opts = opts.clone();
+        down_opts.allow_downgrades = true;
+        match backend_ref.build_downgrade_with_opts(pkg, ver, &down_opts) {
+            Ok(p) => {
+                crate::core::process::execute_or_exit(
+                    &p,
+                    &format!("downgrading {pkg} to {ver}..."),
+                    &format!("downgraded {pkg} to {ver}."),
+                    cli.dry_run,
+                    cli.verbose,
+                )
+                .await;
+            }
+            Err(e) => {
+                eprintln!("{} {}: {}", "✗".red(), pkg, e);
+                std::process::exit(1);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2263,5 +2603,53 @@ mod tests {
             vec!["search", "terminal emulator", "-r"]
         );
         assert!(super::split_shell_tokens("search \"unterminated").is_err());
+    }
+
+    #[test]
+    fn test_plan_rollback_entries_condenses_multi_step_history() {
+        use crate::backend::traits::HistoryEntry;
+
+        let history = vec![
+            // newest tx (step 1)
+            HistoryEntry {
+                timestamp: "2026-10-02 14:00:00".into(),
+                action: "upgraded".into(),
+                package: "curl".into(),
+                version: "8.5.0".into(),
+                prev_version: Some("8.4.0".into()),
+            },
+            HistoryEntry {
+                timestamp: "2026-10-02 14:00:00".into(),
+                action: "removed".into(),
+                package: "nano".into(),
+                version: "7.2".into(),
+                prev_version: None,
+            },
+            // older tx (step 2)
+            HistoryEntry {
+                timestamp: "2026-10-01 12:00:00".into(),
+                action: "installed".into(),
+                package: "curl".into(),
+                version: "8.4.0".into(),
+                prev_version: None,
+            },
+            HistoryEntry {
+                timestamp: "2026-10-01 12:00:00".into(),
+                action: "installed".into(),
+                package: "htop".into(),
+                version: "3.3.0".into(),
+                prev_version: None,
+            },
+        ];
+
+        let one = super::plan_rollback_entries(&history, 1);
+        assert_eq!(one.downgrades, vec![("curl".to_string(), "8.4.0".to_string())]);
+        assert_eq!(one.installs, vec!["nano".to_string()]);
+        assert!(one.removes.is_empty());
+
+        let two = super::plan_rollback_entries(&history, 2);
+        assert!(two.downgrades.is_empty());
+        assert_eq!(two.installs, vec!["nano".to_string()]);
+        assert_eq!(two.removes, vec!["curl".to_string(), "htop".to_string()]);
     }
 }

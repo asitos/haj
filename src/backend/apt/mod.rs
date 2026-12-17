@@ -2,6 +2,7 @@ pub mod parser;
 use crate::backend::traits::{
     BackendError, Capabilities, CommandPlan, ConflictInfo, DoctorCheck, ExternalResolution,
     HistoryEntry, InstallSummary, LogEntry, PackageDetails, PackageManager, SystemStats, TxOptions,
+    VerifyIssue,
 };
 use crate::core::package::PackageModel;
 use async_trait::async_trait;
@@ -1218,6 +1219,66 @@ impl PackageManager for AptBackend {
         Ok(results)
     }
 
+    async fn verify_packages(
+        &self,
+        package: Option<&str>,
+        thorough: bool,
+    ) -> Result<Vec<VerifyIssue>, BackendError> {
+        if thorough && crate::core::binary_in_path("debsums") {
+            let mut cmd = tokio::process::Command::new("debsums");
+            cmd.env("LC_ALL", "C.UTF-8").arg("-s");
+            if let Some(ref r) = self.root {
+                cmd.arg(format!("--root={r}"));
+            }
+            if let Some(pkg) = package {
+                cmd.arg(pkg);
+            }
+            let out = cmd
+                .output()
+                .await
+                .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            return Ok(parser::parse_debsums_output(&stdout, &stderr));
+        }
+
+        let mut cmd = self.cmd("dpkg");
+        cmd.arg("--verify");
+        if let Some(pkg) = package {
+            cmd.args(["--", pkg]);
+        }
+        let out = cmd
+            .output()
+            .await
+            .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if !out.status.success() && stdout.trim().is_empty() && stderr.contains("is not installed") {
+            return Err(BackendError::NotFound(stderr.trim().to_string()));
+        }
+        Ok(parser::parse_dpkg_verify(&stdout))
+    }
+
+    fn build_fix(&self, opts: &TxOptions) -> Result<Vec<CommandPlan>, BackendError> {
+        let merged = self.merge_opts(Some(opts));
+        let mut dpkg_args = Vec::new();
+        if let Some(ref r) = merged.root {
+            dpkg_args.push("--root".to_string());
+            dpkg_args.push(r.clone());
+        }
+        dpkg_args.extend(["--configure".to_string(), "-a".to_string()]);
+        let dpkg_plan = CommandPlan::new("dpkg", dpkg_args, true)
+            .with_env(apt_locale_env(true));
+
+        let mut fix_args = vec!["install".to_string(), "--fix-broken".to_string()];
+        if merged.noconfirm {
+            fix_args.push("-y".to_string());
+        }
+        apply_apt_opts(&mut fix_args, &merged);
+        let apt_fix = apt_plan("apt-get", fix_args, true);
+        Ok(vec![dpkg_plan, apt_fix])
+    }
+
     async fn locate_file(&self, query: &str) -> Result<Vec<String>, BackendError> {
         let output = self
             .cmd("apt-file")
@@ -1543,6 +1604,19 @@ mod tests {
         assert!(err.contains("initialized Debian/Ubuntu chroot"));
         let locked = handle_apt_error(100, "Could not get lock /var/lib/dpkg/lock".into()).to_string();
         assert!(locked.contains("locked by another process"));
+
+        let fix_plans = backend
+            .build_fix(&TxOptions {
+                noconfirm: true,
+                root: Some("/mnt/ubuntu".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(fix_plans.len(), 2);
+        assert_eq!(fix_plans[0].executable, "dpkg");
+        assert!(fix_plans[0].args.windows(2).any(|w| w == ["--root", "/mnt/ubuntu"]));
+        assert_eq!(fix_plans[1].executable, "apt-get");
+        assert!(fix_plans[1].args.contains(&"--fix-broken".to_string()));
     }
 
     #[cfg(unix)]

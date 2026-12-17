@@ -155,12 +155,20 @@ pub struct ExternalResolution {
     pub packages: Vec<(String, String, bool, Option<String>)>,
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct HistoryEntry {
     pub timestamp: String,
     pub action: String,
     pub package: String,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_version: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct VerifyIssue {
+    pub package: String,
+    pub detail: String,
 }
 
 #[derive(Clone, Debug)]
@@ -416,6 +424,29 @@ pub trait PackageManager: Send + Sync {
     async fn what_provides(&self, _capability: &str) -> Result<Vec<PackageModel>, BackendError> {
         Err(BackendError::NotSupported(
             "provides query is not supported by this backend.".into(),
+        ))
+    }
+    async fn verify_packages(
+        &self,
+        _package: Option<&str>,
+        _thorough: bool,
+    ) -> Result<Vec<VerifyIssue>, BackendError> {
+        Err(BackendError::NotSupported(
+            "package file verification is not supported by this backend.".into(),
+        ))
+    }
+    fn build_fix(&self, _opts: &TxOptions) -> Result<Vec<CommandPlan>, BackendError> {
+        Err(BackendError::NotSupported(
+            "automated repair is not supported by this backend.".into(),
+        ))
+    }
+    fn build_rollback_plans(
+        &self,
+        _steps: usize,
+        _opts: &TxOptions,
+    ) -> Result<Vec<CommandPlan>, BackendError> {
+        Err(BackendError::NotSupported(
+            "native transaction rollback is not supported by this backend.".into(),
         ))
     }
 
