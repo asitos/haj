@@ -112,6 +112,7 @@ fn render_list(f: &mut Frame, app: &mut App, area: Rect) {
     let t = &app.theme;
     let items: Vec<ListItem> = app.filtered_packages[start..end]
         .iter()
+        .filter_map(|&pkg_ref| app.resolve_pkg(pkg_ref))
         .map(|pkg| {
             let is_queued = app.is_package_selected(&pkg.name);
             let queue_indicator = if is_queued {
@@ -216,7 +217,7 @@ fn render_details(f: &mut Frame, app: &mut App, area: Rect) {
     }
 
     if let Some(idx) = app.list_state.selected()
-        && let Some(pkg) = app.filtered_packages.get(idx)
+        && let Some(pkg) = app.filtered_package(idx)
     {
         if let Some(cache) = app.browser_caches.get(&pkg.name) {
             if cache.loading_info && app.browser_tab != BrowserTab::Files {

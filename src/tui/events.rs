@@ -767,6 +767,29 @@ fn apply_ext_and_cache(app: &mut App, ext: Vec<(String, String, String)>) {
     }
 }
 
+fn selected_browser_targets(app: &App) -> Vec<String> {
+    match app.selection_mode {
+        SelectionMode::Explicit => {
+            if !app.selected_packages.is_empty() {
+                app.selected_packages.iter().cloned().collect()
+            } else if let Some(idx) = app.list_state.selected()
+                && let Some(pkg) = app.filtered_package(idx)
+            {
+                vec![pkg.name.clone()]
+            } else {
+                Vec::new()
+            }
+        }
+        SelectionMode::AllVisible => app
+            .filtered_packages
+            .iter()
+            .filter_map(|&pkg_ref| app.resolve_pkg(pkg_ref))
+            .filter(|p| !app.deselected_packages.contains(&p.name))
+            .map(|p| p.name.clone())
+            .collect(),
+    }
+}
+
 fn ensure_browser_details_loaded(
     app: &mut App,
     tx: &mpsc::Sender<TuiEvent>,
@@ -780,7 +803,7 @@ fn ensure_browser_details_loaded(
     let Some(idx) = app.list_state.selected() else {
         return;
     };
-    let Some(pkg) = app.filtered_packages.get(idx) else {
+    let Some(pkg) = app.filtered_package(idx) else {
         return;
     };
 
@@ -2097,7 +2120,7 @@ where
 
                                 KeyCode::Char(' ') => {
                                     if let Some(idx) = app.list_state.selected()
-                                        && let Some(pkg) = app.filtered_packages.get(idx)
+                                        && let Some(pkg) = app.filtered_package(idx)
                                     {
                                         let name = pkg.name.clone();
                                         let is_ext = pkg.is_external();
@@ -2123,28 +2146,7 @@ where
                                 }
 
                                 KeyCode::Char('i') => {
-                                    let targets: Vec<String> = match app.selection_mode {
-                                        SelectionMode::Explicit => {
-                                            if !app.selected_packages.is_empty() {
-                                                app.selected_packages.iter().cloned().collect()
-                                            } else if let Some(idx) = app.list_state.selected() {
-                                                if let Some(pkg) = app.filtered_packages.get(idx) {
-                                                    vec![pkg.name.clone()]
-                                                } else {
-                                                    vec![]
-                                                }
-                                            } else {
-                                                vec![]
-                                            }
-                                        }
-                                        SelectionMode::AllVisible => app
-                                            .filtered_packages
-                                            .iter()
-                                            .filter(|p| !app.deselected_packages.contains(&p.name))
-                                            .map(|p| p.name.clone())
-                                            .collect(),
-                                    };
-
+                                    let targets = selected_browser_targets(app);
                                     if !targets.is_empty() {
                                         app.prompt_targets = targets;
                                         app.prompt_type = "install".to_string();
@@ -2153,28 +2155,7 @@ where
                                 }
 
                                 KeyCode::Char('r') => {
-                                    let targets: Vec<String> = match app.selection_mode {
-                                        SelectionMode::Explicit => {
-                                            if !app.selected_packages.is_empty() {
-                                                app.selected_packages.iter().cloned().collect()
-                                            } else if let Some(idx) = app.list_state.selected() {
-                                                if let Some(pkg) = app.filtered_packages.get(idx) {
-                                                    vec![pkg.name.clone()]
-                                                } else {
-                                                    vec![]
-                                                }
-                                            } else {
-                                                vec![]
-                                            }
-                                        }
-                                        SelectionMode::AllVisible => app
-                                            .filtered_packages
-                                            .iter()
-                                            .filter(|p| !app.deselected_packages.contains(&p.name))
-                                            .map(|p| p.name.clone())
-                                            .collect(),
-                                    };
-
+                                    let targets = selected_browser_targets(app);
                                     if !targets.is_empty() {
                                         app.prompt_targets = targets;
                                         app.prompt_type = "remove".to_string();

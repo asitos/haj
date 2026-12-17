@@ -211,8 +211,14 @@ pub(crate) fn load_cached_catalog(
     expected_backend: &str,
 ) -> Option<CachedCatalog> {
     let data = std::fs::read(catalog_cache_path(scope_key)).ok()?;
-    let cat: CachedCatalog = serde_json::from_slice(&data).ok()?;
-    (cat.backend == expected_backend).then_some(cat)
+    let mut cat: CachedCatalog = serde_json::from_slice(&data).ok()?;
+    if cat.backend != expected_backend {
+        return None;
+    }
+    if cat.packages.windows(2).any(|w| w[0].name > w[1].name) {
+        cat.packages.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    }
+    Some(cat)
 }
 
 pub(crate) fn save_cached_catalog(scope_key: &str, cat: &CachedCatalog) {
@@ -248,7 +254,19 @@ impl RefreshSnapshot {
     pub(crate) fn to_cached_catalog(&self, backend_name: &str) -> CachedCatalog {
         CachedCatalog {
             backend: backend_name.to_string(),
-            packages: self.package_list.clone(),
+            packages: self
+                .package_list
+                .iter()
+                .map(|p| crate::core::package::PackageModel {
+                    name: p.name.clone(),
+                    version: p.version.clone(),
+                    repo: p.repo.clone(),
+                    is_installed: p.is_installed,
+                    is_upgradable: p.is_upgradable,
+                    size_mb: p.size_mb,
+                    desc: None,
+                })
+                .collect(),
             installed_count: self.installed_count,
             updates_count: self.updates_count,
             explicit_count: self.explicit_count,
@@ -293,6 +311,12 @@ pub enum HistoryFilter {
     Failures,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PkgRef {
+    Main(usize),
+    Aur(usize),
+}
+
 pub struct App {
     pub should_quit: bool,
     pub screen: CurrentScreen,
@@ -315,7 +339,7 @@ pub struct App {
     pub package_list: Vec<crate::core::package::PackageModel>,
     pub remote_aur_packages: Vec<crate::core::package::PackageModel>,
     pub aur_last_query: String,
-    pub filtered_packages: Vec<crate::core::package::PackageModel>,
+    pub filtered_packages: Vec<PkgRef>,
     pub search_query: String,
     pub list_state: ListState,
     pub selected_packages: HashSet<String>,
@@ -774,80 +798,124 @@ impl App {
         }
     }
 
+    pub fn resolve_pkg(&self, pkg_ref: PkgRef) -> Option<&crate::core::package::PackageModel> {
+        match pkg_ref {
+            PkgRef::Main(idx) => self.package_list.get(idx),
+            PkgRef::Aur(idx) => self.remote_aur_packages.get(idx),
+        }
+    }
+
+    pub fn filtered_package(&self, idx: usize) -> Option<&crate::core::package::PackageModel> {
+        self.filtered_packages
+            .get(idx)
+            .and_then(|&r| self.resolve_pkg(r))
+    }
+
     pub fn update_search(&mut self) {
         let query = self.search_query.to_lowercase();
         let current_filter = &self.filters[self.filter_idx];
-        let known_names: HashSet<&str> =
-            self.package_list.iter().map(|p| p.name.as_str()).collect();
+        let known_names: HashSet<&str> = if self.remote_aur_packages.is_empty() {
+            HashSet::new()
+        } else {
+            self.package_list.iter().map(|p| p.name.as_str()).collect()
+        };
+        let group_members: Option<HashSet<&str>> = match current_filter {
+            PackageFilter::Group(gname) => self
+                .groups
+                .iter()
+                .find(|x| &x.name == gname)
+                .map(|g| g.packages.iter().map(|pkg| pkg.0.as_str()).collect()),
+            _ => None,
+        };
 
-        self.filtered_packages = self
-            .package_list
-            .iter()
-            .chain(
-                self.remote_aur_packages
-                    .iter()
-                    .filter(|p| !known_names.contains(p.name.as_str())),
-            )
-            .filter(|p| {
-                let matches_query = query.is_empty() || p.name.to_lowercase().contains(&query);
+        let matches_pkg = |p: &crate::core::package::PackageModel| -> bool {
+            let matches_query = query.is_empty() || contains_icase(&p.name, &query);
+            if !matches_query {
+                return false;
+            }
+            match current_filter {
+                PackageFilter::All => true,
+                PackageFilter::Installed => p.is_installed,
+                PackageFilter::NotInstalled => !p.is_installed,
+                PackageFilter::Updates => p.is_upgradable,
+                PackageFilter::Aur => p.is_external(),
+                PackageFilter::Repositories => !p.is_external(),
+                PackageFilter::Group(_) => group_members
+                    .as_ref()
+                    .is_some_and(|set| set.contains(p.name.as_str())),
+            }
+        };
 
-                let matches_filter = match current_filter {
-                    PackageFilter::All => true,
-                    PackageFilter::Installed => p.is_installed,
-                    PackageFilter::NotInstalled => !p.is_installed,
-                    PackageFilter::Updates => p.is_upgradable,
-                    PackageFilter::Aur => p.is_external(),
-                    PackageFilter::Repositories => !p.is_external(),
+        self.filtered_packages.clear();
+        for (idx, p) in self.package_list.iter().enumerate() {
+            if matches_pkg(p) {
+                self.filtered_packages.push(PkgRef::Main(idx));
+            }
+        }
+        for (idx, p) in self.remote_aur_packages.iter().enumerate() {
+            if !known_names.contains(p.name.as_str()) && matches_pkg(p) {
+                self.filtered_packages.push(PkgRef::Aur(idx));
+            }
+        }
 
-                    PackageFilter::Group(gname) => {
-                        if let Some(g) = self.groups.iter().find(|x| &x.name == gname) {
-                            g.packages.iter().any(|pkg| pkg.0 == p.name)
-                        } else {
-                            false
-                        }
-                    }
-                };
-                matches_query && matches_filter
-            })
-            .cloned()
-            .collect();
+        let main_len = self.package_list.len();
+        let main_pkg = |r: PkgRef| -> &crate::core::package::PackageModel {
+            match r {
+                PkgRef::Main(i) => &self.package_list[i],
+                PkgRef::Aur(i) => &self.remote_aur_packages[i],
+            }
+        };
+        let pre_sorted_by_name = self.remote_aur_packages.is_empty()
+            && self.package_list.windows(2).all(|w| w[0].name <= w[1].name);
 
+        let mut refs = std::mem::take(&mut self.filtered_packages);
         match self.sort_mode {
             SortMode::Alphabetical => {
-                self.filtered_packages.sort_by(|a, b| a.name.cmp(&b.name));
+                if !pre_sorted_by_name {
+                    refs.sort_unstable_by(|&a, &b| main_pkg(a).name.cmp(&main_pkg(b).name));
+                }
             }
             SortMode::Repository => {
-                self.filtered_packages
-                    .sort_by(|a, b| a.repo.cmp(&b.repo).then(a.name.cmp(&b.name)));
+                refs.sort_unstable_by(|&a, &b| {
+                    let pa = main_pkg(a);
+                    let pb = main_pkg(b);
+                    pa.repo.cmp(&pb.repo).then_with(|| pa.name.cmp(&pb.name))
+                });
             }
             SortMode::Installed => {
-                self.filtered_packages.sort_by(|a, b| {
-                    b.is_installed
-                        .cmp(&a.is_installed)
-                        .then(a.name.cmp(&b.name))
+                refs.sort_unstable_by(|&a, &b| {
+                    let pa = main_pkg(a);
+                    let pb = main_pkg(b);
+                    pb.is_installed
+                        .cmp(&pa.is_installed)
+                        .then_with(|| pa.name.cmp(&pb.name))
                 });
             }
             SortMode::Relevance => {
                 if query.is_empty() {
-                    self.filtered_packages.sort_by(|a, b| a.name.cmp(&b.name));
+                    if !pre_sorted_by_name {
+                        refs.sort_unstable_by(|&a, &b| main_pkg(a).name.cmp(&main_pkg(b).name));
+                    }
                 } else {
-                    self.filtered_packages.sort_by(|a, b| {
-                        let a_name = a.name.to_lowercase();
-                        let b_name = b.name.to_lowercase();
-                        let a_exact = a_name == query;
-                        let b_exact = b_name == query;
-                        let a_starts = a_name.starts_with(&query);
-                        let b_starts = b_name.starts_with(&query);
+                    refs.sort_unstable_by(|&a, &b| {
+                        let pa = &main_pkg(a).name;
+                        let pb = &main_pkg(b).name;
+                        let a_exact = equals_icase(pa, &query);
+                        let b_exact = equals_icase(pb, &query);
+                        let a_starts = starts_with_icase(pa, &query);
+                        let b_starts = starts_with_icase(pb, &query);
 
                         b_exact
                             .cmp(&a_exact)
                             .then(b_starts.cmp(&a_starts))
-                            .then(a_name.len().cmp(&b_name.len()))
-                            .then(a.name.cmp(&b_name))
+                            .then(pa.len().cmp(&pb.len()))
+                            .then_with(|| cmp_icase(pa, pb))
                     });
                 }
             }
         }
+        let _ = main_len;
+        self.filtered_packages = refs;
 
         if self.filtered_packages.is_empty() {
             self.list_state.select(None);
@@ -907,6 +975,46 @@ impl App {
             self.list_state
                 .select(Some(self.filtered_packages.len() - 1));
         }
+    }
+}
+
+fn contains_icase(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        return h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
+fn equals_icase(a: &str, b_lower: &str) -> bool {
+    if a.is_ascii() && b_lower.is_ascii() {
+        a.eq_ignore_ascii_case(b_lower)
+    } else {
+        a.to_lowercase() == b_lower
+    }
+}
+
+fn starts_with_icase(a: &str, prefix_lower: &str) -> bool {
+    if a.is_ascii() && prefix_lower.is_ascii() {
+        a.as_bytes()
+            .get(..prefix_lower.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix_lower.as_bytes()))
+    } else {
+        a.to_lowercase().starts_with(prefix_lower)
+    }
+}
+
+fn cmp_icase(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        a.bytes()
+            .map(|c| c.to_ascii_lowercase())
+            .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+    } else {
+        a.to_lowercase().cmp(&b.to_lowercase())
     }
 }
 
@@ -988,7 +1096,15 @@ pub(crate) async fn fetch_refresh_snapshot(
 
     let local = local_snap.unwrap_or_default();
     let orphan_count = local.orphan_count;
-    let package_list = local.packages;
+    let mut package_list = local.packages;
+    let package_list = tokio::task::spawn_blocking(move || {
+        if package_list.windows(2).any(|w| w[0].name > w[1].name) {
+            package_list.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        }
+        package_list
+    })
+    .await
+    .unwrap_or_default();
     let installed_count = local.installed_count;
     let updates_count = local.updates_count;
     let explicit_count = local.explicit_count;
