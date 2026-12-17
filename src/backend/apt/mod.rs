@@ -18,6 +18,14 @@ pub fn handle_apt_error(code: i32, msg: String) -> BackendError {
             code,
             "Package manager is locked by another process".to_string(),
         )
+    } else if msg.contains("Error reading the CPU table") || msg.contains("cputable") {
+        BackendError::ExecutionError(
+            code,
+            format!(
+                "apt '--root' requires an initialized Debian/Ubuntu chroot (missing usr/share/dpkg/cputable): {}",
+                msg.trim()
+            ),
+        )
     } else {
         BackendError::ExecutionError(code, msg)
     }
@@ -1136,6 +1144,21 @@ impl PackageManager for AptBackend {
 
     async fn doctor_checks(&self) -> Vec<DoctorCheck> {
         let mut checks = Vec::new();
+        if let Some(ref root) = self.root {
+            let cputable =
+                crate::backend::traits::rooted_path(Some(root), "/usr/share/dpkg/cputable");
+            let status = crate::backend::traits::rooted_path(Some(root), "/var/lib/dpkg/status");
+            let ok = cputable.is_file() && status.is_file();
+            if !ok {
+                checks.push(DoctorCheck {
+                    name: "apt chroot root".to_string(),
+                    ok: false,
+                    detail: format!(
+                        "'{root}' is missing usr/share/dpkg/cputable or var/lib/dpkg/status"
+                    ),
+                });
+            }
+        }
         let (audit_res, apt_check_res) = tokio::join!(
             self.cmd("dpkg").arg("--audit").output(),
             self.cmd("apt-get")
@@ -1305,6 +1328,11 @@ mod tests {
                 plan.args
             );
         }
+
+        let err = handle_apt_error(100, "E: Error reading the CPU table".into()).to_string();
+        assert!(err.contains("initialized Debian/Ubuntu chroot"));
+        let locked = handle_apt_error(100, "Could not get lock /var/lib/dpkg/lock".into()).to_string();
+        assert!(locked.contains("locked by another process"));
     }
 
     #[cfg(unix)]
