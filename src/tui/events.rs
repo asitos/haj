@@ -1242,7 +1242,9 @@ where
                     break;
                 }
                 TuiEvent::_Tick => {
-                    if app.screen == CurrentScreen::Dashboard
+                    if app.is_installing && !app.tx_failed {
+                        needs_redraw = true;
+                    } else if app.screen == CurrentScreen::Dashboard
                         && app.active_widget != DashboardWidget::Blahaj
                         && app.last_activity.elapsed() > Duration::from_secs(10)
                     {
