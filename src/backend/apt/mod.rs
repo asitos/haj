@@ -130,7 +130,17 @@ fn apt_locale_env(noninteractive: bool) -> Vec<(String, String)> {
 }
 
 fn apt_plan(exec: &str, args: Vec<String>, requires_root: bool) -> CommandPlan {
+    debug_assert_ne!(
+        exec, "apt",
+        "must not invoke bare `apt` (shadowed on Linux Mint)"
+    );
     CommandPlan::new(exec, args, requires_root).with_env(apt_locale_env(requires_root))
+}
+
+pub(crate) fn is_mint_apt_wrapper(path: &std::path::Path) -> bool {
+    path.is_file()
+        && std::fs::read_to_string(path)
+            .is_ok_and(|body| body.contains("linuxmint") || body.contains("mint"))
 }
 
 fn parse_deb_archive_filename(filename: &str) -> Option<(String, String)> {
@@ -189,6 +199,10 @@ fn apply_apt_opts(args: &mut Vec<String>, opts: &TxOptions) {
 }
 
 fn apt_cmd_with_paths(program: &str, root: Option<&str>, config: Option<&str>) -> Command {
+    debug_assert_ne!(
+        program, "apt",
+        "must not invoke bare `apt` (shadowed on Linux Mint)"
+    );
     let mut cmd = Command::new(program);
     cmd.env("LC_ALL", "C.UTF-8").stdout(Stdio::piped());
     match program {
@@ -1187,6 +1201,28 @@ mod tests {
             Some(("vim".to_string(), "2:9.1.0-1ubuntu1".to_string()))
         );
         assert_eq!(parse_deb_archive_filename("broken.deb"), None);
+
+        let plans = vec![
+            backend.build_install(&["htop"]).unwrap(),
+            backend.build_remove(&["htop"]).unwrap(),
+            backend.build_update().unwrap(),
+            backend.build_upgrade().unwrap(),
+            backend.build_fetch(&["htop"]).unwrap(),
+            backend.build_clean().unwrap(),
+            backend.build_clean_keep(2).unwrap(),
+            backend.build_clean_orphans().unwrap(),
+            backend.build_mark_explicit("htop").unwrap(),
+            backend.build_mark_dependency("htop").unwrap(),
+            down,
+            local_down,
+        ];
+        for plan in plans {
+            assert_ne!(
+                plan.executable, "apt",
+                "APT plans must bypass bare `apt` wrapper: {:?}",
+                plan.args
+            );
+        }
     }
 
     #[cfg(unix)]
