@@ -465,16 +465,15 @@ fn push_apt_history_list(
         let parts: Vec<&str> = pkg.split(" (").collect();
         if parts.len() >= 2 {
             let name = strip_arch(parts[0].trim());
+            let inner = parts[1].trim_end_matches(')');
+            let mut pieces = inner.split(',').map(str::trim);
+            let first = pieces.next().unwrap_or("");
             let ver = if upgrade_mode {
-                let versions: Vec<&str> = parts[1].split(", ").collect();
-                if versions.len() >= 2 {
-                    versions[1].trim_end_matches(')').to_string()
-                } else {
-                    parts[1].trim_end_matches(')').to_string()
-                }
+                pieces.next().unwrap_or(first)
             } else {
-                parts[1].trim_end_matches(')').to_string()
-            };
+                first
+            }
+            .to_string();
             entries.push(HistoryEntry {
                 timestamp: date.to_string(),
                 action: action.to_string(),
@@ -491,7 +490,7 @@ pub fn parse_history_log(content: &str) -> Vec<HistoryEntry> {
 
     for line in content.lines() {
         if let Some(date) = line.strip_prefix("Start-Date: ") {
-            current_date = date.trim().to_string();
+            current_date = date.split_whitespace().collect::<Vec<_>>().join(" ");
         } else if let Some(install) = line.strip_prefix("Install: ") {
             push_apt_history_list(&mut entries, &current_date, "installed", install, false);
         } else if let Some(upgrade) = line.strip_prefix("Upgrade: ") {
@@ -581,17 +580,21 @@ mod tests {
 
     #[test]
     fn test_parse_history_log() {
-        let output = "Start-Date: 2023-10-01  12:00:00\nCommandline: apt-get install vim\nInstall: vim:amd64 (2:8.2.3995-1ubuntu2.1)\nEnd-Date: 2023-10-01  12:00:05\n\nStart-Date: 2023-10-02  14:00:00\nCommandline: apt-get upgrade\nUpgrade: curl:amd64 (7.81.0-1, 7.81.0-1ubuntu1.2)\nRemove: nano:amd64 (6.2-1)\nEnd-Date: 2023-10-02  14:00:10\n";
+        let output = "Start-Date: 2023-10-01  12:00:00\nCommandline: apt-get install vim\nInstall: vim:amd64 (2:8.2.3995-1ubuntu2.1), libpkgconf3:amd64 (1.8.1-4, automatic)\nEnd-Date: 2023-10-01  12:00:05\n\nStart-Date: 2023-10-02  14:00:00\nCommandline: apt-get upgrade\nUpgrade: curl:amd64 (7.81.0-1, 7.81.0-1ubuntu1.2)\nRemove: nano:amd64 (6.2-1)\nEnd-Date: 2023-10-02  14:00:10\n";
         let history = parse_history_log(output);
-        assert_eq!(history.len(), 3);
+        assert_eq!(history.len(), 4);
+        assert_eq!(history[0].timestamp, "2023-10-01 12:00:00");
         assert_eq!(history[0].action, "installed");
         assert_eq!(history[0].package, "vim");
         assert_eq!(history[0].version, "2:8.2.3995-1ubuntu2.1");
-        assert_eq!(history[1].action, "upgraded");
-        assert_eq!(history[1].package, "curl");
-        assert_eq!(history[1].version, "7.81.0-1ubuntu1.2");
-        assert_eq!(history[2].action, "removed");
-        assert_eq!(history[2].package, "nano");
+        assert_eq!(history[1].action, "installed");
+        assert_eq!(history[1].package, "libpkgconf3");
+        assert_eq!(history[1].version, "1.8.1-4");
+        assert_eq!(history[2].action, "upgraded");
+        assert_eq!(history[2].package, "curl");
+        assert_eq!(history[2].version, "7.81.0-1ubuntu1.2");
+        assert_eq!(history[3].action, "removed");
+        assert_eq!(history[3].package, "nano");
     }
 
     #[test]
