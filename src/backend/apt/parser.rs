@@ -506,6 +506,30 @@ pub fn parse_history_log(content: &str) -> Vec<HistoryEntry> {
     entries
 }
 
+pub fn parse_apt_cache_policy(stdout: &str) -> HashMap<String, String> {
+    let mut versions = HashMap::new();
+    let mut current_pkg: Option<String> = None;
+    for line in stdout.lines() {
+        if !line.starts_with(char::is_whitespace) {
+            current_pkg = line
+                .trim_end()
+                .strip_suffix(':')
+                .map(strip_arch)
+                .filter(|s| !s.is_empty());
+        } else if let Some(ref pkg) = current_pkg
+            && let Some(cand) = line.trim_start().strip_prefix("Candidate:")
+        {
+            let ver = cand.trim();
+            if !ver.is_empty() && ver != "(none)" {
+                versions
+                    .entry(pkg.clone())
+                    .or_insert_with(|| ver.to_string());
+            }
+        }
+    }
+    versions
+}
+
 pub fn parse_apt_cache_rdepends(stdout: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     stdout
@@ -605,6 +629,35 @@ mod tests {
         assert_eq!(history[2].version, "7.81.0-1ubuntu1.2");
         assert_eq!(history[3].action, "removed");
         assert_eq!(history[3].package, "nano");
+    }
+
+    #[test]
+    fn test_parse_apt_cache_policy_skips_virtual_and_preserves_candidates() {
+        let output = "\
+htop:
+  Installed: (none)
+  Candidate: 3.3.0-4build1
+  Version table:
+     3.3.0-4build1 500
+        500 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages
+x-terminal-emulator:
+  Installed: (none)
+  Candidate: (none)
+N: Unable to locate package missing
+bash:amd64:
+  Installed: 5.2.37-1.1ubuntu1
+  Candidate: 5.2.37-1.1ubuntu1
+";
+        let policy = parse_apt_cache_policy(output);
+        assert_eq!(
+            policy.get("htop").map(String::as_str),
+            Some("3.3.0-4build1")
+        );
+        assert!(!policy.contains_key("x-terminal-emulator"));
+        assert_eq!(
+            policy.get("bash").map(String::as_str),
+            Some("5.2.37-1.1ubuntu1")
+        );
     }
 
     #[test]

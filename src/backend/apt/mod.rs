@@ -162,11 +162,41 @@ impl PackageManager for AptBackend {
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let mut results = parser::parse_apt_cache_search(&stdout);
+        let mut missing_names = Vec::new();
+        let mut seen_missing = HashSet::new();
         for pkg in &mut results {
             if let Some(inst) = installed_map.get(&pkg.name) {
                 pkg.is_installed = true;
                 pkg.version = inst.version.clone();
                 pkg.size_mb = inst.size_mb;
+            } else if seen_missing.insert(pkg.name.clone()) {
+                missing_names.push(pkg.name.clone());
+            }
+        }
+
+        if !missing_names.is_empty() {
+            let mut candidate_versions = HashMap::new();
+            for chunk in missing_names.chunks(500) {
+                if let Ok(out) = self
+                    .cmd("apt-cache")
+                    .arg("policy")
+                    .arg("--")
+                    .args(chunk)
+                    .output()
+                    .await
+                    && out.status.success()
+                {
+                    candidate_versions.extend(parser::parse_apt_cache_policy(
+                        &String::from_utf8_lossy(&out.stdout),
+                    ));
+                }
+            }
+            for pkg in &mut results {
+                if !pkg.is_installed
+                    && let Some(ver) = candidate_versions.get(&pkg.name)
+                {
+                    pkg.version = ver.clone();
+                }
             }
         }
         Ok(results)
