@@ -1834,12 +1834,18 @@ where
                             }
 
                             KeyCode::Char('n') => {
-                                app.screen = CurrentScreen::News;
-                                maybe_fetch_selected_article_body(app, &tx);
+                                if app.backend_name == "pacman" {
+                                    app.screen = CurrentScreen::News;
+                                    maybe_fetch_selected_article_body(app, &tx);
+                                }
                             }
                             KeyCode::Char('t') => app.screen = CurrentScreen::Stats,
                             KeyCode::Char('h') => app.screen = CurrentScreen::History,
-                            KeyCode::Char('g') => app.screen = CurrentScreen::Groups,
+                            KeyCode::Char('g') => {
+                                if app.supports_groups {
+                                    app.screen = CurrentScreen::Groups;
+                                }
+                            }
                             KeyCode::Char('b') => {
                                 if app.active_widget == DashboardWidget::Blahaj {
                                     app.active_widget = DashboardWidget::News; // used as hidden state

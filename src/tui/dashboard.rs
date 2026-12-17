@@ -133,7 +133,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         app.theme.muted
     };
 
-    let stats_text = Line::from(vec![
+    let mut stats_spans = vec![
         Span::styled(
             format!("󰏗 {} pkgs", installed_count),
             Style::default().fg(app.theme.accent),
@@ -145,25 +145,27 @@ pub fn render(f: &mut Frame, app: &mut App) {
             format!("󰆴 {} orphans", app.orphan_count),
             Style::default().fg(orphan_color),
         ),
-        Span::styled("   ·   ", Style::default().fg(app.theme.muted)),
-        Span::styled(news_str, Style::default().fg(news_color)),
-    ]);
+    ];
+    if app.backend_name == "pacman" {
+        stats_spans.push(Span::styled("   ·   ", Style::default().fg(app.theme.muted)));
+        stats_spans.push(Span::styled(news_str, Style::default().fg(news_color)));
+    }
+    let stats_text = Line::from(stats_spans);
 
     let stats = Paragraph::new(stats_text).alignment(Alignment::Center);
     f.render_widget(stats, chunks[4]);
 
     // 4. Actions
-    let actions = [
-        ("search", "f"),
-        ("upgrade", "u"),
-        ("news", "n"),
-        ("stats", "t"),
-        ("history", "h"),
-        ("groups", "g"),
-        ("shark", "b"),
-        ("help", "?"),
-        ("quit", "q"),
-    ];
+    let mut actions = vec![("search", "f"), ("upgrade", "u")];
+    if app.backend_name == "pacman" {
+        actions.push(("news", "n"));
+    }
+    actions.push(("stats", "t"));
+    actions.push(("history", "h"));
+    if app.supports_groups {
+        actions.push(("groups", "g"));
+    }
+    actions.extend([("shark", "b"), ("help", "?"), ("quit", "q")]);
     let mut action_spans = Vec::new();
     for (idx, (label, key)) in actions.iter().enumerate() {
         if idx > 0 {
@@ -233,5 +235,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_dashboard_hides_news_and_groups_on_apt() {
+        let mut apt_app = App::new("apt", false);
+        let backend = TestBackend::new(120, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| render(f, &mut apt_app)).unwrap();
+        let buf = terminal.backend().buffer();
+        assert!(row_containing(buf, "unread news").is_none());
+        assert!(row_containing(buf, "news [n]").is_none());
+        assert!(row_containing(buf, "groups [g]").is_none());
+        assert!(row_containing(buf, "search [f]").is_some());
     }
 }

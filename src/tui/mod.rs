@@ -333,6 +333,7 @@ pub struct App {
     pub backend_name: &'static str,
     pub cache_scope: String,
     pub supports_external: bool,
+    pub supports_groups: bool,
 
     pub filters: Vec<PackageFilter>,
     pub filter_idx: usize,
@@ -423,6 +424,7 @@ impl App {
         dynamic_filters.push(PackageFilter::Repositories);
 
         let is_arch_news = backend_name == "pacman";
+        let supports_groups = backend_name != "apt";
 
         let home = std::env::var("HOME")
             .map(std::path::PathBuf::from)
@@ -449,6 +451,7 @@ impl App {
             backend_name,
             cache_scope: backend_name.to_string(),
             supports_external,
+            supports_groups,
 
             filters: dynamic_filters,
             filter_idx: 0,
