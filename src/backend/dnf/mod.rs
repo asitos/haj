@@ -768,6 +768,49 @@ impl PackageManager for DnfBackend {
         Ok(vec![CommandPlan::new(self.exec, args, true)])
     }
 
+    async fn list_holds(&self) -> Result<Vec<String>, BackendError> {
+        let conf_path = crate::backend::traits::rooted_path(self.root.as_deref(), "/etc/dnf/dnf.conf");
+        let Ok(raw) = std::fs::read_to_string(&conf_path) else {
+            return Ok(Vec::new());
+        };
+        let mut holds = Vec::new();
+        for line in raw.lines() {
+            let t = line.trim();
+            if let Some((k, v)) = t.split_once('=')
+                && k.trim() == "exclude"
+            {
+                holds.extend(v.split(|c: char| c.is_whitespace() || c == ',').filter(|s| !s.is_empty()).map(str::to_string));
+            }
+        }
+        holds.sort();
+        holds.dedup();
+        Ok(holds)
+    }
+
+    async fn apply_hold(
+        &self,
+        packages: &[&str],
+        hold: bool,
+        opts: &TxOptions,
+        dry_run: bool,
+        verbose: bool,
+    ) -> Result<(), BackendError> {
+        let eff_root = opts.root.as_deref().or(self.root.as_deref());
+        let conf_path = crate::backend::traits::rooted_path(eff_root, "/etc/dnf/dnf.conf");
+        let existing = std::fs::read_to_string(&conf_path).unwrap_or_default();
+        let updated = crate::backend::traits::update_ini_list_key(
+            &existing,
+            "main",
+            "exclude",
+            packages,
+            hold,
+        );
+        if updated == existing {
+            return Ok(());
+        }
+        crate::backend::traits::write_config_with_priv(&conf_path, &updated, dry_run, verbose).await
+    }
+
     async fn locate_file(&self, file: &str) -> Result<Vec<String>, BackendError> {
         let output = self
             .cmd()

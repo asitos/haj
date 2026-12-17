@@ -1139,6 +1139,59 @@ impl PackageManager for PacmanBackend {
         Ok(parse_pacman_verify(&stdout, &stderr))
     }
 
+    async fn list_holds(&self) -> Result<Vec<String>, BackendError> {
+        let mut holds =
+            crate::core::pacman::resolve_ignore_pkgs(self.root.as_deref(), self.config.as_deref());
+        let conf_path = if let Some(ref c) = self.config {
+            std::path::PathBuf::from(c)
+        } else {
+            crate::backend::traits::rooted_path(self.root.as_deref(), "/etc/pacman.conf")
+        };
+        if holds.is_empty()
+            && let Ok(raw) = std::fs::read_to_string(&conf_path)
+        {
+            for line in raw.lines() {
+                let t = line.trim();
+                if let Some((k, v)) = t.split_once('=')
+                    && k.trim() == "IgnorePkg"
+                {
+                    holds.extend(v.split_whitespace().map(str::to_string));
+                }
+            }
+        }
+        holds.sort();
+        holds.dedup();
+        Ok(holds)
+    }
+
+    async fn apply_hold(
+        &self,
+        packages: &[&str],
+        hold: bool,
+        opts: &TxOptions,
+        dry_run: bool,
+        verbose: bool,
+    ) -> Result<(), BackendError> {
+        let merged = self.merge_opts(Some(opts));
+        let conf_path = if let Some(ref c) = merged.config {
+            std::path::PathBuf::from(c)
+        } else {
+            crate::backend::traits::rooted_path(merged.root.as_deref(), "/etc/pacman.conf")
+        };
+        let existing = std::fs::read_to_string(&conf_path).unwrap_or_default();
+        let updated = crate::backend::traits::update_ini_list_key(
+            &existing,
+            "options",
+            "IgnorePkg",
+            packages,
+            hold,
+        );
+        if updated == existing {
+            return Ok(());
+        }
+        crate::backend::traits::write_config_with_priv(&conf_path, &updated, dry_run, verbose).await
+    }
+
     async fn locate_file(&self, file: &str) -> Result<Vec<String>, BackendError> {
         let mut cmd = tokio::process::Command::new("pacman");
         cmd.env("LC_ALL", "C").arg("-F");

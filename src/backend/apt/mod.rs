@@ -1279,6 +1279,43 @@ impl PackageManager for AptBackend {
         Ok(vec![dpkg_plan, apt_fix])
     }
 
+    async fn list_holds(&self) -> Result<Vec<String>, BackendError> {
+        let out = self
+            .cmd("apt-mark")
+            .arg("showhold")
+            .output()
+            .await
+            .map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
+        if !out.status.success() {
+            return Err(crate::backend::apt::handle_apt_error(
+                out.status.code().unwrap_or(1),
+                String::from_utf8_lossy(&out.stderr).to_string(),
+            ));
+        }
+        let mut pkgs: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(parser::strip_arch)
+            .filter(|s| !s.is_empty())
+            .collect();
+        pkgs.sort();
+        pkgs.dedup();
+        Ok(pkgs)
+    }
+
+    fn build_hold_with_opts(
+        &self,
+        packages: &[&str],
+        hold: bool,
+        opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
+        let merged = self.merge_opts(Some(opts));
+        let mut args = vec![if hold { "hold" } else { "unhold" }.to_string()];
+        apply_apt_opts(&mut args, &merged);
+        args.push("--".to_string());
+        args.extend(packages.iter().map(|s| s.to_string()));
+        Ok(apt_plan("apt-mark", args, true))
+    }
+
     async fn locate_file(&self, query: &str) -> Result<Vec<String>, BackendError> {
         let output = self
             .cmd("apt-file")
@@ -1617,6 +1654,17 @@ mod tests {
         assert!(fix_plans[0].args.windows(2).any(|w| w == ["--root", "/mnt/ubuntu"]));
         assert_eq!(fix_plans[1].executable, "apt-get");
         assert!(fix_plans[1].args.contains(&"--fix-broken".to_string()));
+
+        let hold_plan = backend
+            .build_hold_with_opts(&["linux-image-generic"], true, &TxOptions::default())
+            .unwrap();
+        assert_eq!(hold_plan.executable, "apt-mark");
+        assert_eq!(hold_plan.args[0], "hold");
+        let unhold_plan = backend
+            .build_hold_with_opts(&["linux-image-generic"], false, &TxOptions::default())
+            .unwrap();
+        assert_eq!(unhold_plan.executable, "apt-mark");
+        assert_eq!(unhold_plan.args[0], "unhold");
     }
 
     #[cfg(unix)]

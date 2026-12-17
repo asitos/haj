@@ -449,6 +449,42 @@ pub trait PackageManager: Send + Sync {
             "native transaction rollback is not supported by this backend.".into(),
         ))
     }
+    async fn list_holds(&self) -> Result<Vec<String>, BackendError> {
+        Err(BackendError::NotSupported(
+            "listing held packages is not supported by this backend.".into(),
+        ))
+    }
+    fn build_hold_with_opts(
+        &self,
+        _packages: &[&str],
+        _hold: bool,
+        _opts: &TxOptions,
+    ) -> Result<CommandPlan, BackendError> {
+        Err(BackendError::NotSupported(
+            "package hold/unhold is not supported by this backend.".into(),
+        ))
+    }
+    async fn apply_hold(
+        &self,
+        packages: &[&str],
+        hold: bool,
+        opts: &TxOptions,
+        dry_run: bool,
+        verbose: bool,
+    ) -> Result<(), BackendError> {
+        let plan = self.build_hold_with_opts(packages, hold, opts)?;
+        let action = if hold { "holding" } else { "unholding" };
+        let done = if hold { "held" } else { "unheld" };
+        crate::core::process::execute_or_exit(
+            &plan,
+            &format!("{action} package(s)..."),
+            &format!("package(s) {done} successfully."),
+            dry_run,
+            verbose,
+        )
+        .await;
+        Ok(())
+    }
 
     fn build_clean(&self) -> Result<CommandPlan, BackendError>;
     fn build_clean_keep(&self, _keep: usize) -> Result<CommandPlan, BackendError> {
@@ -621,6 +657,137 @@ pub(crate) fn format_byte_size(bytes: u64) -> String {
     }
 }
 
+pub(crate) fn update_ini_list_key(
+    raw: &str,
+    section: &str,
+    key: &str,
+    items: &[&str],
+    add: bool,
+) -> String {
+    let mut lines: Vec<String> = raw.lines().map(str::to_string).collect();
+    let mut sec_start: Option<usize> = None;
+    let mut sec_end = lines.len();
+    for (idx, line) in lines.iter().enumerate() {
+        let t = line.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            if sec_start.is_some() {
+                sec_end = idx;
+                break;
+            }
+            if t == format!("[{section}]") {
+                sec_start = Some(idx);
+            }
+        }
+    }
+
+    if sec_start.is_none() {
+        if !add {
+            return raw.to_string();
+        }
+        if !lines.is_empty() && !lines.last().unwrap().is_empty() {
+            lines.push(String::new());
+        }
+        lines.push(format!("[{section}]"));
+        lines.push(format!("{key} = {}", items.join(" ")));
+        return format!("{}\n", lines.join("\n"));
+    }
+
+    let start = sec_start.unwrap() + 1;
+    let mut existing = Vec::new();
+    let mut first_key_idx = None;
+    let mut remove_indices = Vec::new();
+
+    for (idx, line) in lines.iter().enumerate().take(sec_end).skip(start) {
+        let t = line.trim();
+        if t.starts_with('#') || t.starts_with(';') {
+            continue;
+        }
+        if let Some((k, v)) = t.split_once('=')
+            && k.trim() == key
+        {
+            if first_key_idx.is_none() {
+                first_key_idx = Some(idx);
+            } else {
+                remove_indices.push(idx);
+            }
+            for tok in v.split_whitespace() {
+                if !existing.iter().any(|x| x == tok) {
+                    existing.push(tok.to_string());
+                }
+            }
+        }
+    }
+
+    if add {
+        for &item in items {
+            if !item.is_empty() && !existing.iter().any(|x| x == item) {
+                existing.push(item.to_string());
+            }
+        }
+    } else {
+        existing.retain(|x| !items.iter().any(|r| r == x));
+    }
+
+    for idx in remove_indices.into_iter().rev() {
+        lines.remove(idx);
+    }
+
+    if let Some(idx) = first_key_idx {
+        if existing.is_empty() {
+            lines.remove(idx);
+        } else {
+            lines[idx] = format!("{key} = {}", existing.join(" "));
+        }
+    } else if add && !existing.is_empty() {
+        lines.insert(start, format!("{key} = {}", existing.join(" ")));
+    }
+
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", lines.join("\n"))
+    }
+}
+
+pub(crate) async fn write_config_with_priv(
+    target: &std::path::Path,
+    new_content: &str,
+    dry_run: bool,
+    verbose: bool,
+) -> Result<(), BackendError> {
+    if dry_run {
+        println!("[dry run] would update {}", target.display());
+        return Ok(());
+    }
+    match std::fs::write(target, new_content) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {}
+        Err(e) => return Err(BackendError::ExecutionError(1, e.to_string())),
+    }
+    let tmp = std::env::temp_dir().join(format!("haj-conf-{}.tmp", std::process::id()));
+    std::fs::write(&tmp, new_content).map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+    let plan = CommandPlan::new(
+        "install",
+        vec![
+            "-m".to_string(),
+            "644".to_string(),
+            tmp.to_string_lossy().to_string(),
+            target.to_string_lossy().to_string(),
+        ],
+        true,
+    );
+    crate::core::process::execute_or_exit(
+        &plan,
+        &format!("updating {}...", target.display()),
+        &format!("updated {}.", target.display()),
+        false,
+        verbose,
+    )
+    .await;
+    let _ = std::fs::remove_file(&tmp);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -666,5 +833,19 @@ mod tests {
         assert!(newest_mtime_epoch(&root, Some("xml"), true).is_some());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_update_ini_list_key() {
+        let base = "[options]\nArchitecture = auto\nIgnorePkg = linux\n[core]\n";
+        let added = update_ini_list_key(base, "options", "IgnorePkg", &["linux", "mesa"], true);
+        assert!(added.contains("IgnorePkg = linux mesa"));
+        let removed = update_ini_list_key(&added, "options", "IgnorePkg", &["linux"], false);
+        assert!(removed.contains("IgnorePkg = mesa"));
+        let empty = update_ini_list_key(&removed, "options", "IgnorePkg", &["mesa"], false);
+        assert!(!empty.contains("IgnorePkg"));
+
+        let created = update_ini_list_key("", "options", "IgnorePkg", &["bash"], true);
+        assert!(created.contains("[options]\nIgnorePkg = bash"));
     }
 }

@@ -799,6 +799,68 @@ Options:
     },
 
     #[command(
+        alias = "pin",
+        help_template = "\
+\x1b[36;1mhaj hold (alias: pin)\x1b[0m
+
+Usage: haj hold [OPTIONS] <packages>...
+
+Description:
+  persistently hold packages back from upgrades (IgnorePkg / apt-mark hold)
+
+Arguments:
+  <packages>...  one or more package names to hold
+
+Options:
+  -d, --dry-run  preview changes without modifying system files
+  -v, --verbose  enable verbose debug logging
+  -h, --help     print help"
+    )]
+    Hold {
+        #[arg(required = true)]
+        packages: Vec<String>,
+    },
+
+    #[command(
+        alias = "unpin",
+        help_template = "\
+\x1b[36;1mhaj unhold (alias: unpin)\x1b[0m
+
+Usage: haj unhold [OPTIONS] <packages>...
+
+Description:
+  remove persistent upgrade holds on packages
+
+Arguments:
+  <packages>...  one or more package names to unhold
+
+Options:
+  -d, --dry-run  preview changes without modifying system files
+  -v, --verbose  enable verbose debug logging
+  -h, --help     print help"
+    )]
+    Unhold {
+        #[arg(required = true)]
+        packages: Vec<String>,
+    },
+
+    #[command(
+        alias = "pinned",
+        help_template = "\
+\x1b[36;1mhaj holds (alias: pinned)\x1b[0m
+
+Usage: haj holds [OPTIONS]
+
+Description:
+  list persistently held/ignored packages
+
+Options:
+  -v, --verbose  enable verbose debug logging
+  -h, --help     print help"
+    )]
+    Holds,
+
+    #[command(
         alias = "pb",
         help_template = "\
 \x1b[36;1mhaj pkgbuild (alias: pb)\x1b[0m
@@ -1007,6 +1069,12 @@ const KNOWN_VERBS: &[&str] = &[
     "fix",
     "repair",
     "undo",
+    "hold",
+    "pin",
+    "unhold",
+    "unpin",
+    "holds",
+    "pinned",
     "shell",
     "sh",
     "repl",
@@ -1082,6 +1150,9 @@ pub fn normalize_args(raw: Vec<String>) -> Vec<String> {
     } else if rest.len() >= 2 && rest[0] == "list" && rest[1] == "files" {
         rest.drain(0..2);
         rest.insert(0, "files".to_string());
+    } else if rest.len() >= 2 && rest[0] == "list" && matches!(rest[1].as_str(), "holds" | "pinned") {
+        rest.drain(0..2);
+        rest.insert(0, "holds".to_string());
     } else if rest.len() >= 2
         && matches!(rest[0].as_str(), "what" | "who")
         && rest[1] == "provides"

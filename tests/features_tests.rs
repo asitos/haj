@@ -537,3 +537,47 @@ fn test_command_verify_fix_and_rollback() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_command_hold_unhold_and_holds() {
+    let root = std::env::temp_dir().join(format!("haj_test_holds_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let cfg = root.join("pacman.conf");
+    fs::write(&cfg, "[options]\nArchitecture = auto\n\n[core]\n").unwrap();
+
+    let hold_out = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .args(["--config", cfg.to_str().unwrap(), "hold", "linux", "mesa"])
+        .output()
+        .unwrap();
+    assert!(
+        hold_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&hold_out.stderr)
+    );
+
+    let holds_out = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .args(["--config", cfg.to_str().unwrap(), "--json", "holds"])
+        .output()
+        .unwrap();
+    assert!(holds_out.status.success());
+    let list: serde_json::Value =
+        serde_json::from_slice(&holds_out.stdout).expect("valid json from haj holds");
+    assert_eq!(list, serde_json::json!(["linux", "mesa"]));
+
+    let unhold_out = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .args(["--config", cfg.to_str().unwrap(), "unhold", "linux"])
+        .output()
+        .unwrap();
+    assert!(unhold_out.status.success());
+
+    let holds_after = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .args(["--config", cfg.to_str().unwrap(), "--json", "holds"])
+        .output()
+        .unwrap();
+    assert!(holds_after.status.success());
+    let list_after: serde_json::Value = serde_json::from_slice(&holds_after.stdout).unwrap();
+    assert_eq!(list_after, serde_json::json!(["mesa"]));
+
+    let _ = fs::remove_dir_all(&root);
+}

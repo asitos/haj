@@ -1765,6 +1765,64 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
 
         Commands::Undo { steps } => run_rollback(backend_ref, steps, &cli).await,
 
+        Commands::Hold { packages } => {
+            let refs: Vec<&str> = packages.iter().map(String::as_str).collect();
+            let opts = tx_options_from_cli(&cli, true);
+            match backend_ref
+                .apply_hold(&refs, true, &opts, cli.dry_run, cli.verbose)
+                .await
+            {
+                Ok(()) if !cli.dry_run => println!(
+                    "{} held package(s): {}",
+                    "✓".green(),
+                    packages.join(", ").cyan()
+                ),
+                Ok(()) => {}
+                Err(e) => {
+                    eprintln!("{} {}", "✗".red(), e);
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        Commands::Unhold { packages } => {
+            let refs: Vec<&str> = packages.iter().map(String::as_str).collect();
+            let opts = tx_options_from_cli(&cli, true);
+            match backend_ref
+                .apply_hold(&refs, false, &opts, cli.dry_run, cli.verbose)
+                .await
+            {
+                Ok(()) if !cli.dry_run => println!(
+                    "{} unheld package(s): {}",
+                    "✓".green(),
+                    packages.join(", ").cyan()
+                ),
+                Ok(()) => {}
+                Err(e) => {
+                    eprintln!("{} {}", "✗".red(), e);
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        Commands::Holds => match backend_ref.list_holds().await {
+            Ok(holds) if cli.json => emit_json(&holds),
+            Ok(holds) if holds.is_empty() => {
+                println!("no held packages configured.");
+            }
+            Ok(holds) => {
+                for pkg in holds {
+                    if !safe_println(&pkg) {
+                        break;
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("{} {}", "✗".red(), e);
+                std::process::exit(1);
+            }
+        },
+
         Commands::Dump {
             no_header,
             output_path,
@@ -2036,6 +2094,8 @@ fn is_mutating_command(cmd: &Commands, dry_run: bool) -> bool {
         | Commands::Group { .. }
         | Commands::Fix
         | Commands::Undo { .. }
+        | Commands::Hold { .. }
+        | Commands::Unhold { .. }
         | Commands::Restore { .. } => true,
         Commands::Clean { target, .. } => matches!(
             target.as_deref(),
