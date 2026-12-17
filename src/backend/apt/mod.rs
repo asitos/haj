@@ -25,6 +25,102 @@ pub fn handle_apt_error(code: i32, msg: String) -> BackendError {
 
 use tokio::process::Command;
 
+fn push_dpkg_candidate(
+    candidate: &std::path::Path,
+    root: Option<&str>,
+    canon_root: Option<&std::path::Path>,
+    out: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+) {
+    let mut push_abs = |p: &std::path::Path| {
+        let s = p.to_string_lossy();
+        let abs = if s.starts_with('/') {
+            s.into_owned()
+        } else {
+            format!("/{s}")
+        };
+        if seen.insert(abs.clone()) {
+            out.push(abs);
+        }
+    };
+
+    if let Some(r) = root
+        && let Ok(stripped) = candidate.strip_prefix(std::path::Path::new(r))
+    {
+        push_abs(stripped);
+        return;
+    }
+    if let Some(cr) = canon_root
+        && let Ok(stripped) = candidate.strip_prefix(cr)
+    {
+        push_abs(stripped);
+        return;
+    }
+    if root.is_none() && candidate.is_absolute() {
+        push_abs(candidate);
+    }
+}
+
+fn apt_owns_candidate_paths(
+    path: &str,
+    root: Option<&str>,
+    path_env: Option<&std::ffi::OsStr>,
+) -> Vec<String> {
+    use std::path::{Path, PathBuf};
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let canon_root = root.and_then(|r| Path::new(r).canonicalize().ok());
+    let raw_path = Path::new(path);
+
+    let resolve_parent_preserving_name = |p: &Path| -> Option<PathBuf> {
+        let name = p.file_name()?;
+        let parent = p.parent().filter(|par| !par.as_os_str().is_empty())?;
+        let canon_parent = parent.canonicalize().ok()?;
+        Some(canon_parent.join(name))
+    };
+
+    let push_with_resolutions = |p: &Path, out: &mut Vec<String>, seen: &mut HashSet<String>| {
+        if p.is_absolute() || p.components().count() > 1 {
+            let abs_probe = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(p))
+                    .unwrap_or_else(|_| p.to_path_buf())
+            };
+            if let Some(preserved) = resolve_parent_preserving_name(&abs_probe) {
+                push_dpkg_candidate(&preserved, root, canon_root.as_deref(), out, seen);
+            }
+            push_dpkg_candidate(&abs_probe, root, canon_root.as_deref(), out, seen);
+            if let Ok(canon) = abs_probe.canonicalize() {
+                push_dpkg_candidate(&canon, root, canon_root.as_deref(), out, seen);
+            }
+        }
+    };
+
+    if path.contains('/') {
+        push_dpkg_candidate(raw_path, root, canon_root.as_deref(), &mut out, &mut seen);
+        push_with_resolutions(raw_path, &mut out, &mut seen);
+    } else if let Some(paths) = path_env {
+        for dir in std::env::split_paths(paths) {
+            let probe = if let Some(r) = root {
+                let rel_dir = dir.to_string_lossy();
+                Path::new(r)
+                    .join(rel_dir.trim_start_matches('/'))
+                    .join(path)
+            } else {
+                dir.join(path)
+            };
+            if probe.symlink_metadata().is_ok() {
+                push_with_resolutions(&probe, &mut out, &mut seen);
+            }
+        }
+    }
+
+    out
+}
+
 fn apt_locale_env(noninteractive: bool) -> Vec<(String, String)> {
     let mut env = vec![("LC_ALL".to_string(), "C.UTF-8".to_string())];
     if noninteractive {
@@ -747,18 +843,22 @@ impl PackageManager for AptBackend {
     }
 
     async fn owns_file(&self, path: &str) -> Result<Option<PackageModel>, BackendError> {
-        let output = self
-            .cmd("dpkg")
-            .args(["-S", path])
-            .output()
-            .await
-            .map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            if let Some(pkg) = stdout.split(':').next() {
-                let first_owner = pkg.split(',').next().unwrap_or("").trim();
-                if !first_owner.is_empty() {
-                    return self.info(first_owner).await;
+        let candidates = apt_owns_candidate_paths(
+            path,
+            self.root.as_deref(),
+            std::env::var_os("PATH").as_deref(),
+        );
+        for candidate in candidates {
+            let output = self
+                .cmd("dpkg")
+                .args(["-S", &candidate])
+                .output()
+                .await
+                .map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
+            if output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                if let Some(first_owner) = parser::parse_dpkg_owner(&stdout) {
+                    return self.info(&first_owner).await;
                 }
             }
         }
@@ -909,5 +1009,41 @@ mod tests {
             .build_install_local(std::path::Path::new("/tmp/wikid.deb"))
             .unwrap();
         assert!(abs.args.contains(&"/tmp/wikid.deb".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_apt_owns_candidate_paths_resolves_usrmerge_and_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!("haj_apt_owns_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let usr_bin = base.join("usr/bin");
+        std::fs::create_dir_all(&usr_bin).unwrap();
+        let dash = usr_bin.join("dash");
+        std::fs::write(&dash, "").unwrap();
+        symlink("dash", usr_bin.join("sh")).unwrap();
+        symlink("usr/bin", base.join("bin")).unwrap();
+
+        let root_str = base.to_string_lossy().to_string();
+        let cands = apt_owns_candidate_paths(
+            &format!("{root_str}/bin/sh"),
+            Some(&root_str),
+            Some(std::ffi::OsStr::new("/usr/bin")),
+        );
+        assert!(cands.iter().any(|c| c == "/usr/bin/sh"));
+        assert!(cands.iter().any(|c| c == "/usr/bin/dash"));
+
+        let bare = apt_owns_candidate_paths(
+            "sh",
+            Some(&root_str),
+            Some(std::ffi::OsStr::new("/usr/bin")),
+        );
+        assert_eq!(
+            bare,
+            vec!["/usr/bin/sh".to_string(), "/usr/bin/dash".to_string()]
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -510,6 +510,22 @@ pub fn parse_history_log(content: &str) -> Vec<HistoryEntry> {
     entries
 }
 
+pub fn parse_dpkg_owner(stdout: &str) -> Option<String> {
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("diversion ") {
+            continue;
+        }
+        if let Some((pkgs_part, _path_part)) = trimmed.split_once(": ") {
+            let first = pkgs_part.split(',').next().unwrap_or("").trim();
+            if !first.is_empty() {
+                return Some(strip_arch(first));
+            }
+        }
+    }
+    None
+}
+
 pub fn parse_apt_cache_policy(stdout: &str) -> HashMap<String, String> {
     let mut versions = HashMap::new();
     let mut current_pkg: Option<String> = None;
@@ -758,5 +774,20 @@ After this operation, 4,096 kB of additional disk space will be used.
         assert_eq!(zero_dl.len(), 1);
         assert!(zero_dl[0].download_size_mb < 0.001);
         assert!((zero_dl[0].install_size_mb - 4.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_parse_dpkg_owner_handles_diversions_and_arch() {
+        let diverted = "\
+diversion by dash from: /bin/sh
+diversion by dash to: /bin/sh.distrib
+dash: /usr/bin/sh
+";
+        assert_eq!(parse_dpkg_owner(diverted).as_deref(), Some("dash"));
+        assert_eq!(
+            parse_dpkg_owner("libfoo:amd64, libfoo:i386: /usr/share/foo\n").as_deref(),
+            Some("libfoo")
+        );
+        assert_eq!(parse_dpkg_owner("diversion by foo from: /bar\n"), None);
     }
 }
