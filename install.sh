@@ -17,7 +17,7 @@ Build and install haj from source, or uninstall an existing installation.
 Options:
   --uninstall, -u     Remove installed haj binary, man page, and completions
   --prefix <dir>      Install prefix (default: /usr/local)
-  --no-alpm           Build without libalpm (--no-default-features)
+  --no-alpm           Build without libalpm (default pure-CLI backend)
   --with-display3d    Also install optional display3d 3D shark renderer
   --help, -h          Show this help message
 EOF
@@ -154,10 +154,11 @@ cd "$REPO_DIR"
 
 BUILD_ARGS=(build --release --locked)
 if [[ "$NO_ALPM" == true ]]; then
-    BUILD_ARGS+=(--no-default-features)
-elif ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists libalpm; then
-    echo "==> libalpm development headers not found; building with pure-CLI backend (--no-default-features)"
-    BUILD_ARGS+=(--no-default-features)
+    echo "==> building without libalpm (--no-alpm); using pure-CLI backend"
+elif command -v pkg-config >/dev/null 2>&1 && pkg-config --exists libalpm; then
+    BUILD_ARGS+=(--features pacman)
+else
+    echo "==> libalpm development headers not found; building with pure-CLI backend"
 fi
 
 echo "==> building haj from source (cargo ${BUILD_ARGS[*]})..."

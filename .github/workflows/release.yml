@@ -29,18 +29,18 @@ jobs:
       - name: check formatting
         run: cargo fmt -- --check
 
-      - name: check portable build (--no-default-features)
-        run: cargo check --no-default-features
+      - name: check portable build
+        run: cargo check --locked
 
       - name: run clippy
         run: |
-          cargo clippy --all-targets -- -D warnings -D clippy::incompatible_msrv
-          cargo clippy --no-default-features --all-targets -- -D warnings -D clippy::incompatible_msrv
+          cargo clippy --locked --all-targets -- -D warnings -D clippy::incompatible_msrv
+          cargo clippy --locked --features pacman --all-targets -- -D warnings -D clippy::incompatible_msrv
 
       - name: run tests
         run: |
           cargo test --locked --verbose
-          cargo test --no-default-features --locked --verbose
+          cargo test --locked --features pacman --verbose
 
       - name: verify tag matches Cargo.toml version
         run: |
@@ -85,7 +85,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ steps.msrv.outputs.ver }}
-      - run: cargo check --locked --no-default-features --all-targets
+      - run: cargo check --locked --all-targets
 
   github-release:
     name: github release
@@ -106,7 +106,7 @@ jobs:
         run: rustup default stable
 
       - name: build release binary
-        run: cargo build --release --locked
+        run: cargo build --release --locked --features pacman
 
       - name: package release assets
         run: |

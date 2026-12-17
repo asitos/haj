@@ -26,7 +26,7 @@
           src = lib.cleanSource ./.;
           cargoLock.lockFile = ./Cargo.lock;
 
-          buildNoDefaultFeatures = !withPacman;
+          buildFeatures = lib.optionals withPacman [ "pacman" ];
 
           nativeBuildInputs =
             with pkgs;

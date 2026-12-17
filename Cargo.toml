@@ -18,7 +18,7 @@ exclude = [
 ]
 
 [features]
-default = ["pacman"]
+default = []
 pacman = ["dep:alpm", "dep:pacmanconf"]
 alpm = ["pacman"]
 

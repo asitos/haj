@@ -8,7 +8,7 @@ WORKDIR /usr/src/haj
 COPY . .
 
 RUN cargo install display3d --version 0.2.3 --locked \
- && cargo build --release --locked
+ && cargo build --release --locked --features pacman
 
 # runtime
 FROM archlinux:base
