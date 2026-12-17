@@ -31,31 +31,41 @@ Commands (alias):
   \x1b[36;1mtui (t)\x1b[0m                         launch the interactive tui dashboard
 
   \x1b[36;1mupdate (sync/up)\x1b[0m                synchronize remote repositories
-  \x1b[36;1mupgrade (jump)\x1b[0m [pkg]            upgrade system or packages [--no-sync]
-  \x1b[36;1minstall/add (i/a)\x1b[0m <pkg|file>    install packages or local archive
-  \x1b[36;1mremove (rm/toss)\x1b[0m <pkg>          remove packages & unneeded deps
-  \x1b[36;1msearch (s/find)\x1b[0m <query>         search repositories & external
+  \x1b[36;1mupgrade (jump)\x1b[0m [pkg]            upgrade system [--no-sync] [--full]
+  \x1b[36;1minstall/add (i/a)\x1b[0m <pkg|file>    install packages [--asdeps] [--reinstall]
+  \x1b[36;1mremove (rm/toss)\x1b[0m <pkg>          remove packages [--purge]
+  \x1b[36;1msearch (s/find)\x1b[0m <query>         search repos, external, or local [-Q]
   \x1b[36;1mshow (info/about)\x1b[0m <pkg>         show detailed package information
   \x1b[36;1mgroup (g)\x1b[0m <name>                browse & install package groups
-  \x1b[36;1mlist (ls)\x1b[0m [filter]              list (explicit|deps|aur|orphans|updates)
+  \x1b[36;1mlist (ls)\x1b[0m [filter]              list (explicit|deps|foreign|orphans|repo)
   \x1b[36;1mstats (st)\x1b[0m                      show system health and statistics
   \x1b[36;1mload (l)\x1b[0m <path>                 install a local package archive
   \x1b[36;1mfetch (f/get)\x1b[0m <pkg>             download packages without installing
   \x1b[36;1mdowngrade (sink)\x1b[0m <pkg> [ver]    downgrade an installed package
 
   \x1b[36;1mowns (ow/which)\x1b[0m <path>          find which package owns a file
-  \x1b[36;1mfiles (lf)\x1b[0m [in|of] <pkg>        list files owned by a package
+  \x1b[36;1mfiles (lf)\x1b[0m [-R] <pkg>           list installed or remote [-R] package files
   \x1b[36;1mlocate (loc/where)\x1b[0m <query>      search repositories for a file
+  \x1b[36;1mprovides (wp)\x1b[0m <target>          find packages providing a capability
+  \x1b[36;1mchangelog (cl)\x1b[0m <pkg>            display package changelog entries
 
   \x1b[36;1mhistory (h)\x1b[0m [-l <n>]            show recent package transactions
-  \x1b[36;1morphan (o/prune)\x1b[0m                list or prune orphaned dependencies
-  \x1b[36;1mclean (c)\x1b[0m [cache|orphans]       clean cache [-k <n>] or orphans
+  \x1b[36;1mundo\x1b[0m [steps]                    roll back last N transactions from history
+  \x1b[36;1morphan (o/prune)\x1b[0m [--purge]      list or prune orphaned dependencies
+  \x1b[36;1mclean (c)\x1b[0m [cache|orphans|foreign] clean cache [-k <n>], orphans, or foreign
   \x1b[36;1mmark (m)\x1b[0m <pkg> [as exp|dep]     set or toggle package install reason
+  \x1b[36;1mhold / unhold / holds\x1b[0m [pkg]     manage persistent upgrade holds/ignores
+  \x1b[36;1mverify [-t]\x1b[0m [pkg]               verify installed package files & checksums
+  \x1b[36;1mfix (repair)\x1b[0m                    repair broken deps or missing package files
+  \x1b[36;1minspect (probe)\x1b[0m <file>          inspect/extract package archive [-f] [-x]
+  \x1b[36;1msource (src)\x1b[0m <pkg>              fetch source, --build-deps, or --build
+  \x1b[36;1mlint\x1b[0m <target>                   run namcap / lintian / rpmlint on target
   \x1b[36;1mdiff (pn/merge)\x1b[0m                 interactively merge config files
   \x1b[36;1mpkgbuild (pb)\x1b[0m <pkg>             inspect PKGBUILD of an AUR package
   \x1b[36;1mdoctor (check/diagnose)\x1b[0m         run system & backend health checks
   \x1b[36;1mdump (backup/snapshot)\x1b[0m [path]   export explicit packages to TOML
   \x1b[36;1mrestore (replay)\x1b[0m <path>         install missing packages from TOML
+  \x1b[36;1mshell (sh/repl)\x1b[0m                 launch interactive CLI command shell
 
 Options:
 {options}
@@ -1383,12 +1393,12 @@ Usage: \x1b[36;1mhaj\x1b[0m [OPTIONS] <COMMAND>
 
 Core: tui (t), sync (up), jump (upgrade), add (i), rm (toss), s (find),
       show (info), ls (list), st (stats), h (history), o (orphan), c (clean)
-More: group, load, fetch, downgrade (sink), owns, files, locate, mark,
-      diff, pkgbuild (pb), doctor (check), dump, restore
+More: group, load, fetch, downgrade (sink), owns, files, locate,
+      provides, changelog, mark, hold/unhold/holds, verify, fix, undo,
+      inspect, source, lint, diff, pkgbuild, doctor, dump, restore, sh
 
 Options:
-  -a, --aur        restrict to aur/external sources
-  -r, --repo       restrict to native repositories
+  -a / -r          restrict to aur/external or native repositories
   -y, --noconfirm  bypass confirmation prompts
   -n, --needed     skip up-to-date packages
   -d, --dry-run    preview without modifying the system
@@ -1493,6 +1503,11 @@ mod tests {
             norm(&["haj", "restore", "from", "-"]),
             vec!["haj", "restore", "-"]
         );
+        assert_eq!(
+            norm(&["haj", "what", "provides", "sh"]),
+            vec!["haj", "provides", "sh"]
+        );
+        assert_eq!(norm(&["haj", "list", "holds"]), vec!["haj", "holds"]);
     }
 
     #[test]
