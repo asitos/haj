@@ -243,11 +243,8 @@ impl PackageManager for AptBackend {
             && let Ok(rdep_out) = rdepends_res
             && rdep_out.status.success()
         {
-            d.required_by = String::from_utf8_lossy(&rdep_out.stdout)
-                .lines()
-                .filter(|l| l.starts_with(' '))
-                .map(|l| parser::strip_arch(l.trim().trim_start_matches('|')))
-                .collect();
+            d.required_by =
+                parser::parse_apt_cache_rdepends(&String::from_utf8_lossy(&rdep_out.stdout));
         }
 
         Ok(details)

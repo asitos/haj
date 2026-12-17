@@ -506,6 +506,16 @@ pub fn parse_history_log(content: &str) -> Vec<HistoryEntry> {
     entries
 }
 
+pub fn parse_apt_cache_rdepends(stdout: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    stdout
+        .lines()
+        .filter(|l| l.starts_with(' '))
+        .map(|l| strip_arch(l.trim().trim_start_matches('|')))
+        .filter(|pkg| !pkg.is_empty() && seen.insert(pkg.clone()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -595,6 +605,15 @@ mod tests {
         assert_eq!(history[2].version, "7.81.0-1ubuntu1.2");
         assert_eq!(history[3].action, "removed");
         assert_eq!(history[3].package, "nano");
+    }
+
+    #[test]
+    fn test_parse_apt_cache_rdepends_dedupes_arch_and_repeated_deps() {
+        let output = "bash\nReverse Depends:\n  gdm3\n  |gdm3:i386\n  gdm3\n  ubuntu-desktop\n";
+        assert_eq!(
+            parse_apt_cache_rdepends(output),
+            vec!["gdm3".to_string(), "ubuntu-desktop".to_string()]
+        );
     }
 
     #[test]
