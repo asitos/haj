@@ -194,7 +194,7 @@ Options:
 Usage: haj remove [OPTIONS] <packages>...
 
 Description:
-  remove packages along with their unneeded dependencies (via pacman -Rs)
+  remove packages along with their unneeded dependencies
 
 Arguments:
   <packages>...  list of packages to remove

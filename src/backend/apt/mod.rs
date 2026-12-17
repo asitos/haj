@@ -674,7 +674,7 @@ impl PackageManager for AptBackend {
         opts: &TxOptions,
     ) -> Result<CommandPlan, BackendError> {
         let merged = self.merge_opts(Some(opts));
-        let mut args = vec!["remove".to_string()];
+        let mut args = vec!["remove".to_string(), "--auto-remove".to_string()];
         if merged.noconfirm {
             args.push("-y".to_string());
         }
@@ -1281,10 +1281,12 @@ mod tests {
 
         let up = backend.build_upgrade().unwrap();
         assert!(up.args.contains(&"--with-new-pkgs".to_string()));
+        let rm = backend.build_remove(&["htop"]).unwrap();
+        assert!(rm.args.contains(&"--auto-remove".to_string()));
 
         let plans = vec![
             backend.build_install(&["htop"]).unwrap(),
-            backend.build_remove(&["htop"]).unwrap(),
+            rm,
             backend.build_update().unwrap(),
             up,
             backend.build_fetch(&["htop"]).unwrap(),
