@@ -12,6 +12,13 @@ fn setup_temp_root(test_name: &str) -> PathBuf {
     path
 }
 
+fn install_mock_bin(dir: &std::path::Path, name: &str, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 #[test]
 fn test_freshness_missing_db() {
     let root_path = setup_temp_root("missing_db");
@@ -23,14 +30,17 @@ fn test_freshness_missing_db() {
     let mut path_env = std::env::var("PATH").unwrap_or_default();
     path_env = format!("{}:{}", root_path.display(), path_env);
 
-    let fake_sudo = root_path.join("sudo");
-    fs::write(&fake_sudo, "#!/bin/sh\necho \"fake sudo\"\nexit 0").unwrap();
-    std::process::Command::new("chmod")
-        .args(["+x", fake_sudo.to_str().unwrap()])
-        .status()
-        .unwrap();
+    // Prepend mock pacman & sudo so this pacman freshness test stays independent of host distro.
+    install_mock_bin(
+        &root_path,
+        "sudo",
+        "#!/bin/sh\necho \"fake sudo\"\nexit 0\n",
+    );
+    install_mock_bin(&root_path, "pacman", "#!/bin/sh\nexit 0\n");
 
     let child = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("HOME", &root_path)
+        .env_remove("XDG_CONFIG_HOME")
         .env("PATH", path_env)
         .arg("--root")
         .arg(&root_path)
@@ -68,14 +78,16 @@ fn test_freshness_stale_db() {
     let mut path_env = std::env::var("PATH").unwrap_or_default();
     path_env = format!("{}:{}", root_path.display(), path_env);
 
-    let fake_sudo = root_path.join("sudo");
-    fs::write(&fake_sudo, "#!/bin/sh\necho \"fake sudo\"\nexit 0").unwrap();
-    std::process::Command::new("chmod")
-        .args(["+x", fake_sudo.to_str().unwrap()])
-        .status()
-        .unwrap();
+    install_mock_bin(
+        &root_path,
+        "sudo",
+        "#!/bin/sh\necho \"fake sudo\"\nexit 0\n",
+    );
+    install_mock_bin(&root_path, "pacman", "#!/bin/sh\nexit 0\n");
 
     let child = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("HOME", &root_path)
+        .env_remove("XDG_CONFIG_HOME")
         .env("PATH", path_env)
         .arg("--root")
         .arg(&root_path)
