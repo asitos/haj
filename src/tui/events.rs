@@ -153,19 +153,54 @@ fn parse_percent_before(prefix: &str) -> Option<u16> {
     (val <= 100).then_some(val)
 }
 
+fn strip_ansi_csi(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.contains('\x1b') {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            if matches!(chars.peek(), Some('[' | ']')) {
+                let kind = chars.next();
+                for c in chars.by_ref() {
+                    if kind == Some('[') && ('@'..='~').contains(&c) {
+                        break;
+                    }
+                    if kind == Some(']') && c == '\x07' {
+                        break;
+                    }
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 pub(crate) fn parse_tui_stream_line(line: &str, in_hook_phase: &mut bool) -> TuiStreamUpdate {
     let latest = line.rsplit('\r').next().unwrap_or(line);
-    let clean = latest.trim();
+    let stripped = strip_ansi_csi(latest);
+    let clean = stripped.trim();
     if clean.is_empty() {
         return TuiStreamUpdate::default();
     }
     let lower = clean.to_lowercase();
+    let is_apt_meter = clean.split_once('%').is_some_and(|(before, after)| {
+        parse_percent_before(before).is_some()
+            && (after.trim_start().starts_with('[') || clean.starts_with("(Reading database"))
+    });
     let action = if lower.contains("resolving dependencies")
         || lower.contains("conflicting packages")
         || lower.contains("reading package lists")
         || lower.contains("building dependency tree")
+        || lower.contains("reading state information")
+        || lower.contains("solving dependencies")
     {
         Some("resolving package dependencies...".into())
+    } else if clean.starts_with("(Reading database") {
+        Some("reading package database...".into())
     } else if lower.contains("checking keys")
         || lower.contains("checking package integrity")
         || lower.contains("running transaction check")
@@ -185,6 +220,7 @@ pub(crate) fn parse_tui_stream_line(line: &str, in_hook_phase: &mut bool) -> Tui
         || clean.starts_with("Hit:")
         || clean.starts_with("Ign:")
         || lower.starts_with("downloading ")
+        || is_apt_meter && !clean.starts_with("(Reading database")
     {
         Some("downloading packages...".into())
     } else if lower.contains("processing package changes") || lower == "running transaction" {
@@ -257,27 +293,42 @@ pub(crate) fn parse_tui_stream_line(line: &str, in_hook_phase: &mut bool) -> Tui
         None
     };
 
-    let should_log = lower.contains("error:")
-        || lower.contains("warning:")
-        || lower.contains("failed")
-        || clean.starts_with("::")
-        || clean.starts_with("E:")
-        || clean.starts_with("W:")
-        || clean.starts_with("Err:")
-        || clean.starts_with("Get:")
-        || clean.starts_with("Unpacking ")
-        || clean.starts_with("Setting up ")
-        || clean.starts_with("Removing ")
-        || (clean.starts_with('[') && clean.contains("] "))
-        || ((clean.starts_with("Installing")
-            || clean.starts_with("Upgrading")
-            || clean.starts_with("Erasing"))
-            && clean.contains(':'))
-        || lower.contains("up to date")
-        || lower.contains("downloading")
-        || lower == "complete!"
-        || lower.contains("nothing to do")
-        || (*in_hook_phase && (lower.contains("missing") || lower.contains("not found")));
+    let is_apt_step_done = clean.ends_with("... Done")
+        || (clean.starts_with("(Reading database") && clean.contains("currently installed"));
+
+    let should_log = !is_apt_meter
+        && (lower.contains("error:")
+            || lower.contains("warning:")
+            || lower.contains("failed")
+            || clean.starts_with("::")
+            || clean.starts_with("E:")
+            || clean.starts_with("W:")
+            || clean.starts_with("Err:")
+            || clean.starts_with("Get:")
+            || clean.starts_with("Hit:")
+            || clean.starts_with("Ign:")
+            || clean.starts_with("Fetched ")
+            || clean.starts_with("Selecting previously ")
+            || clean.starts_with("Preparing to unpack ")
+            || clean.starts_with("Unpacking ")
+            || clean.starts_with("Setting up ")
+            || clean.starts_with("Removing ")
+            || clean.starts_with("Purging configuration files ")
+            || clean.starts_with("Processing triggers ")
+            || is_apt_step_done
+            || clean.contains(" newly installed, ")
+            || clean.contains("set to manually installed")
+            || clean.contains("set to automatically installed")
+            || (clean.starts_with('[') && clean.contains("] "))
+            || ((clean.starts_with("Installing")
+                || clean.starts_with("Upgrading")
+                || clean.starts_with("Erasing"))
+                && clean.contains(':'))
+            || lower.contains("up to date")
+            || lower.contains("downloading")
+            || lower == "complete!"
+            || lower.contains("nothing to do")
+            || (*in_hook_phase && (lower.contains("missing") || lower.contains("not found"))));
 
     let log = should_log.then(|| clean.to_string());
     let progress = clean
@@ -478,6 +529,86 @@ async fn request_tui_privilege(tx: &mpsc::Sender<TuiEvent>) -> Result<()> {
     }
 }
 
+fn open_pty_pair() -> Option<(std::fs::File, std::fs::File)> {
+    use std::ffi::CStr;
+    use std::fs::OpenOptions;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    #[repr(C)]
+    struct Winsize {
+        ws_row: std::ffi::c_ushort,
+        ws_col: std::ffi::c_ushort,
+        ws_xpixel: std::ffi::c_ushort,
+        ws_ypixel: std::ffi::c_ushort,
+    }
+
+    unsafe extern "C" {
+        fn grantpt(fd: std::ffi::c_int) -> std::ffi::c_int;
+        fn unlockpt(fd: std::ffi::c_int) -> std::ffi::c_int;
+        fn ptsname_r(
+            fd: std::ffi::c_int,
+            buf: *mut std::ffi::c_char,
+            buflen: usize,
+        ) -> std::ffi::c_int;
+        fn ioctl(fd: std::ffi::c_int, request: std::ffi::c_ulong, ...) -> std::ffi::c_int;
+    }
+
+    const TIOCSWINSZ: std::ffi::c_ulong = 0x5414;
+    const O_NOCTTY: i32 = 0o400;
+
+    let master = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/ptmx")
+        .ok()?;
+    let fd = master.as_raw_fd();
+    let mut path_buf = [0 as std::ffi::c_char; 128];
+    // SAFETY: fd is a valid open PTY master from /dev/ptmx and path_buf is a 128-byte buffer.
+    let slave_path = unsafe {
+        if grantpt(fd) != 0
+            || unlockpt(fd) != 0
+            || ptsname_r(fd, path_buf.as_mut_ptr(), path_buf.len()) != 0
+        {
+            return None;
+        }
+        CStr::from_ptr(path_buf.as_ptr())
+            .to_string_lossy()
+            .into_owned()
+    };
+
+    let slave = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(O_NOCTTY)
+        .open(&slave_path)
+        .ok()?;
+    let ws = Winsize {
+        ws_row: 24,
+        ws_col: 100,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: slave is an open PTY slave FD and Winsize matches the Linux kernel struct.
+    unsafe {
+        let _ = ioctl(slave.as_raw_fd(), TIOCSWINSZ, &ws);
+    }
+    Some((master, slave))
+}
+
+fn emit_stream_line(tx: &mpsc::Sender<TuiEvent>, line: &str, in_hook_phase: &mut bool) {
+    let update = parse_tui_stream_line(line, in_hook_phase);
+    if let Some(action) = update.action {
+        let _ = tx.blocking_send(TuiEvent::UpdateAction(action));
+    }
+    if let Some(log) = update.log {
+        let _ = tx.blocking_send(TuiEvent::PacmanLog(log));
+    }
+    if let Some(val) = update.progress {
+        let _ = tx.blocking_send(TuiEvent::PacmanProgress(val));
+    }
+}
+
 async fn run_streamed_plan(
     tx_channel: &mpsc::Sender<TuiEvent>,
     plan: &crate::backend::traits::CommandPlan,
@@ -503,57 +634,114 @@ async fn run_streamed_plan(
     for (k, v) in direct_env {
         cmd.env(k, v);
     }
-    let mut child = cmd
-        .args(final_args)
+    cmd.args(final_args)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+
+    // Prefer a PTY slave for stdout/stderr so apt/dpkg/pacman disable 4KB pipe buffering and stream live progress.
+    let pty_master = if let Some((master, slave)) = open_pty_pair() {
+        if let Ok(slave_out) = slave.try_clone() {
+            cmd.stdout(std::process::Stdio::from(slave_out))
+                .stderr(std::process::Stdio::from(slave));
+            Some(master)
+        } else {
+            cmd.stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            None
+        }
+    } else {
+        cmd.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        None
+    };
+
+    let mut child = cmd
         .spawn()
         .map_err(|_| "fatal: failed to spawn privileged process".to_string())?;
+    drop(cmd);
 
     let pid = child.id();
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "failed to capture stdout".to_string())?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| "failed to capture stderr".to_string())?;
+    let stream_done = if let Some(mut master) = pty_master {
+        let tx_pty = tx_channel.clone();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = [0u8; 4096];
+            let mut line_bytes = Vec::new();
+            let mut in_hook_phase = false;
+            loop {
+                match master.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        for &b in &buf[..n] {
+                            if b == b'\n' || b == b'\r' {
+                                if !line_bytes.is_empty() {
+                                    let text = String::from_utf8_lossy(&line_bytes);
+                                    emit_stream_line(&tx_pty, &text, &mut in_hook_phase);
+                                    line_bytes.clear();
+                                }
+                            } else {
+                                line_bytes.push(b);
+                            }
+                        }
+                    }
+                }
+            }
+            if !line_bytes.is_empty() {
+                let text = String::from_utf8_lossy(&line_bytes);
+                emit_stream_line(&tx_pty, &text, &mut in_hook_phase);
+            }
+            let _ = done_tx.send(());
+        });
+        tokio::spawn(async move {
+            let _ = done_rx.await;
+        })
+    } else {
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "failed to capture stdout".to_string())?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| "failed to capture stderr".to_string())?;
 
-    let tx_out = tx_channel.clone();
-    let out_task = tokio::spawn(async move {
-        let mut reader = tokio::io::BufReader::new(stdout).lines();
-        let mut in_hook_phase = false;
+        let tx_out = tx_channel.clone();
+        let out_task = tokio::spawn(async move {
+            let mut in_hook_phase = false;
+            crate::core::process::stream_cr_lf_lines(stdout, |line| {
+                let update = parse_tui_stream_line(line, &mut in_hook_phase);
+                if let Some(action) = update.action {
+                    let _ = tx_out.try_send(TuiEvent::UpdateAction(action));
+                }
+                if let Some(log) = update.log {
+                    let _ = tx_out.try_send(TuiEvent::PacmanLog(log));
+                }
+                if let Some(val) = update.progress {
+                    let _ = tx_out.try_send(TuiEvent::PacmanProgress(val));
+                }
+            })
+            .await;
+        });
 
-        while let Ok(Some(line)) = reader.next_line().await {
-            let update = parse_tui_stream_line(&line, &mut in_hook_phase);
-            if let Some(action) = update.action {
-                let _ = tx_out.send(TuiEvent::UpdateAction(action)).await;
+        let tx_err = tx_channel.clone();
+        let err_task = tokio::spawn(async move {
+            let mut reader = tokio::io::BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                let clean = line.trim();
+                if clean.is_empty() {
+                    continue;
+                }
+                let _ = tx_err
+                    .send(TuiEvent::PacmanLog(format!("error: {clean}")))
+                    .await;
             }
-            if let Some(log) = update.log {
-                let _ = tx_out.send(TuiEvent::PacmanLog(log)).await;
-            }
-            if let Some(val) = update.progress {
-                let _ = tx_out.send(TuiEvent::PacmanProgress(val)).await;
-            }
-        }
-    });
+        });
 
-    let tx_err = tx_channel.clone();
-    let err_task = tokio::spawn(async move {
-        let mut reader = tokio::io::BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = reader.next_line().await {
-            let clean = line.trim();
-            if clean.is_empty() {
-                continue;
-            }
-            let _ = tx_err
-                .send(TuiEvent::PacmanLog(format!("error: {clean}")))
-                .await;
-        }
-    });
+        tokio::spawn(async move {
+            let _ = tokio::join!(out_task, err_task);
+        })
+    };
 
     async fn send_child_signal(pid: u32, sig: &str, use_priv: bool) {
         let pid_str = pid.to_string();
@@ -586,7 +774,7 @@ async fn run_streamed_plan(
 
     tokio::select! {
         () = async {
-            let _ = tokio::join!(out_task, err_task);
+            let _ = stream_done.await;
         } => {
             status = Some(child.wait().await.unwrap_or_else(|_| std::os::unix::process::ExitStatusExt::from_raw(1)));
         }
@@ -2388,6 +2576,32 @@ mod tests {
             Some("running post-transaction hooks...")
         );
         assert!(pac_hook.log.is_some());
+
+        let apt_meter = parse_tui_stream_line("56% [4 Packages 4791 kB/8790 kB 54%]", &mut hook);
+        assert_eq!(apt_meter.progress, Some(56));
+        assert!(apt_meter.log.is_none());
+
+        let apt_hit = parse_tui_stream_line(
+            "\x1b[32mHit:1 http://archive.ubuntu.com noble InRelease\x1b[0m",
+            &mut hook,
+        );
+        assert_eq!(
+            apt_hit.log.as_deref(),
+            Some("Hit:1 http://archive.ubuntu.com noble InRelease")
+        );
+
+        let apt_prep = parse_tui_stream_line(
+            "Preparing to unpack .../htop_3.3.0_amd64.deb ...",
+            &mut hook,
+        );
+        assert_eq!(apt_prep.action.as_deref(), Some("unpacking packages..."));
+        assert!(apt_prep.log.is_some());
+
+        let apt_done = parse_tui_stream_line("Reading package lists... Done", &mut hook);
+        assert_eq!(
+            apt_done.log.as_deref(),
+            Some("Reading package lists... Done")
+        );
     }
 
     #[test]
