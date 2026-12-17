@@ -216,8 +216,10 @@ impl PackageManager for AptBackend {
     }
 
     async fn details(&self, package: &str) -> Result<Option<PackageDetails>, BackendError> {
-        let (show_res, dpkg_res, manual_res, rdepends_res) = tokio::join!(
-            self.cmd("apt-cache").args(["show", package]).output(),
+        let (show_res, dpkg_res) = tokio::join!(
+            self.cmd("apt-cache")
+                .args(["show", "--no-all-versions", package])
+                .output(),
             self.cmd("dpkg-query")
                 .args([
                     "-W",
@@ -225,17 +227,6 @@ impl PackageManager for AptBackend {
                     package
                 ])
                 .output(),
-            self.cmd("apt-mark").args(["showmanual", package]).output(),
-            self.cmd("apt-cache")
-                .args([
-                    "rdepends",
-                    "--installed",
-                    "--no-replaces",
-                    "--no-suggests",
-                    "--no-conflicts",
-                    package,
-                ])
-                .output()
         );
 
         let output =
@@ -247,49 +238,70 @@ impl PackageManager for AptBackend {
             None
         };
 
+        let mut is_installed = false;
+        let mut installed_parts: Vec<String> = Vec::new();
         if let Ok(dpkg_out) = dpkg_res
             && dpkg_out.status.success()
         {
             let line = String::from_utf8_lossy(&dpkg_out.stdout);
-            let parts: Vec<&str> = line.trim().split('\t').collect();
+            let parts: Vec<String> = line.trim().split('\t').map(str::to_string).collect();
             if parts.len() >= 2 && parts[1].contains("installed") {
-                let d = details.get_or_insert_with(|| PackageDetails {
-                    package: PackageModel {
-                        name: parser::strip_arch(package),
-                        version: parts[0].to_string(),
-                        repo: "local".to_string(),
-                        is_installed: true,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-                d.package.is_installed = true;
-                d.package.version = parts[0].to_string();
-                if let Some(kib) = parts.get(2).and_then(|s| s.trim().parse::<f64>().ok())
-                    && d.package.size_mb == 0.0
-                {
-                    d.package.size_mb = kib / 1024.0;
-                }
-                let is_manual = manual_res
-                    .as_ref()
-                    .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty());
-                d.install_reason = Some(
-                    if is_manual {
-                        "Explicitly installed"
-                    } else {
-                        "Installed as a dependency"
-                    }
-                    .to_string(),
-                );
+                is_installed = true;
+                installed_parts = parts;
             }
         }
 
-        if let Some(ref mut d) = details
-            && let Ok(rdep_out) = rdepends_res
-            && rdep_out.status.success()
-        {
-            d.required_by =
-                parser::parse_apt_cache_rdepends(&String::from_utf8_lossy(&rdep_out.stdout));
+        if is_installed {
+            let (manual_res, rdepends_res) = tokio::join!(
+                self.cmd("apt-mark").args(["showmanual", package]).output(),
+                self.cmd("apt-cache")
+                    .args([
+                        "rdepends",
+                        "--installed",
+                        "--no-replaces",
+                        "--no-suggests",
+                        "--no-conflicts",
+                        package,
+                    ])
+                    .output()
+            );
+
+            let d = details.get_or_insert_with(|| PackageDetails {
+                package: PackageModel {
+                    name: parser::strip_arch(package),
+                    version: installed_parts[0].clone(),
+                    repo: "local".to_string(),
+                    is_installed: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            d.package.is_installed = true;
+            d.package.version = installed_parts[0].clone();
+            if let Some(kib) = installed_parts
+                .get(2)
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                && d.package.size_mb == 0.0
+            {
+                d.package.size_mb = kib / 1024.0;
+            }
+            let is_manual = manual_res
+                .as_ref()
+                .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty());
+            d.install_reason = Some(
+                if is_manual {
+                    "Explicitly installed"
+                } else {
+                    "Installed as a dependency"
+                }
+                .to_string(),
+            );
+            if let Ok(rdep_out) = rdepends_res
+                && rdep_out.status.success()
+            {
+                d.required_by =
+                    parser::parse_apt_cache_rdepends(&String::from_utf8_lossy(&rdep_out.stdout));
+            }
         }
 
         Ok(details)
@@ -370,10 +382,12 @@ impl PackageManager for AptBackend {
         let upgradable: HashSet<String> = updates.into_iter().map(|(n, _, _)| n).collect();
 
         let all = match dump_res {
-            Ok(out) if out.status.success() => {
+            Ok(out) if out.status.success() => tokio::task::spawn_blocking(move || {
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 parser::parse_apt_dumpavail(&stdout, &installed_map, &upgradable)
-            }
+            })
+            .await
+            .unwrap_or_default(),
             _ => installed_map
                 .into_values()
                 .map(|mut p| {

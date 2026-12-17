@@ -2,7 +2,7 @@ use crate::backend::traits::{
     ConflictInfo, HistoryEntry, InstallSummary, PackageDetails, TransactionAction,
 };
 use crate::core::package::PackageModel;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 pub(crate) fn strip_arch(name: &str) -> String {
     name.split(':').next().unwrap_or(name).trim().to_string()
@@ -148,7 +148,7 @@ pub fn parse_apt_dumpavail(
     installed: &HashMap<String, PackageModel>,
     upgradable: &HashSet<String>,
 ) -> Vec<PackageModel> {
-    let mut seen: HashMap<String, PackageModel> = HashMap::new();
+    let mut seen: HashMap<String, PackageModel> = HashMap::with_capacity(installed.len());
     let mut cur_name = String::new();
     let mut cur_ver = String::new();
     let mut cur_size = 0.0;
@@ -161,21 +161,24 @@ pub fn parse_apt_dumpavail(
                  desc: &mut Option<String>| {
         if !name.is_empty() && !ver.is_empty() {
             let norm = strip_arch(name);
-            let inst = installed.get(&norm);
-            let model = PackageModel {
-                name: norm.clone(),
-                version: inst.map_or_else(|| ver.clone(), |p| p.version.clone()),
-                repo: "apt".to_string(),
-                is_installed: inst.is_some(),
-                is_upgradable: upgradable.contains(&norm),
-                size_mb: if *size > 0.0 {
-                    *size
-                } else {
-                    inst.map_or(0.0, |p| p.size_mb)
-                },
-                desc: desc.take(),
-            };
-            seen.entry(norm).or_insert(model);
+            if let Entry::Vacant(entry) = seen.entry(norm) {
+                let pkg_name = entry.key();
+                let inst = installed.get(pkg_name);
+                let model = PackageModel {
+                    name: pkg_name.clone(),
+                    version: inst.map_or_else(|| ver.clone(), |p| p.version.clone()),
+                    repo: "apt".to_string(),
+                    is_installed: inst.is_some(),
+                    is_upgradable: upgradable.contains(pkg_name),
+                    size_mb: if *size > 0.0 {
+                        *size
+                    } else {
+                        inst.map_or(0.0, |p| p.size_mb)
+                    },
+                    desc: desc.take(),
+                };
+                entry.insert(model);
+            }
         }
         name.clear();
         ver.clear();
@@ -195,9 +198,11 @@ pub fn parse_apt_dumpavail(
             continue;
         }
         if let Some(n) = line.strip_prefix("Package: ") {
-            cur_name = n.trim().to_string();
+            cur_name.clear();
+            cur_name.push_str(n.trim());
         } else if let Some(v) = line.strip_prefix("Version: ") {
-            cur_ver = v.trim().to_string();
+            cur_ver.clear();
+            cur_ver.push_str(v.trim());
         } else if let Some(s) = line.strip_prefix("Installed-Size: ") {
             if let Some(mb) = parse_deb_size_mb(true, s) {
                 cur_size = mb;
@@ -224,15 +229,14 @@ pub fn parse_apt_dumpavail(
         &mut cur_desc,
     );
 
-    let mut out: Vec<PackageModel> = seen.into_values().collect();
     for (name, inst_pkg) in installed {
-        if !out.iter().any(|p| &p.name == name) {
+        seen.entry(name.clone()).or_insert_with(|| {
             let mut p = inst_pkg.clone();
             p.is_upgradable = upgradable.contains(name);
-            out.push(p);
-        }
+            p
+        });
     }
-    out
+    seen.into_values().collect()
 }
 
 fn parse_apt_human_size_mb(num_str: &str, unit_str: &str) -> Option<f64> {
