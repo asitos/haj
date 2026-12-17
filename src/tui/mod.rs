@@ -171,6 +171,7 @@ pub enum TuiEvent {
     NewsTotalCount(usize),
     BrowserInfoLoaded(String, String, Vec<String>),
     BrowserFilesLoaded(String, Vec<String>),
+    FetchBrowserDetails(String),
     AurResultsLoaded(String, Vec<crate::core::package::PackageModel>),
     StateRefreshed(Box<RefreshSnapshot>),
     CatalogCacheLoaded(Box<CachedCatalog>),
