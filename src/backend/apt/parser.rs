@@ -550,6 +550,32 @@ pub fn parse_apt_cache_policy(stdout: &str) -> HashMap<String, String> {
     versions
 }
 
+/// Returns package names from `apt-cache policy` with at least one non-dpkg archive origin.
+pub fn parse_apt_policy_repo_backed(stdout: &str) -> HashSet<String> {
+    let mut repo_backed = HashSet::new();
+    let mut current_pkg: Option<String> = None;
+    for line in stdout.lines() {
+        if !line.starts_with(char::is_whitespace) {
+            current_pkg = line
+                .trim_end()
+                .strip_suffix(':')
+                .map(strip_arch)
+                .filter(|s| !s.is_empty());
+        } else if let Some(ref pkg) = current_pkg {
+            let trimmed = line.trim_start();
+            let mut parts = trimmed.split_whitespace();
+            if let (Some(prio), Some(origin)) = (parts.next(), parts.next())
+                && prio.chars().all(|c| c.is_ascii_digit())
+                && !origin.ends_with("/dpkg/status")
+                && !origin.starts_with("/var/lib/dpkg")
+            {
+                repo_backed.insert(pkg.clone());
+            }
+        }
+    }
+    repo_backed
+}
+
 pub fn parse_apt_cache_rdepends(stdout: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     stdout
@@ -678,6 +704,25 @@ bash:amd64:
             policy.get("bash").map(String::as_str),
             Some("5.2.37-1.1ubuntu1")
         );
+
+        let local_sample = "\
+htop:
+  Installed: 3.3.0-4build1
+  Candidate: 3.3.0-4build1
+  Version table:
+ *** 3.3.0-4build1 500
+        500 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages
+        100 /var/lib/dpkg/status
+wikid:
+  Installed: 4.0.0
+  Candidate: 4.0.0
+  Version table:
+ *** 4.0.0 100
+        100 /var/lib/dpkg/status
+";
+        let repo_backed = parse_apt_policy_repo_backed(local_sample);
+        assert!(repo_backed.contains("htop"));
+        assert!(!repo_backed.contains("wikid"));
     }
 
     #[test]

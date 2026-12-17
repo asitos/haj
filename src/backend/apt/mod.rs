@@ -349,12 +349,13 @@ impl PackageManager for AptBackend {
     async fn details(&self, package: &str) -> Result<Option<PackageDetails>, BackendError> {
         let (show_res, dpkg_res) = tokio::join!(
             self.cmd("apt-cache")
-                .args(["show", "--no-all-versions", package])
+                .args(["show", "--no-all-versions", "--", package])
                 .output(),
             self.cmd("dpkg-query")
                 .args([
                     "-W",
                     "-f=${Version}\t${Status}\t${Installed-Size}\n",
+                    "--",
                     package
                 ])
                 .output(),
@@ -384,7 +385,9 @@ impl PackageManager for AptBackend {
 
         if is_installed {
             let (manual_res, rdepends_res) = tokio::join!(
-                self.cmd("apt-mark").args(["showmanual", package]).output(),
+                self.cmd("apt-mark")
+                    .args(["showmanual", "--", package])
+                    .output(),
                 self.cmd("apt-cache")
                     .args([
                         "rdepends",
@@ -392,6 +395,7 @@ impl PackageManager for AptBackend {
                         "--no-replaces",
                         "--no-suggests",
                         "--no-conflicts",
+                        "--",
                         package,
                     ])
                     .output()
@@ -486,14 +490,28 @@ impl PackageManager for AptBackend {
             installed.retain(|p| auto.contains(&p.name));
         }
 
-        if foreign && let Ok(out) = self.cmd("apt-cache").arg("pkgnames").output().await {
-            let repo_names: HashSet<String> = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .map(parser::strip_arch)
-                .collect();
-            // Packages absent from apt-cache indexes originate from local .deb installs.
-            if !repo_names.is_empty() {
-                installed.retain(|p| !repo_names.contains(&p.name));
+        if foreign && !installed.is_empty() {
+            let names: Vec<String> = installed.iter().map(|p| p.name.clone()).collect();
+            let mut repo_backed = HashSet::new();
+            let mut probed_ok = false;
+            for chunk in names.chunks(500) {
+                if let Ok(out) = self
+                    .cmd("apt-cache")
+                    .arg("policy")
+                    .arg("--")
+                    .args(chunk)
+                    .output()
+                    .await
+                    && out.status.success()
+                {
+                    probed_ok = true;
+                    repo_backed.extend(parser::parse_apt_policy_repo_backed(
+                        &String::from_utf8_lossy(&out.stdout),
+                    ));
+                }
+            }
+            if probed_ok {
+                installed.retain(|p| !repo_backed.contains(&p.name));
             }
         }
 
@@ -714,6 +732,7 @@ impl PackageManager for AptBackend {
         let merged = self.merge_opts(None);
         let mut args = vec!["download".to_string()];
         apply_apt_opts(&mut args, &merged);
+        args.push("--".to_string());
         args.extend(packages.iter().map(|s| s.to_string()));
         Ok(CommandPlan::new("apt-get", args, false).with_env(apt_locale_env(false)))
     }
@@ -756,14 +775,18 @@ impl PackageManager for AptBackend {
     }
 
     fn build_mark_explicit(&self, package: &str) -> Result<CommandPlan, BackendError> {
-        let mut args = vec!["manual".to_string(), package.to_string()];
+        let mut args = vec!["manual".to_string()];
         apply_apt_opts(&mut args, &self.merge_opts(None));
+        args.push("--".to_string());
+        args.push(package.to_string());
         Ok(CommandPlan::new("apt-mark", args, true))
     }
 
     fn build_mark_dependency(&self, package: &str) -> Result<CommandPlan, BackendError> {
-        let mut args = vec!["auto".to_string(), package.to_string()];
+        let mut args = vec!["auto".to_string()];
         apply_apt_opts(&mut args, &self.merge_opts(None));
+        args.push("--".to_string());
+        args.push(package.to_string());
         Ok(CommandPlan::new("apt-mark", args, true))
     }
 
@@ -792,6 +815,62 @@ impl PackageManager for AptBackend {
         apply_apt_opts(&mut args, &merged);
         args.push(format!("{package}={version}"));
         Ok(apt_plan("apt-get", args, true))
+    }
+
+    async fn pre_query_check(
+        &self,
+        root: Option<&str>,
+        dry_run: bool,
+        noconfirm: bool,
+        verbose: bool,
+    ) {
+        use crossterm::style::Stylize;
+        use std::io::IsTerminal;
+
+        let eff_root = root.or(self.root.as_deref());
+        let lists_dir = crate::backend::traits::rooted_path(eff_root, "/var/lib/apt/lists");
+        if !lists_dir.exists() {
+            return;
+        }
+        let newest = crate::backend::traits::newest_mtime_epoch(&lists_dir, None, false);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        const SEVEN_DAYS: i64 = 7 * 24 * 60 * 60;
+
+        let reason = match newest {
+            None => Some("package lists are missing."),
+            Some(ts) if now.saturating_sub(ts) > SEVEN_DAYS => {
+                Some("package lists are stale (older than 7 days).")
+            }
+            _ => None,
+        };
+        let Some(msg) = reason else {
+            return;
+        };
+        println!("{} {}", "::".yellow(), msg);
+
+        if dry_run || noconfirm || !std::io::stdin().is_terminal() {
+            return;
+        }
+        if crate::core::ui::prompt_confirm("sync package databases now? [Y/n]") {
+            let sync_opts = TxOptions {
+                noconfirm: true,
+                root: root.map(str::to_string).or_else(|| self.root.clone()),
+                config: self.config.clone(),
+                ..Default::default()
+            };
+            if let Ok(plan) = self.build_update_with_opts(&sync_opts) {
+                crate::core::process::execute_or_exit(
+                    &plan,
+                    "updating repositories...",
+                    "repositories synced successfully.",
+                    false,
+                    verbose,
+                )
+                .await;
+            }
+        }
     }
 
     fn locate_empty_hint(&self) -> Option<&'static str> {
@@ -934,7 +1013,7 @@ impl PackageManager for AptBackend {
     async fn list_files(&self, package: &str) -> Result<Vec<String>, BackendError> {
         let output = self
             .cmd("dpkg")
-            .args(["-L", package])
+            .args(["-L", "--", package])
             .output()
             .await
             .map_err(|e| crate::backend::apt::handle_apt_error(1, e.to_string()))?;
@@ -950,12 +1029,15 @@ impl PackageManager for AptBackend {
     async fn locate_file(&self, query: &str) -> Result<Vec<String>, BackendError> {
         let output = self
             .cmd("apt-file")
-            .args(["search", query])
+            .args(["search", "--", query])
             .output()
             .await
             .map_err(|_| BackendError::NotSupported("apt-file is not installed".into()))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("cache is empty") || stderr.contains("apt-file update") {
+                return Ok(Vec::new());
+            }
             if !stderr.trim().is_empty() {
                 return Err(crate::backend::apt::handle_apt_error(
                     output.status.code().unwrap_or(1),
