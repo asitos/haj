@@ -139,10 +139,16 @@ impl PackageManager for AptBackend {
     }
 
     async fn search(&self, query: &str) -> Result<Vec<PackageModel>, BackendError> {
+        let terms: Vec<&str> = query.split_whitespace().collect();
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut search_cmd = self.cmd("apt-cache");
+        search_cmd.arg("search").arg("--").args(&terms);
+
         let (search_res, installed_map) = tokio::join!(
-            self.cmd("apt-cache")
-                .args(["search", "--names-only", query])
-                .output(),
+            search_cmd.output(),
             installed_packages_map(self.root.as_deref(), self.config.as_deref())
         );
         let output =
