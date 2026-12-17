@@ -3,19 +3,53 @@ use crate::core::ui::prompt_confirm;
 use crate::core::ui::{InstallChoice, handle_conflicts_ui, prompt_install};
 use crate::ui;
 use crossterm::style::Stylize;
+const PACMAN_ARCHIVE_EXTS: &[&str] = &[
+    ".pkg.tar.zst",
+    ".pkg.tar.xz",
+    ".pkg.tar.gz",
+    ".pkg.tar.bz2",
+    ".pkg.tar.lz4",
+    ".pkg.tar.lzo",
+    ".pkg.tar",
+];
+
+const RAW_ARCHIVE_EXTS: &[&str] = &[
+    ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar", ".zip",
+];
+
 fn is_local_archive(arg: &str) -> bool {
-    const ARCHIVE_EXTS: &[&str] = &[
-        ".pkg.tar.zst",
-        ".pkg.tar.xz",
-        ".pkg.tar.gz",
-        ".pkg.tar.bz2",
-        ".pkg.tar.lz4",
-        ".pkg.tar.lzo",
-        ".pkg.tar",
-        ".deb",
-        ".rpm",
-    ];
-    ARCHIVE_EXTS.iter().any(|ext| arg.ends_with(ext))
+    PACMAN_ARCHIVE_EXTS.iter().any(|ext| arg.ends_with(ext))
+        || arg.ends_with(".deb")
+        || arg.ends_with(".rpm")
+}
+
+fn looks_like_local_non_package(arg: &str) -> bool {
+    arg.contains('/') || RAW_ARCHIVE_EXTS.iter().any(|ext| arg.ends_with(ext))
+}
+
+pub fn validate_local_archive_for_backend(arg: &str, backend_name: &str) -> Result<(), String> {
+    let expected = match backend_name {
+        "apt" => ".deb",
+        "dnf" => ".rpm",
+        _ => ".pkg.tar.*",
+    };
+    let ok = match backend_name {
+        "apt" => arg.ends_with(".deb"),
+        "dnf" => arg.ends_with(".rpm"),
+        _ => PACMAN_ARCHIVE_EXTS.iter().any(|ext| arg.ends_with(ext)),
+    };
+    if ok {
+        return Ok(());
+    }
+    if !is_local_archive(arg) && RAW_ARCHIVE_EXTS.iter().any(|ext| arg.ends_with(ext)) {
+        Err(format!(
+            "unsupported archive '{arg}' ({backend_name} installs '{expected}' packages; extract raw tarballs manually)"
+        ))
+    } else {
+        Err(format!(
+            "unsupported package file '{arg}' ({backend_name} expects '{expected}')"
+        ))
+    }
 }
 
 type ResolvedAurPkg = (String, String, bool, Option<String>);
@@ -59,8 +93,18 @@ pub async fn process_installation_with_opts(
 
     for pkg in &packages {
         if is_local_archive(pkg) {
+            if let Err(msg) = validate_local_archive_for_backend(pkg, backend.name()) {
+                eprintln!("{} error: {}", "✗".red(), msg);
+                std::process::exit(1);
+            }
             local_archives.push(pkg.clone());
             continue;
+        }
+        if looks_like_local_non_package(pkg) {
+            let msg = validate_local_archive_for_backend(pkg, backend.name())
+                .expect_err("non-package path should fail archive validation");
+            eprintln!("{} error: {}", "✗".red(), msg);
+            std::process::exit(1);
         }
         if cli.aur && !cli.repo {
             if backend.capabilities().supports_external {
@@ -569,7 +613,10 @@ fn create_exclusive_view_dir() -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{filter_needed_aur, is_local_archive};
+    use super::{
+        filter_needed_aur, is_local_archive, looks_like_local_non_package,
+        validate_local_archive_for_backend,
+    };
 
     #[test]
     fn test_is_local_archive_extension_only() {
@@ -578,7 +625,23 @@ mod tests {
         assert!(is_local_archive("foo.deb"));
         assert!(is_local_archive("bar.rpm"));
         assert!(!is_local_archive("./Cargo.toml"));
+        assert!(!is_local_archive("./wikid-v4.0.0-x86_64-linux.tar.gz"));
         assert!(!is_local_archive("bash"));
+
+        assert!(looks_like_local_non_package(
+            "./wikid-v4.0.0-x86_64-linux.tar.gz"
+        ));
+        assert!(looks_like_local_non_package("wikid.tar.gz"));
+        assert!(looks_like_local_non_package("./Cargo.toml"));
+        assert!(!looks_like_local_non_package("bash"));
+        assert!(!looks_like_local_non_package("g++"));
+
+        assert!(validate_local_archive_for_backend("wikid.deb", "apt").is_ok());
+        assert!(validate_local_archive_for_backend("pkg.pkg.tar.zst", "pacman").is_ok());
+        let err = validate_local_archive_for_backend("./wikid.tar.gz", "apt").unwrap_err();
+        assert!(err.contains(".deb") && err.contains("extract raw tarballs"));
+        let mismatch = validate_local_archive_for_backend("pkg.pkg.tar.zst", "apt").unwrap_err();
+        assert!(mismatch.contains("expects '.deb'"));
     }
 
     #[test]

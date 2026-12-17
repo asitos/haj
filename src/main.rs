@@ -989,6 +989,12 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
         },
 
         Commands::Load { archive_path } => {
+            if let Err(msg) =
+                commands::validate_local_archive_for_backend(&archive_path, backend_ref.name())
+            {
+                eprintln!("{} error: {}", "✗".red(), msg);
+                std::process::exit(1);
+            }
             match backend_ref.build_install_local_with_opts(
                 std::path::Path::new(&archive_path),
                 &tx_options_from_cli(&cli, true),
