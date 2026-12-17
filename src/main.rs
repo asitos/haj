@@ -493,7 +493,22 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                     pb.finish_and_clear();
                 }
                 match raw {
-                    Ok(updates) => filter_ignored_updates(updates, &cli.ignore),
+                    Ok(updates) => {
+                        let before_len = updates.len();
+                        let filtered = filter_ignored_updates(updates, &cli.ignore);
+                        if backend_ref.name() == "apt"
+                            && filtered.len() < before_len
+                            && !filtered.is_empty()
+                        {
+                            eprintln!(
+                                "{} apt-get upgrade cannot skip --ignore packages per invocation; hold them first with 'sudo apt-mark hold {}'",
+                                "✗".red(),
+                                cli.ignore.join(" ")
+                            );
+                            std::process::exit(1);
+                        }
+                        filtered
+                    }
                     Err(crate::backend::traits::BackendError::NotSupported(reason))
                         if sync_repo && is_pacman =>
                     {

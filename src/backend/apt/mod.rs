@@ -583,6 +583,9 @@ impl PackageManager for AptBackend {
         if merged.noconfirm {
             args.push("-y".to_string());
         }
+        if merged.needed {
+            args.push("--no-upgrade".to_string());
+        }
         apply_apt_opts(&mut args, &merged);
         args.extend(packages.iter().map(|s| s.to_string()));
         Ok(apt_plan("apt-get", args, true))
@@ -660,6 +663,9 @@ impl PackageManager for AptBackend {
         let mut args = vec!["install".to_string()];
         if merged.noconfirm {
             args.push("-y".to_string());
+        }
+        if merged.needed {
+            args.push("--no-upgrade".to_string());
         }
         apply_apt_opts(&mut args, &merged);
         args.push(format_apt_local_path(path));
@@ -1009,6 +1015,18 @@ mod tests {
             .build_install_local(std::path::Path::new("/tmp/wikid.deb"))
             .unwrap();
         assert!(abs.args.contains(&"/tmp/wikid.deb".to_string()));
+
+        let needed = backend
+            .build_install_with_opts(
+                &["htop"],
+                &TxOptions {
+                    noconfirm: true,
+                    needed: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(needed.args.contains(&"--no-upgrade".to_string()));
     }
 
     #[cfg(unix)]
