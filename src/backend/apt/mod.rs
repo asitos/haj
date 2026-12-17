@@ -37,6 +37,15 @@ fn apt_plan(exec: &str, args: Vec<String>, requires_root: bool) -> CommandPlan {
     CommandPlan::new(exec, args, requires_root).with_env(apt_locale_env(requires_root))
 }
 
+fn format_apt_local_path(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy();
+    if path.is_absolute() || raw.contains('/') {
+        raw.into_owned()
+    } else {
+        format!("./{raw}")
+    }
+}
+
 fn apply_apt_opts(args: &mut Vec<String>, opts: &TxOptions) {
     if let Some(ref cfg) = opts.config {
         args.push("-c".to_string());
@@ -543,7 +552,7 @@ impl PackageManager for AptBackend {
             args.push("-y".to_string());
         }
         apply_apt_opts(&mut args, &merged);
-        args.push(path.to_string_lossy().to_string());
+        args.push(format_apt_local_path(path));
         Ok(apt_plan("apt-get", args, true))
     }
 
@@ -876,5 +885,15 @@ mod tests {
         assert!(down.args.contains(&"/etc/custom-apt.conf".to_string()));
         assert!(down.args.contains(&"RootDir=/mnt/deb".to_string()));
         assert!(down.args.contains(&"bash=5.2-1".to_string()));
+
+        let bare = backend
+            .build_install_local(std::path::Path::new("wikid.deb"))
+            .unwrap();
+        assert!(bare.args.contains(&"./wikid.deb".to_string()));
+
+        let abs = backend
+            .build_install_local(std::path::Path::new("/tmp/wikid.deb"))
+            .unwrap();
+        assert!(abs.args.contains(&"/tmp/wikid.deb".to_string()));
     }
 }
