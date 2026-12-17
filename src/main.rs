@@ -324,6 +324,12 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
 
     let backend_ref = backend.as_ref();
 
+    let pre_installed = if is_mutating_command(&active_command, cli.dry_run) {
+        backend_ref.list_installed().await.ok()
+    } else {
+        None
+    };
+
     match active_command {
         Commands::Install { .. }
         | Commands::Interactive(_)
@@ -461,6 +467,7 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                 }
                 commands::process_installation_with_opts(packages, backend_ref, &cli, sync_repo)
                     .await;
+                maybe_print_post_tx_diff(backend_ref, pre_installed).await;
                 return Ok(());
             }
 
@@ -778,6 +785,7 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                             }
                         }
                     }
+                    maybe_print_post_tx_diff(backend_ref, pre_installed).await;
                     return Ok(());
                 }
 
@@ -810,6 +818,7 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
         Commands::Clean { target, keep } => {
             if matches!(target.as_deref(), Some("orphans" | "orphan")) {
                 run_orphan_sweep(backend_ref, &cli).await;
+                maybe_print_post_tx_diff(backend_ref, pre_installed).await;
                 return Ok(());
             }
             if let Some(ref t) = target
@@ -1504,7 +1513,69 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
         }
     }
 
+    maybe_print_post_tx_diff(backend_ref, pre_installed).await;
+
     Ok(())
+}
+
+fn is_mutating_command(cmd: &Commands, dry_run: bool) -> bool {
+    if dry_run {
+        return false;
+    }
+    match cmd {
+        Commands::Install { .. }
+        | Commands::Interactive(_)
+        | Commands::Remove { .. }
+        | Commands::Upgrade { .. }
+        | Commands::Downgrade { .. }
+        | Commands::Load { .. }
+        | Commands::Orphan
+        | Commands::Group { .. }
+        | Commands::Restore { .. } => true,
+        Commands::Clean { target, .. } => matches!(target.as_deref(), Some("orphans" | "orphan")),
+        _ => false,
+    }
+}
+
+async fn maybe_print_post_tx_diff(
+    backend_ref: &dyn crate::backend::traits::PackageManager,
+    pre_installed: Option<Vec<crate::core::package::PackageModel>>,
+) {
+    let Some(before) = pre_installed else {
+        return;
+    };
+    let Ok(after) = backend_ref.list_installed().await else {
+        return;
+    };
+    let diff = core::package::compute_inventory_diff(&before, &after);
+    if diff.is_empty() {
+        return;
+    }
+    println!("\n{}", "transaction summary:".bold().white());
+    for (name, ver) in &diff.installed {
+        println!("  {} {} {}", "+".green().bold(), name.as_str().bold(), ver.as_str().green());
+    }
+    for (name, old, new) in &diff.upgraded {
+        println!(
+            "  {} {} {} -> {}",
+            "↑".cyan().bold(),
+            name.as_str().bold(),
+            old.as_str().red(),
+            new.as_str().green()
+        );
+    }
+    for (name, old, new) in &diff.downgraded {
+        println!(
+            "  {} {} {} -> {}",
+            "↓".yellow().bold(),
+            name.as_str().bold(),
+            old.as_str().yellow(),
+            new.as_str().cyan()
+        );
+    }
+    for (name, ver) in &diff.removed {
+        println!("  {} {} {}", "-".red().bold(), name.as_str().bold(), ver.as_str().dim());
+    }
 }
 
 async fn run_doctor_checks(

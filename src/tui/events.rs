@@ -819,6 +819,7 @@ fn spawn_transaction_sequence(
     mut abort_rx: mpsc::Receiver<()>,
 ) {
     tokio::spawn(async move {
+        let pre_installed = backend.list_installed().await.ok();
         for plan in &plans {
             if let Err(err) = run_streamed_plan(&tx_channel, plan, &mut abort_rx).await {
                 let _ = tx_channel.send(TuiEvent::PacmanLog(err)).await;
@@ -887,6 +888,20 @@ fn spawn_transaction_sequence(
                         let _ = tx_channel.send(TuiEvent::TransactionFailed).await;
                         return;
                     }
+                }
+            }
+        }
+
+        if let Some(before) = pre_installed
+            && let Ok(after) = backend.list_installed().await
+        {
+            let diff = crate::core::package::compute_inventory_diff(&before, &after);
+            if !diff.is_empty() {
+                let _ = tx_channel
+                    .send(TuiEvent::PacmanLog("summary:".to_string()))
+                    .await;
+                for line in crate::core::package::format_inventory_diff_plain(&diff) {
+                    let _ = tx_channel.send(TuiEvent::PacmanLog(line)).await;
                 }
             }
         }
