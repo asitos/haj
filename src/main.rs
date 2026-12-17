@@ -1650,6 +1650,199 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
             }
         },
 
+        Commands::Inspect {
+            files,
+            extract,
+            archive,
+        } => {
+            let archive_path = std::path::Path::new(&archive);
+            if !cli.dry_run && !archive_path.exists() {
+                eprintln!("{} archive '{}' not found.", "✗".red(), archive);
+                std::process::exit(1);
+            }
+            if let Some(ref dir) = extract
+                && !cli.dry_run
+                && let Err(e) = std::fs::create_dir_all(dir)
+            {
+                eprintln!("{} failed to create directory '{dir}': {e}", "✗".red());
+                std::process::exit(1);
+            }
+            match backend_ref.build_inspect_archive(
+                archive_path,
+                files,
+                extract.as_deref().map(std::path::Path::new),
+            ) {
+                Ok(plan) if extract.is_some() => {
+                    crate::core::process::execute_or_exit(
+                        &plan,
+                        "extracting archive...",
+                        "archive extracted.",
+                        cli.dry_run,
+                        cli.verbose,
+                    )
+                    .await;
+                }
+                Ok(plan) if cli.dry_run => {
+                    println!(
+                        "{} would execute: {} {}",
+                        "[dry run]".bold().yellow(),
+                        plan.executable,
+                        plan.args.join(" ")
+                    );
+                }
+                Ok(plan) => {
+                    let out = tokio::process::Command::new(&plan.executable)
+                        .args(&plan.args)
+                        .output()
+                        .await;
+                    match out {
+                        Ok(res) if res.status.success() => {
+                            let stdout = String::from_utf8_lossy(&res.stdout);
+                            if cli.json {
+                                if files {
+                                    let lines: Vec<&str> = stdout.lines().collect();
+                                    emit_json(&lines);
+                                } else {
+                                    #[derive(serde::Serialize)]
+                                    struct InspectJson<'a> {
+                                        archive: &'a str,
+                                        output: &'a str,
+                                    }
+                                    emit_json(&InspectJson {
+                                        archive: &archive,
+                                        output: stdout.trim_end(),
+                                    });
+                                }
+                            } else {
+                                print_or_page(&stdout);
+                            }
+                        }
+                        Ok(res) => {
+                            let err = String::from_utf8_lossy(&res.stderr).trim().to_string();
+                            eprintln!(
+                                "{} {}",
+                                "✗".red(),
+                                if err.is_empty() {
+                                    format!("{} exited {}", plan.executable, res.status.code().unwrap_or(1))
+                                } else {
+                                    err
+                                }
+                            );
+                            std::process::exit(1);
+                        }
+                        Err(e) => {
+                            eprintln!("{} failed to run {}: {e}", "✗".red(), plan.executable);
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{} {}", "✗".red(), e);
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        Commands::Source {
+            build_deps,
+            build,
+            package,
+        } => {
+            let opts = tx_options_from_cli(&cli, true);
+            match backend_ref.build_source_plans(&package, build_deps, build, &opts) {
+                Ok(plans) => {
+                    for plan in &plans {
+                        crate::core::process::execute_or_exit(
+                            plan,
+                            &format!("running {}...", plan.executable),
+                            &format!("{} completed.", plan.executable),
+                            cli.dry_run,
+                            cli.verbose,
+                        )
+                        .await;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{} {}", "✗".red(), e);
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        Commands::Lint { target } => {
+            if !cli.dry_run && !std::path::Path::new(&target).exists() {
+                eprintln!("{} target '{}' not found.", "✗".red(), target);
+                std::process::exit(1);
+            }
+            match backend_ref.build_lint(&target) {
+                Ok(plan) if cli.dry_run => {
+                    println!(
+                        "{} would execute: {} {}",
+                        "[dry run]".bold().yellow(),
+                        plan.executable,
+                        plan.args.join(" ")
+                    );
+                }
+                Ok(plan) => {
+                    if !crate::core::binary_in_path(&plan.executable) {
+                        eprintln!(
+                            "{} linter '{}' is not installed on this system.",
+                            "✗".red(),
+                            plan.executable
+                        );
+                        std::process::exit(1);
+                    }
+                    let out = tokio::process::Command::new(&plan.executable)
+                        .args(&plan.args)
+                        .output()
+                        .await;
+                    match out {
+                        Ok(res) => {
+                            let stdout = String::from_utf8_lossy(&res.stdout);
+                            let stderr = String::from_utf8_lossy(&res.stderr);
+                            let combined = if stderr.trim().is_empty() {
+                                stdout.trim_end().to_string()
+                            } else if stdout.trim().is_empty() {
+                                stderr.trim_end().to_string()
+                            } else {
+                                format!("{}\n{}", stdout.trim_end(), stderr.trim_end())
+                            };
+                            if cli.json {
+                                #[derive(serde::Serialize)]
+                                struct LintJson<'a> {
+                                    tool: &'a str,
+                                    target: &'a str,
+                                    ok: bool,
+                                    output: &'a str,
+                                }
+                                emit_json(&LintJson {
+                                    tool: &plan.executable,
+                                    target: &target,
+                                    ok: res.status.success(),
+                                    output: &combined,
+                                });
+                            } else if !combined.is_empty() {
+                                print_or_page(&combined);
+                            } else if res.status.success() {
+                                println!("{} {}: no issues reported.", "✓".green(), plan.executable);
+                            }
+                            if !res.status.success() {
+                                std::process::exit(res.status.code().unwrap_or(1));
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("{} failed to run {}: {e}", "✗".red(), plan.executable);
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{} {}", "✗".red(), e);
+                    std::process::exit(1);
+                }
+            }
+        }
+
         Commands::Diff => {
             if backend_ref.capabilities().supports_config_merge {
                 match backend_ref.build_config_merge() {
@@ -2096,6 +2289,10 @@ fn is_mutating_command(cmd: &Commands, dry_run: bool) -> bool {
         | Commands::Undo { .. }
         | Commands::Hold { .. }
         | Commands::Unhold { .. }
+        | Commands::Source {
+            build_deps: true,
+            ..
+        }
         | Commands::Restore { .. } => true,
         Commands::Clean { target, .. } => matches!(
             target.as_deref(),

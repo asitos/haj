@@ -811,6 +811,59 @@ impl PackageManager for DnfBackend {
         crate::backend::traits::write_config_with_priv(&conf_path, &updated, dry_run, verbose).await
     }
 
+    fn build_inspect_archive(
+        &self,
+        archive: &Path,
+        files: bool,
+        extract_dir: Option<&Path>,
+    ) -> Result<CommandPlan, BackendError> {
+        let archive_str = archive.to_string_lossy().to_string();
+        if let Some(dir) = extract_dir {
+            return Ok(CommandPlan::new(
+                "bsdtar",
+                vec![
+                    "-xf".into(),
+                    archive_str,
+                    "-C".into(),
+                    dir.to_string_lossy().to_string(),
+                ],
+                false,
+            ));
+        }
+        let flag = if files { "-qpl" } else { "-qpi" };
+        Ok(CommandPlan::new("rpm", vec![flag.into(), archive_str], false))
+    }
+
+    fn build_source_plans(
+        &self,
+        package: &str,
+        build_deps: bool,
+        build: bool,
+        opts: &TxOptions,
+    ) -> Result<Vec<CommandPlan>, BackendError> {
+        let mut plans = Vec::new();
+        if build_deps {
+            let mut bd = vec!["builddep".to_string()];
+            if opts.noconfirm {
+                bd.push("-y".to_string());
+            }
+            bd.push(package.to_string());
+            plans.push(CommandPlan::new(self.exec, bd, true));
+        }
+        if !build_deps || build {
+            plans.push(CommandPlan::new(
+                self.exec,
+                vec!["download".into(), "--source".into(), package.into()],
+                false,
+            ));
+        }
+        Ok(plans)
+    }
+
+    fn build_lint(&self, target: &str) -> Result<CommandPlan, BackendError> {
+        Ok(CommandPlan::new("rpmlint", vec![target.to_string()], false))
+    }
+
     async fn locate_file(&self, file: &str) -> Result<Vec<String>, BackendError> {
         let output = self
             .cmd()

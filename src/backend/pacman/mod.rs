@@ -1192,6 +1192,93 @@ impl PackageManager for PacmanBackend {
         crate::backend::traits::write_config_with_priv(&conf_path, &updated, dry_run, verbose).await
     }
 
+    fn build_inspect_archive(
+        &self,
+        archive: &std::path::Path,
+        files: bool,
+        extract_dir: Option<&std::path::Path>,
+    ) -> Result<CommandPlan, BackendError> {
+        let archive_str = archive.to_string_lossy().to_string();
+        if let Some(dir) = extract_dir {
+            return Ok(CommandPlan::new(
+                "tar",
+                vec![
+                    "-xf".into(),
+                    archive_str,
+                    "-C".into(),
+                    dir.to_string_lossy().to_string(),
+                ],
+                false,
+            ));
+        }
+        let flag = if files { "-Qpl" } else { "-Qpi" };
+        Ok(CommandPlan::new(
+            "pacman",
+            vec![flag.into(), archive_str],
+            false,
+        ))
+    }
+
+    fn build_source_plans(
+        &self,
+        package: &str,
+        build_deps: bool,
+        build: bool,
+        opts: &TxOptions,
+    ) -> Result<Vec<CommandPlan>, BackendError> {
+        let mut plans = Vec::new();
+        let pkg_path = Path::new(package);
+        let is_local_pkgbuild =
+            pkg_path.join("PKGBUILD").is_file() || (package == "." && Path::new("PKGBUILD").is_file());
+
+        let workdir = if is_local_pkgbuild {
+            pkg_path.to_path_buf()
+        } else {
+            let fetch_plan = if crate::core::binary_in_path("pkgctl") {
+                CommandPlan::new(
+                    "pkgctl",
+                    vec![
+                        "repo".into(),
+                        "clone".into(),
+                        "--protocol=https".into(),
+                        package.into(),
+                    ],
+                    false,
+                )
+            } else {
+                CommandPlan::new(
+                    "git",
+                    vec![
+                        "clone".into(),
+                        format!("https://aur.archlinux.org/{package}.git"),
+                        package.into(),
+                    ],
+                    false,
+                )
+            };
+            plans.push(fetch_plan);
+            pkg_path.to_path_buf()
+        };
+
+        if build || build_deps {
+            let mut mp_args = vec!["-s".to_string()];
+            if !build {
+                mp_args.push("--nobuild".to_string());
+            }
+            if opts.noconfirm {
+                mp_args.push("--noconfirm".to_string());
+            }
+            plans.push(CommandPlan::new("makepkg", mp_args, false).with_cwd(workdir));
+        } else if is_local_pkgbuild {
+            plans.push(CommandPlan::new("makepkg", vec!["--verifysource".into()], false).with_cwd(workdir));
+        }
+        Ok(plans)
+    }
+
+    fn build_lint(&self, target: &str) -> Result<CommandPlan, BackendError> {
+        Ok(CommandPlan::new("namcap", vec![target.to_string()], false))
+    }
+
     async fn locate_file(&self, file: &str) -> Result<Vec<String>, BackendError> {
         let mut cmd = tokio::process::Command::new("pacman");
         cmd.env("LC_ALL", "C").arg("-F");
@@ -1654,5 +1741,30 @@ mod tests {
         ];
         let parsed = parse_pacman_history_lines(lines, 5);
         assert_eq!(parsed[0].prev_version.as_deref(), Some("1.0-1"));
+
+        let pac = PacmanBackend::default();
+        assert_eq!(
+            pac.build_inspect_archive(Path::new("/tmp/x.pkg.tar.zst"), false, None)
+                .unwrap()
+                .args[0],
+            "-Qpi"
+        );
+        assert_eq!(
+            pac.build_inspect_archive(Path::new("/tmp/x.pkg.tar.zst"), true, None)
+                .unwrap()
+                .args[0],
+            "-Qpl"
+        );
+        assert_eq!(
+            pac.build_inspect_archive(
+                Path::new("/tmp/x.pkg.tar.zst"),
+                false,
+                Some(Path::new("/tmp/ex"))
+            )
+            .unwrap()
+            .executable,
+            "tar"
+        );
+        assert_eq!(pac.build_lint("PKGBUILD").unwrap().executable, "namcap");
     }
 }

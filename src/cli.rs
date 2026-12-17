@@ -861,6 +861,86 @@ Options:
     Holds,
 
     #[command(
+        alias = "probe",
+        help_template = "\
+\x1b[36;1mhaj inspect (alias: probe)\x1b[0m
+
+Usage: haj inspect [OPTIONS] <archive>
+
+Description:
+  inspect or extract an uninstalled package archive (.pkg.tar.zst, .deb, .rpm)
+
+Arguments:
+  <archive>  path to package archive file
+
+Options:
+  -f, --files          list archive file contents
+  -x, --extract <DIR>  extract archive into target directory
+  -d, --dry-run        preview extraction command without executing
+  -v, --verbose        enable verbose debug logging
+  -h, --help           print help"
+    )]
+    Inspect {
+        /// List archive file contents instead of metadata
+        #[arg(short = 'f', long)]
+        files: bool,
+        /// Extract archive contents into directory
+        #[arg(short = 'x', long = "extract", value_name = "DIR")]
+        extract: Option<String>,
+        archive: String,
+    },
+
+    #[command(
+        alias = "src",
+        help_template = "\
+\x1b[36;1mhaj source (alias: src)\x1b[0m
+
+Usage: haj source [OPTIONS] <package>
+
+Description:
+  download package source, install build dependencies, or compile from source
+
+Arguments:
+  <package>  package name or local PKGBUILD directory
+
+Options:
+      --build-deps  install build dependencies (apt-get build-dep / makepkg -s)
+      --build       compile/build binary package from source
+  -y, --noconfirm   bypass all confirmation prompts
+  -d, --dry-run     preview commands without modifying the system
+  -v, --verbose     enable verbose debug logging
+  -h, --help        print help"
+    )]
+    Source {
+        /// Install build dependencies for the package
+        #[arg(long)]
+        build_deps: bool,
+        /// Build binary package after fetching source
+        #[arg(long)]
+        build: bool,
+        package: String,
+    },
+
+    #[command(
+        help_template = "\
+\x1b[36;1mhaj lint\x1b[0m
+
+Usage: haj lint [OPTIONS] <target>
+
+Description:
+  run distribution package linter on a PKGBUILD or archive (namcap / lintian)
+
+Arguments:
+  <target>  path to PKGBUILD or package archive
+
+Options:
+  -d, --dry-run  preview linter command without executing
+  -v, --verbose  enable verbose debug logging
+  -h, --help     print help"
+    )]
+    Lint { target: String },
+
+    #[command(
         alias = "pb",
         help_template = "\
 \x1b[36;1mhaj pkgbuild (alias: pb)\x1b[0m
@@ -1075,6 +1155,11 @@ const KNOWN_VERBS: &[&str] = &[
     "unpin",
     "holds",
     "pinned",
+    "inspect",
+    "probe",
+    "source",
+    "src",
+    "lint",
     "shell",
     "sh",
     "repl",

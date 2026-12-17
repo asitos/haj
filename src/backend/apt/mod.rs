@@ -1316,6 +1316,63 @@ impl PackageManager for AptBackend {
         Ok(apt_plan("apt-mark", args, true))
     }
 
+    fn build_inspect_archive(
+        &self,
+        archive: &std::path::Path,
+        files: bool,
+        extract_dir: Option<&std::path::Path>,
+    ) -> Result<CommandPlan, BackendError> {
+        let archive_str = archive.to_string_lossy().to_string();
+        if let Some(dir) = extract_dir {
+            return Ok(CommandPlan::new(
+                "dpkg-deb",
+                vec!["-x".into(), archive_str, dir.to_string_lossy().to_string()],
+                false,
+            ));
+        }
+        let flag = if files { "-c" } else { "-I" };
+        Ok(CommandPlan::new("dpkg", vec![flag.into(), archive_str], false))
+    }
+
+    fn build_source_plans(
+        &self,
+        package: &str,
+        build_deps: bool,
+        build: bool,
+        opts: &TxOptions,
+    ) -> Result<Vec<CommandPlan>, BackendError> {
+        let merged = self.merge_opts(Some(opts));
+        let mut plans = Vec::new();
+        if build_deps {
+            let mut bd_args = vec!["build-dep".to_string()];
+            if merged.noconfirm {
+                bd_args.push("-y".to_string());
+            }
+            apply_apt_opts(&mut bd_args, &merged);
+            bd_args.push("--".to_string());
+            bd_args.push(package.to_string());
+            plans.push(apt_plan("apt-get", bd_args, true));
+        }
+        if build || !build_deps {
+            let mut src_args = vec!["source".to_string()];
+            if build {
+                src_args.push("--compile".to_string());
+                if merged.noconfirm {
+                    src_args.push("-y".to_string());
+                }
+            }
+            apply_apt_opts(&mut src_args, &merged);
+            src_args.push("--".to_string());
+            src_args.push(package.to_string());
+            plans.push(apt_plan("apt-get", src_args, false));
+        }
+        Ok(plans)
+    }
+
+    fn build_lint(&self, target: &str) -> Result<CommandPlan, BackendError> {
+        Ok(CommandPlan::new("lintian", vec![target.to_string()], false))
+    }
+
     async fn locate_file(&self, query: &str) -> Result<Vec<String>, BackendError> {
         let output = self
             .cmd("apt-file")
@@ -1665,6 +1722,34 @@ mod tests {
             .unwrap();
         assert_eq!(unhold_plan.executable, "apt-mark");
         assert_eq!(unhold_plan.args[0], "unhold");
+
+        let inspect_meta = backend
+            .build_inspect_archive(std::path::Path::new("/tmp/foo.deb"), false, None)
+            .unwrap();
+        assert_eq!(inspect_meta.executable, "dpkg");
+        assert_eq!(inspect_meta.args, vec!["-I", "/tmp/foo.deb"]);
+        let inspect_files = backend
+            .build_inspect_archive(std::path::Path::new("/tmp/foo.deb"), true, None)
+            .unwrap();
+        assert_eq!(inspect_files.args[0], "-c");
+        let extract_deb = backend
+            .build_inspect_archive(
+                std::path::Path::new("/tmp/foo.deb"),
+                false,
+                Some(std::path::Path::new("/tmp/out")),
+            )
+            .unwrap();
+        assert_eq!(extract_deb.executable, "dpkg-deb");
+        assert_eq!(extract_deb.args[0], "-x");
+
+        let src_plans = backend
+            .build_source_plans("htop", true, true, &TxOptions { noconfirm: true, ..Default::default() })
+            .unwrap();
+        assert_eq!(src_plans.len(), 2);
+        assert_eq!(src_plans[0].args[0], "build-dep");
+        assert_eq!(src_plans[1].args[0], "source");
+        assert!(src_plans[1].args.contains(&"--compile".to_string()));
+        assert_eq!(backend.build_lint("foo.deb").unwrap().executable, "lintian");
     }
 
     #[cfg(unix)]

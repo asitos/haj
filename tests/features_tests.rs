@@ -581,3 +581,66 @@ fn test_command_hold_unhold_and_holds() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_command_inspect_source_and_lint() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!("haj_test_step8_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+
+    let archive = root.join("demo-1.0-1-any.pkg.tar.zst");
+    fs::write(&archive, "fake-archive").unwrap();
+    let mock_pacman = root.join("pacman");
+    fs::write(
+        &mock_pacman,
+        "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in\n    -Qpi) printf 'Name            : demo\\nVersion         : 1.0-1\\n' ; exit 0 ;;\n    -Qpl) printf 'demo /usr/bin/demo\\n' ; exit 0 ;;\n  esac\ndone\nexit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&mock_pacman, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mock_namcap = root.join("namcap");
+    fs::write(&mock_namcap, "#!/bin/sh\necho 'demo W: sample warning'\nexit 0\n").unwrap();
+    fs::set_permissions(&mock_namcap, fs::Permissions::from_mode(0o755)).unwrap();
+    let path_env = format!("{}:{}", root.display(), std::env::var("PATH").unwrap_or_default());
+
+    let ins_meta = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args(["--json", "inspect", archive.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(ins_meta.status.success());
+    let meta_json: serde_json::Value = serde_json::from_slice(&ins_meta.stdout).unwrap();
+    assert!(meta_json["output"].as_str().unwrap().contains("demo"));
+
+    let ins_files = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args(["--json", "inspect", "-f", archive.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(ins_files.status.success());
+    let files_json: serde_json::Value = serde_json::from_slice(&ins_files.stdout).unwrap();
+    assert_eq!(files_json[0], "demo /usr/bin/demo");
+
+    let src_dry = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args(["--dry-run", "source", "--build", "ripgrep"])
+        .output()
+        .unwrap();
+    assert!(src_dry.status.success());
+    let src_stdout = String::from_utf8_lossy(&src_dry.stdout);
+    assert!(src_stdout.contains("makepkg -s"));
+
+    let lint_out = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args(["--json", "lint", archive.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(lint_out.status.success());
+    let lint_json: serde_json::Value = serde_json::from_slice(&lint_out.stdout).unwrap();
+    assert_eq!(lint_json["tool"], "namcap");
+    assert!(lint_json["output"].as_str().unwrap().contains("sample warning"));
+
+    let _ = fs::remove_dir_all(&root);
+}

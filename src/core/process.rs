@@ -96,6 +96,9 @@ pub async fn execute_plan(
         cmd.args(&plan.args);
         cmd
     };
+    if let Some(ref cwd) = plan.cwd {
+        child_cmd.current_dir(cwd);
+    }
     child_cmd.kill_on_drop(true);
 
     if is_verbose || plan.interactive {

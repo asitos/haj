@@ -90,6 +90,7 @@ pub struct CommandPlan {
     pub executable: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    pub cwd: Option<std::path::PathBuf>,
     pub requires_root: bool,
     pub interactive: bool,
     pub allow_exit_codes: Vec<i32>,
@@ -103,6 +104,11 @@ impl CommandPlan {
             requires_root,
             ..Default::default()
         }
+    }
+
+    pub fn with_cwd(mut self, cwd: impl Into<std::path::PathBuf>) -> Self {
+        self.cwd = Some(cwd.into());
+        self
     }
 
     pub fn with_env(mut self, env: Vec<(String, String)>) -> Self {
@@ -484,6 +490,32 @@ pub trait PackageManager: Send + Sync {
         )
         .await;
         Ok(())
+    }
+    fn build_inspect_archive(
+        &self,
+        _archive: &std::path::Path,
+        _files: bool,
+        _extract_dir: Option<&std::path::Path>,
+    ) -> Result<CommandPlan, BackendError> {
+        Err(BackendError::NotSupported(
+            "archive inspection is not supported by this backend.".into(),
+        ))
+    }
+    fn build_source_plans(
+        &self,
+        _package: &str,
+        _build_deps: bool,
+        _build: bool,
+        _opts: &TxOptions,
+    ) -> Result<Vec<CommandPlan>, BackendError> {
+        Err(BackendError::NotSupported(
+            "source/build-dep operations are not supported by this backend.".into(),
+        ))
+    }
+    fn build_lint(&self, _target: &str) -> Result<CommandPlan, BackendError> {
+        Err(BackendError::NotSupported(
+            "package linting is not supported by this backend.".into(),
+        ))
     }
 
     fn build_clean(&self) -> Result<CommandPlan, BackendError>;
