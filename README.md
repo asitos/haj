@@ -14,7 +14,7 @@
 `haj` is a modern, memory-safe cross-distro package manager wrapper and tui written in rust. It replaces noisy terminal output with the clean, minimalistic aesthetic of tools like `cargo` and `bun`, without compromising on speed or safety. also comes with love from the supreme plushie shark.
 
 supports:
-- **`pacman` + aur** (arch, artix, endeavourOS, garuda, manjaro, cachyOS, blahArch, etc.) — optional native `libalpm` bindings or pure-cli fallback (`--no-default-features`). *(primary, tested backend)*
+- **`pacman` + aur** (arch, artix, endeavourOS, garuda, manjaro, cachyOS, blahArch, etc.) — pure-cli fallback by default, or optional native `libalpm` bindings (`--features pacman`). *(primary, tested backend)*
 
 todo / working on:
 - **`apt` / `dpkg`** (debian, ubuntu, pop!_OS, linux mint, etc.) — **work in progress** *(experimental / incomplete, not yet tested end-to-end)*.
@@ -52,7 +52,7 @@ todo / working on:
 - **arch news & atomic upgrade guard:** on arch systems, `haj upgrade` / `haj jump` checks updates safely without mutating sync databases (`checkupdates`), warns via the official Arch rss feed if recent posts require manual intervention, and upgrades atomically via `pacman -Syu`.
 - **system overview (`stats`):** a clean status dashboard tracking package counts, explicit vs. dependency splits, cache sizes, update counts, and system health at a glance.
 - **the cargo/bun aesthetic:** no more jagged progress bars or walls of text. `haj` parses native output streams in real-time, displaying a single, elegant progress spinner and clean transaction summaries.
-- **pure-rust portability:** builds out of the box with `rustls` (no OpenSSL dependency) and `--no-default-features` anywhere on linux without `libalpm`.
+- **pure-rust portability:** builds out of the box with `rustls` (no OpenSSL dependency) and zero `libalpm`/C header deps anywhere on linux (`libalpm` is opt-in via `--features pacman`).
 
 ## how it works
 
@@ -65,7 +65,7 @@ todo / working on:
 ### requirements
 
 - **rust (`rustc` / `cargo`):** `>= 1.88.0` (verified by CI; required when building from source, `cargo install`, or AUR)
-- **default build (`pacman` / `libalpm` feature):** `pacman >= 7.1` (`libalpm >= 16.0.0`), `pkgconf`, `gcc` (build with `--no-default-features` or `./install.sh --no-alpm` to skip `libalpm`)
+- **optional `pacman` (`libalpm`) feature:** `pacman >= 7.1` (`libalpm >= 16.0.0`), `pkgconf`, `gcc` (enable with `--features pacman` or auto-detected by `./install.sh`; skip via `./install.sh --no-alpm`)
 - **runtime:** `pacman`, `git`, and a privilege escalator (`sudo`, `doas`, `run0`, or `pkexec`)
 - **optional:** `display3d` (3D rotating shark in `haj tui`), `pacman-contrib` (`checkupdates`, `paccache -k`, `pacdiff`)
 
@@ -108,6 +108,8 @@ requires [rust + cargo](https://www.rust-lang.org/tools/install) to be installed
 ```bash
 cargo install display3d
 cargo install haj
+# or on arch/pacman distros with libalpm installed:
+cargo install haj --features pacman
 ```
 
 ### from source
@@ -120,7 +122,7 @@ cd haj
 ./install.sh
 ```
 
-the install script builds `haj` in release mode, auto-detects `libalpm` (falling back to `--no-default-features` when unavailable), and installs the binary, man page (`man haj`), and shell completions to `/usr/local`.
+the install script builds `haj` in release mode, auto-detects `libalpm` (enabling `--features pacman` when available, pure-cli fallback otherwise), and installs the binary, man page (`man haj`), and shell completions to `/usr/local`.
 
 useful flags:
 

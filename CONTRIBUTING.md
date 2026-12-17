@@ -14,10 +14,10 @@ ci runs every check below on push, pr, and release tags:
 
 ```bash
 cargo fmt -- --check
-cargo clippy --all-targets -- -D warnings
-cargo clippy --no-default-features --all-targets -- -D warnings
+cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --features pacman --all-targets -- -D warnings
 cargo test --locked
-cargo test --no-default-features --locked
+cargo test --locked --features pacman
 ```
 
 for release verification on nix, also check:
