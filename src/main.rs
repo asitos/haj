@@ -61,7 +61,8 @@ fn print_or_page(content: &str) {
         let _ = child.wait();
         return;
     }
-    print!("{content}");
+    let _ = write!(std::io::stdout(), "{content}");
+    let _ = std::io::stdout().flush();
 }
 
 fn styled_repo(
@@ -396,7 +397,7 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
         match active_command {
             Commands::Install { .. }
             | Commands::Interactive(_)
-            | Commands::Search { .. }
+            | Commands::Search { installed: false, .. }
             | Commands::Group { .. } => {
                 backend_ref
                     .pre_query_check(cli.root.as_deref(), cli.dry_run, cli.noconfirm, cli.verbose)
@@ -1934,15 +1935,18 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                 }
                 Ok(issues) => {
                     for issue in &issues {
-                        if issue.package.is_empty() {
-                            println!("{} {}", "!".yellow(), issue.detail);
+                        let line = if issue.package.is_empty() {
+                            format!("{} {}", "!".yellow(), issue.detail)
                         } else {
-                            println!(
+                            format!(
                                 "{} {} {}",
                                 "!".yellow(),
                                 issue.package.as_str().cyan().bold(),
                                 issue.detail
-                            );
+                            )
+                        };
+                        if !safe_println(&line) {
+                            break;
                         }
                     }
                     std::process::exit(1);
