@@ -15,9 +15,9 @@
 
 supports:
 - **`pacman` + aur** (arch, artix, endeavourOS, garuda, manjaro, cachyOS, blahArch, etc.) — pure-cli fallback by default, or optional native `libalpm` bindings (`--features pacman`). *(primary, tested backend)*
+- **`apt` / `dpkg`** (debian, ubuntu, pop!_OS, linux mint, etc.) — pure-cli backend tested end-to-end on ubuntu 25.04 (`plucky`).
 
 todo / working on:
-- **`apt` / `dpkg`** (debian, ubuntu, pop!_OS, linux mint, etc.) — **work in progress** *(experimental / incomplete, not yet tested end-to-end)*.
 - **`dnf5` / `dnf4` / `rpm`** (fedora, rhel-alikes, nobara, etc.) — **work in progress** *(experimental / incomplete, not yet tested end-to-end)*.
 
 <img alt="haj demo" src="assets/cli-demo.gif" width="100%" />
@@ -38,7 +38,7 @@ todo / working on:
 
 * **the orphan sweeper & cache manager:** hit `o` on the dashboard to instantly detect and vaporize unneeded dependencies, or `c` to clean your package cache natively.
 
-* **live commands popups:** haj streams live `pacman` (and wip `apt`/`dnf`) execution logs directly into floating, minimalist ui panels with progress indicators and concise status without the wall of noise.
+* **live commands popups:** haj streams live `pacman` and `apt` (plus wip `dnf`) execution logs directly into floating, minimalist ui panels with progress indicators and concise status without the wall of noise.
 
 * **system statistics:** press `t` for a cozy dashboard tracking your explicit packages, dependency splits, disk usage, cache size, last sync time, and system health at a glance.
 
@@ -248,7 +248,7 @@ docker run --rm -it \
 - `-y`, `--noconfirm` : bypass all confirmation prompts.
 - `-n`, `--needed` : do not reinstall up-to-date packages (skips up-to-date AUR builds too).
 - `-i`, `--ignore <pkg>` : ignore a package upgrade (comma-separated: pkg1,pkg2).
-- `-c`, `--config <path>` : specify an alternate package manager config file (`pacman.conf`; wip `apt`/`dnf.conf`).
+- `-c`, `--config <path>` : specify an alternate package manager config file (`pacman.conf` / `apt.conf`; wip `dnf.conf`).
 - `--root <path>` : specify an alternate installation root.
 - `--no-sync` : do not sync package databases before upgrading (`upgrade`).
 - `--json` : emit machine-readable json output on read-only commands.
@@ -419,7 +419,7 @@ theme = "default"
 ##  for nerds
 `haj` is built with a focus on memory safety, zero-cost abstractions, and concurrent execution.
 
-* **asynchronous stream parsing:** uses `tokio` non-blocking subprocess streams to parse and format `pacman` (plus experimental `apt` / `dnf` wip streams) output cleanly in real-time without deadlocking background workers.
+* **asynchronous stream parsing:** uses `tokio` non-blocking subprocess streams to parse and format `pacman` and `apt` (plus experimental `dnf` wip streams) output cleanly in real-time without deadlocking background workers.
 
 * **ffi & lock safety:** utilizes `alpm.rs` (when `pacman` feature is enabled) for fast read queries against `libalpm`, drops read handles cleanly, and leaves `db.lck` management to `pacman`.
 
