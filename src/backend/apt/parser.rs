@@ -581,11 +581,9 @@ pub fn parse_dpkg_verify(stdout: &str) -> Vec<VerifyIssue> {
             if trimmed.is_empty() {
                 return None;
             }
-            // dpkg --verify lines look like: `??5?????? c /etc/foo.conf` or `missing     /usr/bin/foo`
-            let path = trimmed.split_whitespace().last().unwrap_or(trimmed);
             Some(VerifyIssue {
                 package: String::new(),
-                detail: format!("{trimmed} ({path})"),
+                detail: trimmed.to_string(),
             })
         })
         .collect()
