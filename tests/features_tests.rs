@@ -540,13 +540,20 @@ fn test_command_verify_fix_and_rollback() {
 
 #[test]
 fn test_command_hold_unhold_and_holds() {
+    use std::os::unix::fs::PermissionsExt;
+
     let root = std::env::temp_dir().join(format!("haj_test_holds_{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     let cfg = root.join("pacman.conf");
     fs::write(&cfg, "[options]\nArchitecture = auto\n\n[core]\n").unwrap();
+    let mock_pacman = root.join("pacman");
+    fs::write(&mock_pacman, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&mock_pacman, fs::Permissions::from_mode(0o755)).unwrap();
+    let path_env = format!("{}:{}", root.display(), std::env::var("PATH").unwrap_or_default());
 
     let hold_out = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
         .args(["--config", cfg.to_str().unwrap(), "hold", "linux", "mesa"])
         .output()
         .unwrap();
@@ -557,6 +564,7 @@ fn test_command_hold_unhold_and_holds() {
     );
 
     let holds_out = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
         .args(["--config", cfg.to_str().unwrap(), "--json", "holds"])
         .output()
         .unwrap();
@@ -566,12 +574,14 @@ fn test_command_hold_unhold_and_holds() {
     assert_eq!(list, serde_json::json!(["linux", "mesa"]));
 
     let unhold_out = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
         .args(["--config", cfg.to_str().unwrap(), "unhold", "linux"])
         .output()
         .unwrap();
     assert!(unhold_out.status.success());
 
     let holds_after = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
         .args(["--config", cfg.to_str().unwrap(), "--json", "holds"])
         .output()
         .unwrap();
