@@ -1,4 +1,4 @@
-.TH HAJ 1 "2026-12-16" "haj 0.3.9" "User Commands"
+.TH HAJ 1 "2026-12-18" "haj 0.3.9" "User Commands"
 .SH NAME
 haj \- cross-distro package manager wrapper and interactive TUI
 .SH SYNOPSIS
@@ -24,7 +24,7 @@ Launch the interactive terminal dashboard (stats, browser, news, history, groups
 \fBupdate\fR (\fBup\fR, \fBsync\fR, \fBrefresh\fR) [\fB\-f\fR|\fB\-\-force\fR]
 Synchronize remote package repository metadata (use \fB\-f\fR for \fBpacman \-Syy\fR).
 .TP
-\fBupgrade\fR (\fBjump\fR) [\fB\-\-no\-sync\fR] [\fB\-f\fR|\fB\-\-force\-sync\fR] [\fB\-u\fR|\fB\-\-allow\-downgrades\fR] [\fB\-\-full\fR] [\fIpkg\fR...]
+\fBupgrade\fR (\fBjump\fR) [\fB\-\-no\-sync\fR] [\fB\-f\fR|\fB\-\-force\-sync\fR] [\fB\-u\fR|\fB\-\-allow\-downgrades\fR] [\fB\-\-full\fR] [\fB\-t\fR \fIREL\fR] [\fIpkg\fR...]
 Upgrade installed packages (or allow mirror downgrades with \fB\-u\fR / \fB\-Syyuu\fR, force DB refresh with \fB\-f\fR / \fB\-Syyu\fR, or dependency\-changing upgrades with \fB\-\-full\fR); shortcuts \fB\-Syy\fR, \fB\-Syu\fR, \fB\-Syyu\fR, \fB\-Syuu\fR, \fB\-Syyuu\fR, \fB\-Suu\fR are also accepted.
 .TP
 \fBinstall\fR, \fBadd\fR (\fBi\fR, \fBa\fR) [\fB\-\-asdeps\fR] [\fB\-\-reinstall\fR] [\fB\-\-release\fR \fIREL\fR] \fIpkg\fR...
@@ -177,8 +177,23 @@ Equivalent to \fBhaj restore packages.toml\fR and \fBhaj restore \-\fR.
 .TP
 .B haj what provides sh
 .TQ
+.B haj who provides sh
+.TQ
 .B haj list holds
 Equivalent to \fBhaj provides sh\fR and \fBhaj holds\fR.
+.TP
+.B haj \-Syy
+.TQ
+.B haj \-Syu
+.TQ
+.B haj \-Syyu
+.TQ
+.B haj \-Syuu
+.TQ
+.B haj \-Syyuu
+.TQ
+.B haj \-Suu
+Pacman\-style sync shortcuts expanded to \fBhaj update\fR / \fBhaj upgrade\fR with \fB\-\-force\fR, \fB\-\-force\-sync\fR, \fB\-\-allow\-downgrades\fR, and \fB\-\-no\-sync\fR.
 .TP
 .B haj \fIquery...\fR
 Any unrecognized words trigger an interactive search\-and\-install prompt.
@@ -287,6 +302,53 @@ Check system and backend health diagnostics:
 .TP
 Export and restore an explicit package manifest:
 \fBhaj dump packages.toml && haj restore packages.toml\fR
+.TP
+Force\-refresh sync DBs and upgrade (with optional downgrades):
+\fBhaj \-Syyu\fR
+.br
+\fBhaj \-Syyuu\fR
+.TP
+Full dependency\-resolving upgrade or install as dependency:
+\fBhaj upgrade \-\-full\fR
+.br
+\fBhaj add foo \-\-asdeps\fR
+.br
+\fBhaj rm \-\-purge foo\fR
+.TP
+Query local search, repo packages, remote files, provides, and changelogs:
+\fBhaj search \-Q systemd\fR
+.br
+\fBhaj list repo extra \-q grep\fR
+.br
+\fBhaj files \-R bash\fR
+.br
+\fBhaj provides awk\fR
+.br
+\fBhaj changelog bash\fR
+.TP
+Manage holds, verification, repair, and rollback:
+\fBhaj hold linux mesa\fR
+.br
+\fBhaj holds\fR
+.br
+\fBhaj unhold linux\fR
+.br
+\fBhaj verify \-t bash\fR
+.br
+\fBhaj fix\fR
+.br
+\fBhaj undo\fR
+.TP
+Inspect/extract archives, build source, lint, and interactive shell:
+\fBhaj inspect \-f ./pkg.deb\fR
+.br
+\fBhaj inspect \-x ./out ./pkg.deb\fR
+.br
+\fBhaj source \-\-build\-deps htop\fR
+.br
+\fBhaj lint ./pkg.tar.zst\fR
+.br
+\fBhaj shell\fR
 .SH SEE ALSO
 .BR pacman (8),
 .BR apt-get (8),

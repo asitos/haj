@@ -32,7 +32,7 @@ Commands (alias):
 
   \x1b[36;1mupdate (sync/up)\x1b[0m [-f]           synchronize remote repositories (-f = -Syy)
   \x1b[36;1mupgrade (jump)\x1b[0m [pkg]            upgrade [-Syyu|-Syyuu|--full|--no-sync]
-  \x1b[36;1minstall/add (i/a)\x1b[0m <pkg|file>    install packages [--asdeps] [--reinstall]
+  \x1b[36;1minstall/add (i/a)\x1b[0m <pkg|file>    install [--asdeps|--reinstall|-t <rel>]
   \x1b[36;1mremove (rm/toss)\x1b[0m <pkg>          remove packages [--purge]
   \x1b[36;1msearch (s/find)\x1b[0m <query>         search repos, external, or local [-Q]
   \x1b[36;1mshow (info/about)\x1b[0m <pkg>         show detailed package information
@@ -66,6 +66,7 @@ Commands (alias):
   \x1b[36;1mdump (backup/snapshot)\x1b[0m [path]   export explicit packages to TOML
   \x1b[36;1mrestore (replay)\x1b[0m <path>         install missing packages from TOML
   \x1b[36;1mshell (sh/repl)\x1b[0m                 launch interactive CLI command shell
+  \x1b[36;1mcompletions\x1b[0m <shell>             print bash, zsh, or fish completion script
 
 Options:
 {options}
@@ -174,6 +175,7 @@ Description:
 Examples:
   haj add neovim
   haj add yay-bin from aur
+  haj add foo --asdeps
   haj add ./foo.pkg.tar.zst
 
 Arguments:
@@ -218,6 +220,10 @@ Usage: haj remove [OPTIONS] <packages>...
 Description:
   remove packages along with their unneeded dependencies
 
+Examples:
+  haj rm firefox
+  haj rm --purge nginx
+
 Arguments:
   <packages>...  list of packages to remove
 
@@ -247,6 +253,11 @@ Usage: haj update [OPTIONS]
 Description:
   synchronize package databases from remote repositories
 
+Examples:
+  haj update
+  haj update -f
+  haj -Syy
+
 Options:
   -f, --force          force-refresh all package databases (pacman -Syy)
   -a, --aur            restrict operations to the aur
@@ -271,6 +282,12 @@ Usage: haj upgrade [OPTIONS] [packages]...
 
 Description:
   perform a full system upgrade or upgrade specific packages (also accepts -Syu/-Syyu/-Syyuu)
+
+Examples:
+  haj upgrade
+  haj -Syyu
+  haj -Syyuu
+  haj upgrade --full
 
 Arguments:
   [packages]...        optional specific packages to upgrade
@@ -764,6 +781,10 @@ Usage: haj verify [OPTIONS] [package]
 Description:
   verify installed package file presence and integrity (pacman -Qk / dpkg --verify)
 
+Examples:
+  haj verify
+  haj verify -t bash
+
 Arguments:
   [package]  optional installed package name
 
@@ -806,6 +827,10 @@ Usage: haj undo [OPTIONS] [steps]
 Description:
   roll back the last N package transactions from history
 
+Examples:
+  haj undo
+  haj undo 2
+
 Arguments:
   [steps]  number of recent transactions to undo [default: 1]
 
@@ -830,6 +855,11 @@ Usage: haj hold [OPTIONS] <packages>...
 
 Description:
   persistently hold packages back from upgrades (IgnorePkg / apt-mark hold)
+
+Examples:
+  haj hold linux mesa
+  haj holds
+  haj unhold linux
 
 Arguments:
   <packages>...  one or more package names to hold
@@ -893,6 +923,11 @@ Usage: haj inspect [OPTIONS] <archive>
 Description:
   inspect or extract an uninstalled package archive (.pkg.tar.zst, .deb, .rpm)
 
+Examples:
+  haj inspect ./foo.pkg.tar.zst
+  haj inspect -f ./foo.deb
+  haj inspect -x ./out ./foo.pkg.tar.zst
+
 Arguments:
   <archive>  path to package archive file
 
@@ -922,6 +957,11 @@ Usage: haj source [OPTIONS] <package>
 
 Description:
   download package source, install build dependencies, or compile from source
+
+Examples:
+  haj source ripgrep
+  haj source --build-deps htop
+  haj source --build ./pkgdir
 
 Arguments:
   <package>  package name or local PKGBUILD directory
@@ -1067,6 +1107,10 @@ Usage: haj shell [OPTIONS]
 
 Description:
   start an interactive command shell to run multiple haj commands in one session
+
+Examples:
+  haj shell
+  printf 'stats\nlist -q bash\nexit\n' | haj shell
 
 Options:
       --root <PATH>  inherit alternate installation root
@@ -1437,7 +1481,7 @@ Core: tui (t), sync (up), jump (upgrade), add (i), rm (toss), s (find),
       show (info), ls (list), st (stats), h (history), o (orphan), c (clean)
 More: group, load, fetch, downgrade (sink), owns, files, locate,
       provides, changelog, mark, hold/unhold/holds, verify, fix, undo,
-      inspect, source, lint, diff, pkgbuild, doctor, dump, restore, sh
+      inspect, source, lint, diff, pb, doctor, dump, restore, sh, completions
 
 Options:
   -a / -r          restrict to aur/external or native repositories
