@@ -1,6 +1,6 @@
 [package]
 name = "haj"
-version = "0.3.9"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.88.0"
 authors = ["asitos 4shut0shparashar@gmail.com"]
