@@ -108,7 +108,11 @@ _haj_completions() {
             return 0
             ;;
         upgrade|jump)
-            COMPREPLY=( $(compgen -W "--no-sync --full" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--no-sync -f --force-sync -u --allow-downgrades --full -t --release" -- "$cur") )
+            return 0
+            ;;
+        update|up|sync|refresh)
+            COMPREPLY=( $(compgen -W "-f --force" -- "$cur") )
             return 0
             ;;
         install|add|i|a)

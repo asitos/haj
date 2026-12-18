@@ -21,11 +21,11 @@ and automatically pages output via \fBless\fR when taller than the terminal.
 \fBtui\fR (\fBt\fR)
 Launch the interactive terminal dashboard (stats, browser, news, history, groups, orphans, cache).
 .TP
-\fBupdate\fR (\fBup\fR, \fBsync\fR, \fBrefresh\fR)
-Synchronize remote package repository metadata.
+\fBupdate\fR (\fBup\fR, \fBsync\fR, \fBrefresh\fR) [\fB\-f\fR|\fB\-\-force\fR]
+Synchronize remote package repository metadata (use \fB\-f\fR for \fBpacman \-Syy\fR).
 .TP
-\fBupgrade\fR (\fBjump\fR) [\fB\-\-no\-sync\fR] [\fB\-\-full\fR] [\fIpkg\fR...]
-Upgrade all installed packages (including dependency\-changing upgrades with \fB\-\-full\fR / \fBdist\-upgrade\fR / \fBdistro\-sync\fR) or specific packages.
+\fBupgrade\fR (\fBjump\fR) [\fB\-\-no\-sync\fR] [\fB\-f\fR|\fB\-\-force\-sync\fR] [\fB\-u\fR|\fB\-\-allow\-downgrades\fR] [\fB\-\-full\fR] [\fIpkg\fR...]
+Upgrade installed packages (or allow mirror downgrades with \fB\-u\fR / \fB\-Syyuu\fR, force DB refresh with \fB\-f\fR / \fB\-Syyu\fR, or dependency\-changing upgrades with \fB\-\-full\fR); shortcuts \fB\-Syy\fR, \fB\-Syu\fR, \fB\-Syyu\fR, \fB\-Syuu\fR, \fB\-Syyuu\fR, \fB\-Suu\fR are also accepted.
 .TP
 \fBinstall\fR, \fBadd\fR (\fBi\fR, \fBa\fR) [\fB\-\-asdeps\fR] [\fB\-\-reinstall\fR] [\fB\-\-release\fR \fIREL\fR] \fIpkg\fR...
 Install packages from repositories or AUR (or load local archives), optionally marking as dependencies, reinstalling, or pinning a target release/repo.

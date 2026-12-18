@@ -163,7 +163,14 @@ _haj() {
                     ;;
                 upgrade|jump)
                     _arguments \
-                        '--no-sync[do not sync remote repositories first]'
+                        '--no-sync[do not sync remote repositories first]' \
+                        '(-f --force-sync)'{-f,--force-sync}'[force-refresh all package databases (-Syyu)]' \
+                        '(-u --allow-downgrades)'{-u,--allow-downgrades}'[allow mirror downgrades (-Syyuu/-Suu)]' \
+                        '--full[allow dependency-changing dist-upgrade]'
+                    ;;
+                update|up|sync|refresh)
+                    _arguments \
+                        '(-f --force)'{-f,--force}'[force-refresh all package databases (-Syy)]'
                     ;;
                 doctor|check|diagnose)
                     _arguments \

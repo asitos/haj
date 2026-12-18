@@ -207,8 +207,8 @@ docker run --rm -it \
 | command | aliases | action |
 |---------|---------|--------|
 | `tui` | `t` | launch the interactive package manager dashboard |
-| `update` | `up`, `sync`, `refresh` | synchronize remote repositories |
-| `upgrade [pkg]` | `jump` | upgrade system or packages (`--no-sync`, `--full`) |
+| `update` | `up`, `sync`, `refresh` | synchronize remote repositories (`-f` / `-Syy` to force refresh) |
+| `upgrade [pkg]` | `jump` | upgrade system or packages (`--no-sync`, `-f`/`-Syyu`, `-u`/`-Syyuu`, `--full`) |
 | `install <pkg\|file>` | `add`, `i`, `a` | install packages or local archive (`--from aur\|repo`, `--asdeps`, `--reinstall`, `--release <rel>`) |
 | `remove <pkg>` | `rm`, `toss`, `uninstall`, `delete`, `drop` | remove packages & unneeded deps (`--purge`) |
 | `search <query>` | `s`, `find` | search repositories & aur (`-Q` / `--installed` for local only) |
@@ -285,7 +285,10 @@ upgrade, inspect, and clean up naturally:
 ```bash
 # sync and upgrade
 haj sync
+haj sync -f
 haj upgrade
+haj -Syyu
+haj -Syyuu
 haj upgrade --no-sync
 
 # inspect packages, files, provides, and ownership
