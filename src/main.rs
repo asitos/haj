@@ -241,7 +241,10 @@ async fn run_foreign_sweep(
     cli: &Cli,
     purge: bool,
 ) {
-    match backend_ref.list_installed_filtered(false, false, true).await {
+    match backend_ref
+        .list_installed_filtered(false, false, true)
+        .await
+    {
         Ok(foreign) => {
             if !confirm_pkg_sweep(
                 "foreign/local packages found:",
@@ -397,7 +400,9 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
         match active_command {
             Commands::Install { .. }
             | Commands::Interactive(_)
-            | Commands::Search { installed: false, .. }
+            | Commands::Search {
+                installed: false, ..
+            }
             | Commands::Group { .. } => {
                 backend_ref
                     .pre_query_check(cli.root.as_deref(), cli.dry_run, cli.noconfirm, cli.verbose)
@@ -593,7 +598,8 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                 .await;
             }
 
-            let mut direct_native_upgrade = !cli.aur && is_pacman && (force_sync || allow_downgrades);
+            let mut direct_native_upgrade =
+                !cli.aur && is_pacman && (force_sync || allow_downgrades);
             let native_updates = if cli.aur || direct_native_upgrade {
                 Vec::new()
             } else {
@@ -1206,11 +1212,7 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
         Commands::Provides { target } => match backend_ref.what_provides(&target).await {
             Ok(pkgs) if cli.json => emit_json(&pkgs),
             Ok(pkgs) if pkgs.is_empty() => {
-                println!(
-                    "{} no packages provide '{}'.",
-                    "✗".red(),
-                    target.bold()
-                );
+                println!("{} no packages provide '{}'.", "✗".red(), target.bold());
             }
             Ok(pkgs) => {
                 for pkg in pkgs {
@@ -1733,7 +1735,11 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                                 "{} {}",
                                 "✗".red(),
                                 if err.is_empty() {
-                                    format!("{} exited {}", plan.executable, res.status.code().unwrap_or(1))
+                                    format!(
+                                        "{} exited {}",
+                                        plan.executable,
+                                        res.status.code().unwrap_or(1)
+                                    )
                                 } else {
                                     err
                                 }
@@ -1834,7 +1840,11 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                             } else if !combined.is_empty() {
                                 print_or_page(&combined);
                             } else if res.status.success() {
-                                println!("{} {}: no issues reported.", "✓".green(), plan.executable);
+                                println!(
+                                    "{} {}: no issues reported.",
+                                    "✓".green(),
+                                    plan.executable
+                                );
                             }
                             if !res.status.success() {
                                 std::process::exit(res.status.code().unwrap_or(1));
@@ -1915,7 +1925,12 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                 );
                 for chk in &checks {
                     if chk.ok {
-                        println!("  {} {:<22} {}", "✓".green(), chk.name.as_str().bold(), chk.detail);
+                        println!(
+                            "  {} {:<22} {}",
+                            "✓".green(),
+                            chk.name.as_str().bold(),
+                            chk.detail
+                        );
                     } else {
                         println!(
                             "  {} {:<22} {}",
@@ -1932,7 +1947,10 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
         }
 
         Commands::Verify { thorough, package } => {
-            match backend_ref.verify_packages(package.as_deref(), thorough).await {
+            match backend_ref
+                .verify_packages(package.as_deref(), thorough)
+                .await
+            {
                 Ok(issues) if cli.json => {
                     emit_json(&issues);
                     if !issues.is_empty() {
@@ -2033,26 +2051,28 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
             no_header,
             output_path,
         } => {
-            let explicit = match backend_ref.list_installed_filtered(true, false, false).await {
+            let explicit = match backend_ref
+                .list_installed_filtered(true, false, false)
+                .await
+            {
                 Ok(pkgs) => pkgs,
                 Err(e) => {
                     eprintln!("{} {}", "✗".red(), e);
                     std::process::exit(1);
                 }
             };
-            let snap = core::snapshot::build_snapshot(
-                backend_ref.name(),
-                explicit,
-                cli.repo,
-                cli.aur,
-            );
+            let snap =
+                core::snapshot::build_snapshot(backend_ref.name(), explicit, cli.repo, cli.aur);
             let total = snap.packages.len() + snap.external.len();
             match output_path.as_deref() {
                 None | Some("-") => {
                     if cli.json {
                         emit_json(&snap);
                     } else {
-                        print!("{}", core::snapshot::format_snapshot_toml(&snap, !no_header));
+                        print!(
+                            "{}",
+                            core::snapshot::format_snapshot_toml(&snap, !no_header)
+                        );
                     }
                 }
                 Some(path) => {
@@ -2303,8 +2323,7 @@ fn is_mutating_command(cmd: &Commands, dry_run: bool) -> bool {
         | Commands::Hold { .. }
         | Commands::Unhold { .. }
         | Commands::Source {
-            build_deps: true,
-            ..
+            build_deps: true, ..
         }
         | Commands::Restore { .. } => true,
         Commands::Clean { target, .. } => matches!(
@@ -2331,7 +2350,12 @@ async fn maybe_print_post_tx_diff(
     }
     println!("\n{}", "transaction summary:".bold().white());
     for (name, ver) in &diff.installed {
-        println!("  {} {} {}", "+".green().bold(), name.as_str().bold(), ver.as_str().green());
+        println!(
+            "  {} {} {}",
+            "+".green().bold(),
+            name.as_str().bold(),
+            ver.as_str().green()
+        );
     }
     for (name, old, new) in &diff.upgraded {
         println!(
@@ -2352,7 +2376,12 @@ async fn maybe_print_post_tx_diff(
         );
     }
     for (name, ver) in &diff.removed {
-        println!("  {} {} {}", "-".red().bold(), name.as_str().bold(), ver.as_str().dim());
+        println!(
+            "  {} {} {}",
+            "-".red().bold(),
+            name.as_str().bold(),
+            ver.as_str().dim()
+        );
     }
 }
 
@@ -2495,10 +2524,7 @@ fn plan_rollback_entries(
     plan
 }
 
-async fn run_fix(
-    backend_ref: &dyn crate::backend::traits::PackageManager,
-    cli: &Cli,
-) {
+async fn run_fix(backend_ref: &dyn crate::backend::traits::PackageManager, cli: &Cli) {
     let opts = tx_options_from_cli(cli, true);
     match backend_ref.build_fix(&opts) {
         Ok(plans) => {
@@ -2662,10 +2688,7 @@ async fn run_rollback(
         println!("  {} {}", "downgrade:".yellow().bold(), items.join(", "));
     }
 
-    if !cli.dry_run
-        && !cli.noconfirm
-        && !core::ui::prompt_confirm("proceed with rollback? [Y/n]")
-    {
+    if !cli.dry_run && !cli.noconfirm && !core::ui::prompt_confirm("proceed with rollback? [Y/n]") {
         println!("{} aborted.", "✗".red());
         return;
     }
@@ -2913,7 +2936,10 @@ mod tests {
         ];
 
         let one = super::plan_rollback_entries(&history, 1);
-        assert_eq!(one.downgrades, vec![("curl".to_string(), "8.4.0".to_string())]);
+        assert_eq!(
+            one.downgrades,
+            vec![("curl".to_string(), "8.4.0".to_string())]
+        );
         assert_eq!(one.installs, vec!["nano".to_string()]);
         assert!(one.removes.is_empty());
 

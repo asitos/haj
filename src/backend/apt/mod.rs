@@ -181,9 +181,7 @@ fn list_deb_candidates_in_dir(
             out.push((path, ver));
         }
     }
-    out.sort_by(|a, b| {
-        crate::core::pacman::vercmp(&b.1, &a.1)
-    });
+    out.sort_by(|a, b| crate::core::pacman::vercmp(&b.1, &a.1));
     out
 }
 
@@ -1201,23 +1199,22 @@ impl PackageManager for AptBackend {
         if !output.status.success() {
             return Ok(Vec::new());
         }
-        let mut results: Vec<PackageModel> = parser::parse_apt_cache_showpkg_provides(
-            &String::from_utf8_lossy(&output.stdout),
-        )
-        .into_iter()
-        .map(|(name, version)| {
-            let inst = installed_map.get(&name);
-            PackageModel {
-                name: name.clone(),
-                version: inst.map_or(version, |p| p.version.clone()),
-                repo: "apt".to_string(),
-                is_installed: inst.is_some(),
-                is_upgradable: false,
-                size_mb: inst.map_or(0.0, |p| p.size_mb),
-                desc: inst.and_then(|p| p.desc.clone()),
-            }
-        })
-        .collect();
+        let mut results: Vec<PackageModel> =
+            parser::parse_apt_cache_showpkg_provides(&String::from_utf8_lossy(&output.stdout))
+                .into_iter()
+                .map(|(name, version)| {
+                    let inst = installed_map.get(&name);
+                    PackageModel {
+                        name: name.clone(),
+                        version: inst.map_or(version, |p| p.version.clone()),
+                        repo: "apt".to_string(),
+                        is_installed: inst.is_some(),
+                        is_upgradable: false,
+                        size_mb: inst.map_or(0.0, |p| p.size_mb),
+                        desc: inst.and_then(|p| p.desc.clone()),
+                    }
+                })
+                .collect();
         results.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(results)
     }
@@ -1256,7 +1253,8 @@ impl PackageManager for AptBackend {
             .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
-        if !out.status.success() && stdout.trim().is_empty() && stderr.contains("is not installed") {
+        if !out.status.success() && stdout.trim().is_empty() && stderr.contains("is not installed")
+        {
             return Err(BackendError::NotFound(stderr.trim().to_string()));
         }
         Ok(parser::parse_dpkg_verify(&stdout))
@@ -1270,8 +1268,7 @@ impl PackageManager for AptBackend {
             dpkg_args.push(r.clone());
         }
         dpkg_args.extend(["--configure".to_string(), "-a".to_string()]);
-        let dpkg_plan = CommandPlan::new("dpkg", dpkg_args, true)
-            .with_env(apt_locale_env(true));
+        let dpkg_plan = CommandPlan::new("dpkg", dpkg_args, true).with_env(apt_locale_env(true));
 
         let mut fix_args = vec!["install".to_string(), "--fix-broken".to_string()];
         if merged.noconfirm {
@@ -1334,7 +1331,11 @@ impl PackageManager for AptBackend {
             ));
         }
         let flag = if files { "-c" } else { "-I" };
-        Ok(CommandPlan::new("dpkg", vec![flag.into(), archive_str], false))
+        Ok(CommandPlan::new(
+            "dpkg",
+            vec![flag.into(), archive_str],
+            false,
+        ))
     }
 
     fn build_source_plans(
@@ -1496,7 +1497,11 @@ impl PackageManager for AptBackend {
                 let detail = if ok {
                     "no broken dpkg packages".to_string()
                 } else if !stdout.is_empty() {
-                    stdout.lines().next().unwrap_or("dpkg audit warning").to_string()
+                    stdout
+                        .lines()
+                        .next()
+                        .unwrap_or("dpkg audit warning")
+                        .to_string()
                 } else {
                     stderr
                 };
@@ -1525,7 +1530,11 @@ impl PackageManager for AptBackend {
                     } else if stderr.is_empty() {
                         format!("apt-get check exited {}", out.status.code().unwrap_or(1))
                     } else {
-                        stderr.lines().next().unwrap_or("apt-get check failed").to_string()
+                        stderr
+                            .lines()
+                            .next()
+                            .unwrap_or("apt-get check failed")
+                            .to_string()
                     },
                 });
             }
@@ -1620,7 +1629,12 @@ mod tests {
             .unwrap();
         assert_eq!(asdeps.len(), 2);
         assert!(asdeps[0].args.contains(&"--reinstall".to_string()));
-        assert!(asdeps[0].args.windows(2).any(|w| w == ["-t", "noble-backports"]));
+        assert!(
+            asdeps[0]
+                .args
+                .windows(2)
+                .any(|w| w == ["-t", "noble-backports"])
+        );
         assert_eq!(asdeps[1].executable, "apt-mark");
         assert_eq!(asdeps[1].args[0], "auto");
 
@@ -1699,7 +1713,8 @@ mod tests {
 
         let err = handle_apt_error(100, "E: Error reading the CPU table".into()).to_string();
         assert!(err.contains("initialized Debian/Ubuntu chroot"));
-        let locked = handle_apt_error(100, "Could not get lock /var/lib/dpkg/lock".into()).to_string();
+        let locked =
+            handle_apt_error(100, "Could not get lock /var/lib/dpkg/lock".into()).to_string();
         assert!(locked.contains("locked by another process"));
 
         let fix_plans = backend
@@ -1711,7 +1726,12 @@ mod tests {
             .unwrap();
         assert_eq!(fix_plans.len(), 2);
         assert_eq!(fix_plans[0].executable, "dpkg");
-        assert!(fix_plans[0].args.windows(2).any(|w| w == ["--root", "/mnt/ubuntu"]));
+        assert!(
+            fix_plans[0]
+                .args
+                .windows(2)
+                .any(|w| w == ["--root", "/mnt/ubuntu"])
+        );
         assert_eq!(fix_plans[1].executable, "apt-get");
         assert!(fix_plans[1].args.contains(&"--fix-broken".to_string()));
 
@@ -1746,7 +1766,15 @@ mod tests {
         assert_eq!(extract_deb.args[0], "-x");
 
         let src_plans = backend
-            .build_source_plans("htop", true, true, &TxOptions { noconfirm: true, ..Default::default() })
+            .build_source_plans(
+                "htop",
+                true,
+                true,
+                &TxOptions {
+                    noconfirm: true,
+                    ..Default::default()
+                },
+            )
             .unwrap();
         assert_eq!(src_plans.len(), 2);
         assert_eq!(src_plans[0].args[0], "build-dep");

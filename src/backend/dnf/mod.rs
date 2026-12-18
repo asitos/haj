@@ -400,7 +400,11 @@ impl PackageManager for DnfBackend {
         packages: &[&str],
         opts: &TxOptions,
     ) -> Result<CommandPlan, BackendError> {
-        let sub = if opts.reinstall { "reinstall" } else { "install" };
+        let sub = if opts.reinstall {
+            "reinstall"
+        } else {
+            "install"
+        };
         let mut args = vec![sub.to_string()];
         if let Some(ref rel) = opts.target_release {
             args.push(format!("--releasever={rel}"));
@@ -449,7 +453,11 @@ impl PackageManager for DnfBackend {
     }
 
     fn build_upgrade_with_opts(&self, opts: &TxOptions) -> Result<CommandPlan, BackendError> {
-        let sub = if opts.full_upgrade { "distro-sync" } else { "upgrade" };
+        let sub = if opts.full_upgrade {
+            "distro-sync"
+        } else {
+            "upgrade"
+        };
         let mut args = vec![sub.to_string()];
         if let Some(ref rel) = opts.target_release {
             args.push(format!("--releasever={rel}"));
@@ -765,7 +773,11 @@ impl PackageManager for DnfBackend {
         _steps: usize,
         opts: &TxOptions,
     ) -> Result<Vec<CommandPlan>, BackendError> {
-        let mut args = vec!["history".to_string(), "undo".to_string(), "last".to_string()];
+        let mut args = vec![
+            "history".to_string(),
+            "undo".to_string(),
+            "last".to_string(),
+        ];
         if opts.noconfirm {
             args.push("-y".to_string());
         }
@@ -773,7 +785,8 @@ impl PackageManager for DnfBackend {
     }
 
     async fn list_holds(&self) -> Result<Vec<String>, BackendError> {
-        let conf_path = crate::backend::traits::rooted_path(self.root.as_deref(), "/etc/dnf/dnf.conf");
+        let conf_path =
+            crate::backend::traits::rooted_path(self.root.as_deref(), "/etc/dnf/dnf.conf");
         let Ok(raw) = std::fs::read_to_string(&conf_path) else {
             return Ok(Vec::new());
         };
@@ -783,7 +796,11 @@ impl PackageManager for DnfBackend {
             if let Some((k, v)) = t.split_once('=')
                 && k.trim() == "exclude"
             {
-                holds.extend(v.split(|c: char| c.is_whitespace() || c == ',').filter(|s| !s.is_empty()).map(str::to_string));
+                holds.extend(
+                    v.split(|c: char| c.is_whitespace() || c == ',')
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                );
             }
         }
         holds.sort();
@@ -803,11 +820,7 @@ impl PackageManager for DnfBackend {
         let conf_path = crate::backend::traits::rooted_path(eff_root, "/etc/dnf/dnf.conf");
         let existing = std::fs::read_to_string(&conf_path).unwrap_or_default();
         let updated = crate::backend::traits::update_ini_list_key(
-            &existing,
-            "main",
-            "exclude",
-            packages,
-            hold,
+            &existing, "main", "exclude", packages, hold,
         );
         if updated == existing {
             return Ok(());
@@ -835,7 +848,11 @@ impl PackageManager for DnfBackend {
             ));
         }
         let flag = if files { "-qpl" } else { "-qpi" };
-        Ok(CommandPlan::new("rpm", vec![flag.into(), archive_str], false))
+        Ok(CommandPlan::new(
+            "rpm",
+            vec![flag.into(), archive_str],
+            false,
+        ))
     }
 
     fn build_source_plans(
@@ -1020,7 +1037,11 @@ impl PackageManager for DnfBackend {
                     detail: if ok {
                         "dependency tree consistent".to_string()
                     } else if err.is_empty() {
-                        format!("{} check exited {}", self.exec, out.status.code().unwrap_or(1))
+                        format!(
+                            "{} check exited {}",
+                            self.exec,
+                            out.status.code().unwrap_or(1)
+                        )
                     } else {
                         err.lines().next().unwrap_or("dnf check failed").to_string()
                     },

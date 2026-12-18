@@ -772,8 +772,7 @@ Options:
     )]
     Diff,
 
-    #[command(
-        help_template = "\
+    #[command(help_template = "\
 \x1b[36;1mhaj verify\x1b[0m
 
 Usage: haj verify [OPTIONS] [package]
@@ -791,8 +790,7 @@ Arguments:
 Options:
   -t, --thorough  check checksums/mtimes (pacman -Qkk / debsums -s)
   -v, --verbose   enable verbose debug logging
-  -h, --help      print help"
-    )]
+  -h, --help      print help")]
     Verify {
         /// Check file checksums/mtimes thoroughly
         #[arg(short = 't', long)]
@@ -818,8 +816,7 @@ Options:
     )]
     Fix,
 
-    #[command(
-        help_template = "\
+    #[command(help_template = "\
 \x1b[36;1mhaj undo\x1b[0m
 
 Usage: haj undo [OPTIONS] [steps]
@@ -838,8 +835,7 @@ Options:
   -y, --noconfirm  bypass all confirmation prompts
   -d, --dry-run    preview undo plan without modifying the system
   -v, --verbose    enable verbose debug logging
-  -h, --help       print help"
-    )]
+  -h, --help       print help")]
     Undo {
         /// Number of recent transactions to undo
         #[arg(default_value_t = 1)]
@@ -984,8 +980,7 @@ Options:
         package: String,
     },
 
-    #[command(
-        help_template = "\
+    #[command(help_template = "\
 \x1b[36;1mhaj lint\x1b[0m
 
 Usage: haj lint [OPTIONS] <target>
@@ -999,8 +994,7 @@ Arguments:
 Options:
   -d, --dry-run  preview linter command without executing
   -v, --verbose  enable verbose debug logging
-  -h, --help     print help"
-    )]
+  -h, --help     print help")]
     Lint { target: String },
 
     #[command(
@@ -1259,7 +1253,10 @@ fn takes_flag_value(arg: &str) -> bool {
     !arg.starts_with("--")
         && arg.starts_with('-')
         && arg.len() > 2
-        && matches!(arg.as_bytes().last(), Some(b'i' | b'c' | b'l' | b'k' | b't' | b'q'))
+        && matches!(
+            arg.as_bytes().last(),
+            Some(b'i' | b'c' | b'l' | b'k' | b't' | b'q')
+        )
 }
 
 fn expand_pacman_sync_shortcut(arg: &str) -> Option<&'static [&'static str]> {
@@ -1321,12 +1318,11 @@ pub fn normalize_args(raw: Vec<String>) -> Vec<String> {
     } else if rest.len() >= 2 && rest[0] == "list" && rest[1] == "files" {
         rest.drain(0..2);
         rest.insert(0, "files".to_string());
-    } else if rest.len() >= 2 && rest[0] == "list" && matches!(rest[1].as_str(), "holds" | "pinned") {
+    } else if rest.len() >= 2 && rest[0] == "list" && matches!(rest[1].as_str(), "holds" | "pinned")
+    {
         rest.drain(0..2);
         rest.insert(0, "holds".to_string());
-    } else if rest.len() >= 2
-        && matches!(rest[0].as_str(), "what" | "who")
-        && rest[1] == "provides"
+    } else if rest.len() >= 2 && matches!(rest[0].as_str(), "what" | "who") && rest[1] == "provides"
     {
         rest.drain(0..2);
         rest.insert(0, "provides".to_string());
@@ -1371,7 +1367,10 @@ pub fn normalize_args(raw: Vec<String>) -> Vec<String> {
         }
 
         if let Some(expanded) = expand_pacman_sync_shortcut(cur)
-            && matches!(verb, "upgrade" | "jump" | "update" | "up" | "sync" | "refresh")
+            && matches!(
+                verb,
+                "upgrade" | "jump" | "update" | "up" | "sync" | "refresh"
+            )
         {
             for &tok in &expanded[1..] {
                 tail.push(tok.to_string());

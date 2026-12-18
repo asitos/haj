@@ -798,7 +798,8 @@ pub(crate) async fn write_config_with_priv(
         Err(e) => return Err(BackendError::ExecutionError(1, e.to_string())),
     }
     let tmp = std::env::temp_dir().join(format!("haj-conf-{}.tmp", std::process::id()));
-    std::fs::write(&tmp, new_content).map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
+    std::fs::write(&tmp, new_content)
+        .map_err(|e| BackendError::ExecutionError(1, e.to_string()))?;
     let plan = CommandPlan::new(
         "install",
         vec![

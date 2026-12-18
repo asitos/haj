@@ -964,10 +964,7 @@ dash: /usr/bin/sh
         let out = "htop:amd64\t3.3.0-1\tinstall ok installed\t512\tinteractive process viewer\nbash\t5.2\tinstall ok installed\t1024\t\n";
         let pkgs = parse_dpkg_query_list(out);
         assert_eq!(pkgs.len(), 2);
-        assert_eq!(
-            pkgs[0].desc.as_deref(),
-            Some("interactive process viewer")
-        );
+        assert_eq!(pkgs[0].desc.as_deref(), Some("interactive process viewer"));
         assert_eq!(pkgs[1].desc, None);
 
         let idx = "\
@@ -1034,8 +1031,7 @@ gawk 1:5.2.1-2 -
         assert!(v_issues[0].detail.contains("/etc/nanorc"));
         assert!(v_issues[1].detail.contains("/usr/bin/nano"));
 
-        let debsums_err =
-            "debsums: changed file /etc/nanorc (from nano package)\ndebsums: missing file /usr/bin/foo (from foo-bin package)\n";
+        let debsums_err = "debsums: changed file /etc/nanorc (from nano package)\ndebsums: missing file /usr/bin/foo (from foo-bin package)\n";
         let d_issues = parse_debsums_output("", debsums_err);
         assert_eq!(d_issues.len(), 2);
         assert_eq!(d_issues[0].package, "nano");

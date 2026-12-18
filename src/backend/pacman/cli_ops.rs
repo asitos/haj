@@ -1509,10 +1509,7 @@ Replaces        : sh-legacy
             field_raw_tokens(&stanzas[0], "Conflicts With"),
             vec!["oldsh"]
         );
-        assert_eq!(
-            field_raw_tokens(&stanzas[0], "Replaces"),
-            vec!["sh-legacy"]
-        );
+        assert_eq!(field_raw_tokens(&stanzas[0], "Replaces"), vec!["sh-legacy"]);
         assert!(stanza_provides_match(&stanzas[0], "sh"));
         assert!(stanza_provides_match(&stanzas[0], "sh=5.3"));
         assert!(!stanza_provides_match(&stanzas[0], "zsh"));

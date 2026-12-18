@@ -147,7 +147,10 @@ pub fn render(f: &mut Frame, app: &mut App) {
         ),
     ];
     if app.backend_name == "pacman" {
-        stats_spans.push(Span::styled("   ·   ", Style::default().fg(app.theme.muted)));
+        stats_spans.push(Span::styled(
+            "   ·   ",
+            Style::default().fg(app.theme.muted),
+        ));
         stats_spans.push(Span::styled(news_str, Style::default().fg(news_color)));
     }
     let stats_text = Line::from(stats_spans);

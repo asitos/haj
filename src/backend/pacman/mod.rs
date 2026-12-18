@@ -996,7 +996,10 @@ impl PackageManager for PacmanBackend {
                     } else if err.is_empty() {
                         format!("pacman -Dk exited {}", out.status.code().unwrap_or(1))
                     } else {
-                        err.lines().next().unwrap_or("pacman -Dk failed").to_string()
+                        err.lines()
+                            .next()
+                            .unwrap_or("pacman -Dk failed")
+                            .to_string()
                     },
                 });
             }
@@ -1011,8 +1014,10 @@ impl PackageManager for PacmanBackend {
         let eff_cfg = self.config.clone();
         if let Ok(freshness) = self
             .run_blocking(move |r, c| {
-                let (db_root, repos) =
-                    crate::core::pacman::resolve_db_and_repos(eff_root.as_deref().or(r), eff_cfg.as_deref().or(c));
+                let (db_root, repos) = crate::core::pacman::resolve_db_and_repos(
+                    eff_root.as_deref().or(r),
+                    eff_cfg.as_deref().or(c),
+                );
                 Ok(crate::core::pacman::inspect_sync_freshness_in(
                     &db_root.join("sync"),
                     repos.as_deref(),
@@ -1024,7 +1029,10 @@ impl PackageManager for PacmanBackend {
             checks.push(crate::backend::traits::DoctorCheck {
                 name: "configured repos".to_string(),
                 ok: false,
-                detail: format!("missing sync db for: {}", freshness.missing_repos.join(", ")),
+                detail: format!(
+                    "missing sync db for: {}",
+                    freshness.missing_repos.join(", ")
+                ),
             });
         }
         checks
@@ -1240,8 +1248,8 @@ impl PackageManager for PacmanBackend {
     ) -> Result<Vec<CommandPlan>, BackendError> {
         let mut plans = Vec::new();
         let pkg_path = Path::new(package);
-        let is_local_pkgbuild =
-            pkg_path.join("PKGBUILD").is_file() || (package == "." && Path::new("PKGBUILD").is_file());
+        let is_local_pkgbuild = pkg_path.join("PKGBUILD").is_file()
+            || (package == "." && Path::new("PKGBUILD").is_file());
 
         let workdir = if is_local_pkgbuild {
             pkg_path.to_path_buf()
@@ -1282,7 +1290,9 @@ impl PackageManager for PacmanBackend {
             }
             plans.push(CommandPlan::new("makepkg", mp_args, false).with_cwd(workdir));
         } else if is_local_pkgbuild {
-            plans.push(CommandPlan::new("makepkg", vec!["--verifysource".into()], false).with_cwd(workdir));
+            plans.push(
+                CommandPlan::new("makepkg", vec!["--verifysource".into()], false).with_cwd(workdir),
+            );
         }
         Ok(plans)
     }
@@ -1748,9 +1758,8 @@ mod tests {
         assert_eq!(summary_only.len(), 1);
         assert_eq!(summary_only[0].package, "nano");
 
-        let lines = vec![
-            "[2026-11-25T18:37:00+0530] [ALPM] upgraded foo (1.0-1 -> 2.0-1)".to_string(),
-        ];
+        let lines =
+            vec!["[2026-11-25T18:37:00+0530] [ALPM] upgraded foo (1.0-1 -> 2.0-1)".to_string()];
         let parsed = parse_pacman_history_lines(lines, 5);
         assert_eq!(parsed[0].prev_version.as_deref(), Some("1.0-1"));
 

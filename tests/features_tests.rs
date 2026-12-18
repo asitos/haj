@@ -105,7 +105,11 @@ fn test_command_doctor_reports_health_and_respects_zero_exit() {
     fs::write(&mock_pacman, "#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(&mock_pacman, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let path_env = format!("{}:{}", root.display(), std::env::var("PATH").unwrap_or_default());
+    let path_env = format!(
+        "{}:{}",
+        root.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
 
     let fail_out = Command::new(env!("CARGO_BIN_EXE_haj"))
         .env("PATH", &path_env)
@@ -167,11 +171,21 @@ fn test_command_clean_foreign_and_shell_repl() {
     )
     .unwrap();
     fs::set_permissions(&mock_pacman, fs::Permissions::from_mode(0o755)).unwrap();
-    let path_env = format!("{}:{}", root.display(), std::env::var("PATH").unwrap_or_default());
+    let path_env = format!(
+        "{}:{}",
+        root.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
 
     let foreign_out = Command::new(env!("CARGO_BIN_EXE_haj"))
         .env("PATH", &path_env)
-        .args(["--root", root.to_str().unwrap(), "--dry-run", "clean", "foreign"])
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--dry-run",
+            "clean",
+            "foreign",
+        ])
         .output()
         .expect("Failed to run haj clean foreign");
     assert!(foreign_out.status.success());
@@ -252,7 +266,11 @@ fn test_command_dump_and_restore_roundtrip() {
     .unwrap();
     fs::create_dir_all(root.join("var/lib/pacman/sync")).unwrap();
 
-    let path_env = format!("{}:{}", root.display(), std::env::var("PATH").unwrap_or_default());
+    let path_env = format!(
+        "{}:{}",
+        root.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
     let snap_file = root.join("packages.toml");
 
     let dump_out = Command::new(env!("CARGO_BIN_EXE_haj"))
@@ -360,7 +378,11 @@ fn test_command_query_files_changelog_and_repo_list() {
     )
     .unwrap();
     fs::set_permissions(&mock_pacman, fs::Permissions::from_mode(0o755)).unwrap();
-    let path_env = format!("{}:{}", root.display(), std::env::var("PATH").unwrap_or_default());
+    let path_env = format!(
+        "{}:{}",
+        root.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
 
     let search_q = Command::new(env!("CARGO_BIN_EXE_haj"))
         .env("PATH", &path_env)
@@ -445,7 +467,12 @@ fn test_command_query_files_changelog_and_repo_list() {
     assert!(changelog.status.success());
     let cl_json: serde_json::Value =
         serde_json::from_slice(&changelog.stdout).expect("valid json from changelog");
-    assert!(cl_json["changelog"].as_str().unwrap().contains("14.1.0 release"));
+    assert!(
+        cl_json["changelog"]
+            .as_str()
+            .unwrap()
+            .contains("14.1.0 release")
+    );
 
     let show_json_out = Command::new(env!("CARGO_BIN_EXE_haj"))
         .env("PATH", &path_env)
@@ -505,7 +532,11 @@ fn test_command_verify_fix_and_rollback() {
     )
     .unwrap();
     fs::set_permissions(&mock_pacman, fs::Permissions::from_mode(0o755)).unwrap();
-    let path_env = format!("{}:{}", root.display(), std::env::var("PATH").unwrap_or_default());
+    let path_env = format!(
+        "{}:{}",
+        root.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
 
     let verify_out = Command::new(env!("CARGO_BIN_EXE_haj"))
         .env("PATH", &path_env)
@@ -550,7 +581,11 @@ fn test_command_hold_unhold_and_holds() {
     let mock_pacman = root.join("pacman");
     fs::write(&mock_pacman, "#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(&mock_pacman, fs::Permissions::from_mode(0o755)).unwrap();
-    let path_env = format!("{}:{}", root.display(), std::env::var("PATH").unwrap_or_default());
+    let path_env = format!(
+        "{}:{}",
+        root.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
 
     let hold_out = Command::new(env!("CARGO_BIN_EXE_haj"))
         .env("PATH", &path_env)
@@ -611,9 +646,17 @@ fn test_command_inspect_source_and_lint() {
     fs::set_permissions(&mock_pacman, fs::Permissions::from_mode(0o755)).unwrap();
 
     let mock_namcap = root.join("namcap");
-    fs::write(&mock_namcap, "#!/bin/sh\necho 'demo W: sample warning'\nexit 0\n").unwrap();
+    fs::write(
+        &mock_namcap,
+        "#!/bin/sh\necho 'demo W: sample warning'\nexit 0\n",
+    )
+    .unwrap();
     fs::set_permissions(&mock_namcap, fs::Permissions::from_mode(0o755)).unwrap();
-    let path_env = format!("{}:{}", root.display(), std::env::var("PATH").unwrap_or_default());
+    let path_env = format!(
+        "{}:{}",
+        root.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
 
     let ins_meta = Command::new(env!("CARGO_BIN_EXE_haj"))
         .env("PATH", &path_env)
@@ -650,7 +693,12 @@ fn test_command_inspect_source_and_lint() {
     assert!(lint_out.status.success());
     let lint_json: serde_json::Value = serde_json::from_slice(&lint_out.stdout).unwrap();
     assert_eq!(lint_json["tool"], "namcap");
-    assert!(lint_json["output"].as_str().unwrap().contains("sample warning"));
+    assert!(
+        lint_json["output"]
+            .as_str()
+            .unwrap()
+            .contains("sample warning")
+    );
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -665,7 +713,11 @@ fn test_command_syyu_and_syyuu_dry_run_plans() {
     let mock_pacman = root.join("pacman");
     fs::write(&mock_pacman, "#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(&mock_pacman, fs::Permissions::from_mode(0o755)).unwrap();
-    let path_env = format!("{}:{}", root.display(), std::env::var("PATH").unwrap_or_default());
+    let path_env = format!(
+        "{}:{}",
+        root.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
 
     let syyu = Command::new(env!("CARGO_BIN_EXE_haj"))
         .env("PATH", &path_env)

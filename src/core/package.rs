@@ -83,7 +83,9 @@ pub fn compute_inventory_diff(before: &[PackageModel], after: &[PackageModel]) -
     let mut diff = InventoryDiff::default();
     for (name, new_ver) in &after_map {
         match before_map.get(name) {
-            None => diff.installed.push(((*name).to_string(), (*new_ver).to_string())),
+            None => diff
+                .installed
+                .push(((*name).to_string(), (*new_ver).to_string())),
             Some(old_ver) if old_ver != new_ver => {
                 match crate::core::pacman::vercmp(new_ver, old_ver) {
                     Ordering::Less => diff.downgraded.push((
@@ -103,7 +105,8 @@ pub fn compute_inventory_diff(before: &[PackageModel], after: &[PackageModel]) -
     }
     for (name, old_ver) in &before_map {
         if !after_map.contains_key(name) {
-            diff.removed.push(((*name).to_string(), (*old_ver).to_string()));
+            diff.removed
+                .push(((*name).to_string(), (*old_ver).to_string()));
         }
     }
     diff.installed.sort();
