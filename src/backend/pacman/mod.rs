@@ -243,6 +243,17 @@ pub(super) fn parse_update_lines(stdout: &str) -> Vec<(String, String, String)> 
         .collect()
 }
 
+fn pacman_upgrade_flag(sync: bool, force_sync: bool, allow_downgrades: bool) -> &'static str {
+    match (sync, force_sync, allow_downgrades) {
+        (true, true, true) => "-Syyuu",
+        (true, true, false) => "-Syyu",
+        (true, false, true) => "-Syuu",
+        (true, false, false) => "-Syu",
+        (false, _, true) => "-Suu",
+        (false, _, false) => "-Su",
+    }
+}
+
 fn pacman_plan(
     base_args: Vec<String>,
     opts: Option<&TxOptions>,
@@ -627,8 +638,9 @@ impl PackageManager for PacmanBackend {
 
     fn build_update_with_opts(&self, opts: &TxOptions) -> Result<CommandPlan, BackendError> {
         let merged = self.merge_opts(Some(opts));
+        let flag = if merged.force_sync { "-Syy" } else { "-Sy" };
         Ok(pacman_plan(
-            vec!["-Sy".to_string(), "--noconfirm".to_string()],
+            vec![flag.to_string(), "--noconfirm".to_string()],
             Some(&merged),
             false,
         ))
@@ -642,15 +654,16 @@ impl PackageManager for PacmanBackend {
     }
 
     fn build_upgrade_with_opts(&self, opts: &TxOptions) -> Result<CommandPlan, BackendError> {
-        let mut args = vec!["-Su".to_string(), "--noconfirm".to_string()];
-        if opts.needed {
+        let merged = self.merge_opts(Some(opts));
+        let flag = pacman_upgrade_flag(false, merged.force_sync, merged.allow_downgrades);
+        let mut args = vec![flag.to_string(), "--noconfirm".to_string()];
+        if merged.needed {
             args.push("--needed".to_string());
         }
-        if !opts.ignore.is_empty() {
+        if !merged.ignore.is_empty() {
             args.push("--ignore".to_string());
-            args.push(opts.ignore.join(","));
+            args.push(merged.ignore.join(","));
         }
-        let merged = self.merge_opts(Some(opts));
         Ok(pacman_plan(args, Some(&merged), false))
     }
 
@@ -659,18 +672,16 @@ impl PackageManager for PacmanBackend {
         sync: bool,
         opts: &TxOptions,
     ) -> Result<Vec<CommandPlan>, BackendError> {
-        let mut args = vec![
-            if sync { "-Syu" } else { "-Su" }.to_string(),
-            "--noconfirm".to_string(),
-        ];
-        if opts.needed {
+        let merged = self.merge_opts(Some(opts));
+        let flag = pacman_upgrade_flag(sync, merged.force_sync, merged.allow_downgrades);
+        let mut args = vec![flag.to_string(), "--noconfirm".to_string()];
+        if merged.needed {
             args.push("--needed".to_string());
         }
-        if !opts.ignore.is_empty() {
+        if !merged.ignore.is_empty() {
             args.push("--ignore".to_string());
-            args.push(opts.ignore.join(","));
+            args.push(merged.ignore.join(","));
         }
-        let merged = self.merge_opts(Some(opts));
         Ok(vec![pacman_plan(args, Some(&merged), false)])
     }
 
@@ -679,9 +690,10 @@ impl PackageManager for PacmanBackend {
         packages: &[&str],
         opts: &TxOptions,
     ) -> Result<Vec<CommandPlan>, BackendError> {
-        let mut args = vec!["-Syu".to_string(), "--noconfirm".to_string()];
-        args.extend(packages.iter().map(|s| s.to_string()));
         let merged = self.merge_opts(Some(opts));
+        let flag = pacman_upgrade_flag(true, merged.force_sync, merged.allow_downgrades);
+        let mut args = vec![flag.to_string(), "--noconfirm".to_string()];
+        args.extend(packages.iter().map(|s| s.to_string()));
         Ok(vec![pacman_plan(args, Some(&merged), true)])
     }
 
@@ -1766,5 +1778,50 @@ mod tests {
             "tar"
         );
         assert_eq!(pac.build_lint("PKGBUILD").unwrap().executable, "namcap");
+
+        let syy = pac
+            .build_update_with_opts(&TxOptions {
+                force_sync: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(syy.requires_root);
+        assert_eq!(syy.args[0], "-Syy");
+
+        let syyu = pac
+            .build_upgrade_plans_with_opts(
+                true,
+                &TxOptions {
+                    force_sync: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(syyu[0].requires_root);
+        assert_eq!(syyu[0].args[0], "-Syyu");
+
+        let syyuu = pac
+            .build_upgrade_plans_with_opts(
+                true,
+                &TxOptions {
+                    force_sync: true,
+                    allow_downgrades: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(syyuu[0].requires_root);
+        assert_eq!(syyuu[0].args[0], "-Syyuu");
+
+        let suu = pac
+            .build_upgrade_plans_with_opts(
+                false,
+                &TxOptions {
+                    allow_downgrades: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(suu[0].args[0], "-Suu");
     }
 }

@@ -755,6 +755,9 @@ impl PackageManager for AptBackend {
         if merged.noconfirm {
             args.push("-y".to_string());
         }
+        if merged.allow_downgrades {
+            args.push("--allow-downgrades".to_string());
+        }
         if let Some(ref rel) = merged.target_release {
             args.push("-t".to_string());
             args.push(rel.clone());
@@ -1750,6 +1753,15 @@ mod tests {
         assert_eq!(src_plans[1].args[0], "source");
         assert!(src_plans[1].args.contains(&"--compile".to_string()));
         assert_eq!(backend.build_lint("foo.deb").unwrap().executable, "lintian");
+
+        let up_down = backend
+            .build_upgrade_with_opts(&TxOptions {
+                noconfirm: true,
+                allow_downgrades: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(up_down.args.contains(&"--allow-downgrades".to_string()));
     }
 
     #[cfg(unix)]

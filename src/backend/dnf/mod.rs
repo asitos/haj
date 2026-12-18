@@ -434,7 +434,11 @@ impl PackageManager for DnfBackend {
     }
 
     fn build_update_with_opts(&self, opts: &TxOptions) -> Result<CommandPlan, BackendError> {
-        Ok(self.dnf_plan(vec!["makecache".to_string()], Some(opts), true))
+        let mut args = vec!["makecache".to_string()];
+        if opts.force_sync {
+            args.push("--refresh".to_string());
+        }
+        Ok(self.dnf_plan(args, Some(opts), true))
     }
 
     fn build_upgrade(&self) -> Result<CommandPlan, BackendError> {

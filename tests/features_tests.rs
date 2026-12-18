@@ -654,3 +654,45 @@ fn test_command_inspect_source_and_lint() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_command_syyu_and_syyuu_dry_run_plans() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!("haj_test_syyuu_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let mock_pacman = root.join("pacman");
+    fs::write(&mock_pacman, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&mock_pacman, fs::Permissions::from_mode(0o755)).unwrap();
+    let path_env = format!("{}:{}", root.display(), std::env::var("PATH").unwrap_or_default());
+
+    let syyu = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args(["--dry-run", "-Syyu"])
+        .output()
+        .unwrap();
+    assert!(syyu.status.success());
+    let syyu_out = String::from_utf8_lossy(&syyu.stdout);
+    assert!(syyu_out.contains("pacman -Syyu"), "stdout: {syyu_out}");
+
+    let syyuu = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args(["--dry-run", "-Syyuu"])
+        .output()
+        .unwrap();
+    assert!(syyuu.status.success());
+    let syyuu_out = String::from_utf8_lossy(&syyuu.stdout);
+    assert!(syyuu_out.contains("pacman -Syyuu"), "stdout: {syyuu_out}");
+
+    let syy = Command::new(env!("CARGO_BIN_EXE_haj"))
+        .env("PATH", &path_env)
+        .args(["--dry-run", "update", "-f"])
+        .output()
+        .unwrap();
+    assert!(syy.status.success());
+    let syy_out = String::from_utf8_lossy(&syy.stdout);
+    assert!(syy_out.contains("pacman -Syy "), "stdout: {syy_out}");
+
+    let _ = fs::remove_dir_all(&root);
+}

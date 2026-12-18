@@ -410,8 +410,10 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
     match active_command {
         Commands::Tui | Commands::Completions { .. } => unreachable!(),
 
-        Commands::Update => {
-            match backend_ref.build_update_with_opts(&tx_options_from_cli(&cli, true)) {
+        Commands::Update { force } => {
+            let mut opts = tx_options_from_cli(&cli, true);
+            opts.force_sync = force;
+            match backend_ref.build_update_with_opts(&opts) {
                 Ok(plan) => {
                     crate::core::process::execute_or_exit(
                         &plan,
@@ -444,6 +446,7 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                     as_deps: asdeps,
                     reinstall,
                     target_release: release,
+                    ..Default::default()
                 },
             )
             .await;
@@ -542,11 +545,15 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
         Commands::Upgrade {
             no_sync,
             full,
+            force_sync,
+            allow_downgrades,
             release,
             packages,
         } => {
             let mut upgrade_opts = tx_options_from_cli(&cli, true);
             upgrade_opts.full_upgrade = full;
+            upgrade_opts.force_sync = force_sync;
+            upgrade_opts.allow_downgrades = allow_downgrades;
             upgrade_opts.target_release = release.clone();
             let sync_repo = !no_sync && !cli.aur;
             let is_pacman = backend_ref.name() == "pacman";
@@ -561,6 +568,8 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                     &cli,
                     commands::InstallIntent {
                         sync_system: sync_repo,
+                        force_sync,
+                        allow_downgrades,
                         target_release: release,
                         ..Default::default()
                     },
@@ -584,8 +593,8 @@ async fn async_main(quick_shutdown: &mut bool) -> anyhow::Result<()> {
                 .await;
             }
 
-            let mut direct_native_upgrade = false;
-            let native_updates = if cli.aur {
+            let mut direct_native_upgrade = !cli.aur && is_pacman && (force_sync || allow_downgrades);
+            let native_updates = if cli.aur || direct_native_upgrade {
                 Vec::new()
             } else {
                 let spinner = (sync_repo && is_pacman && !cli.dry_run)

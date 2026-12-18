@@ -84,6 +84,8 @@ pub async fn process_installation(
 #[derive(Clone, Debug, Default)]
 pub struct InstallIntent {
     pub sync_system: bool,
+    pub force_sync: bool,
+    pub allow_downgrades: bool,
     pub as_deps: bool,
     pub reinstall: bool,
     pub target_release: Option<String>,
@@ -382,6 +384,8 @@ pub async fn process_installation_with_intent(
             root: cli.root.clone(),
             config: cli.config.clone(),
             allow_conflict_removal,
+            allow_downgrades: intent.allow_downgrades,
+            force_sync: intent.force_sync,
             as_deps: intent.as_deps,
             reinstall: intent.reinstall,
             target_release: intent.target_release.clone(),

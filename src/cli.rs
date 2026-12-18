@@ -30,8 +30,8 @@ Usage: \x1b[36;1mhaj\x1b[0m [OPTIONS] <COMMAND>
 Commands (alias):
   \x1b[36;1mtui (t)\x1b[0m                         launch the interactive tui dashboard
 
-  \x1b[36;1mupdate (sync/up)\x1b[0m                synchronize remote repositories
-  \x1b[36;1mupgrade (jump)\x1b[0m [pkg]            upgrade system [--no-sync] [--full]
+  \x1b[36;1mupdate (sync/up)\x1b[0m [-f]           synchronize remote repositories (-f = -Syy)
+  \x1b[36;1mupgrade (jump)\x1b[0m [pkg]            upgrade [-Syyu|-Syyuu|--full|--no-sync]
   \x1b[36;1minstall/add (i/a)\x1b[0m <pkg|file>    install packages [--asdeps] [--reinstall]
   \x1b[36;1mremove (rm/toss)\x1b[0m <pkg>          remove packages [--purge]
   \x1b[36;1msearch (s/find)\x1b[0m <query>         search repos, external, or local [-Q]
@@ -248,6 +248,7 @@ Description:
   synchronize package databases from remote repositories
 
 Options:
+  -f, --force          force-refresh all package databases (pacman -Syy)
   -a, --aur            restrict operations to the aur
   -r, --repo           restrict operations to arch repositories
       --root <PATH>    specify an alternate installation root
@@ -255,7 +256,11 @@ Options:
   -d, --dry-run        preview a command without modifying the system
   -h, --help           print help"
     )]
-    Update,
+    Update {
+        /// Force-refresh all package databases even if up to date
+        #[arg(short = 'f', long)]
+        force: bool,
+    },
 
     #[command(
         alias = "jump",
@@ -265,13 +270,15 @@ Options:
 Usage: haj upgrade [OPTIONS] [packages]...
 
 Description:
-  perform a full system upgrade or upgrade specific packages
+  perform a full system upgrade or upgrade specific packages (also accepts -Syu/-Syyu/-Syyuu)
 
 Arguments:
   [packages]...        optional specific packages to upgrade
 
 Options:
       --no-sync              do not sync package databases from remote mirrors
+  -f, --force-sync           force-refresh all package databases (pacman -Syyu)
+  -u, --allow-downgrades     allow package downgrades during sync (pacman -Syyuu/-Suu)
       --full                 allow dependency-changing dist-upgrade / distro-sync
   -t, --release <TARGET>     target release or repo for upgrade
   -a, --aur                restrict operations to the aur
@@ -290,6 +297,12 @@ Options:
         /// Perform full dependency-resolving upgrade (apt dist-upgrade / dnf distro-sync)
         #[arg(long)]
         full: bool,
+        /// Force-refresh all package databases (pacman -Syyu)
+        #[arg(short = 'f', long = "force-sync", alias = "refresh")]
+        force_sync: bool,
+        /// Allow package downgrades when mirror versions are older (pacman -Syyuu / -Suu)
+        #[arg(short = 'u', long = "allow-downgrades", alias = "downgrades")]
+        allow_downgrades: bool,
         /// Target release or repository name
         #[arg(short = 't', long, value_name = "TARGET")]
         release: Option<String>,
@@ -1205,6 +1218,20 @@ fn takes_flag_value(arg: &str) -> bool {
         && matches!(arg.as_bytes().last(), Some(b'i' | b'c' | b'l' | b'k' | b't' | b'q'))
 }
 
+fn expand_pacman_sync_shortcut(arg: &str) -> Option<&'static [&'static str]> {
+    match arg {
+        "-Sy" => Some(&["update"]),
+        "-Syy" => Some(&["update", "--force"]),
+        "-Su" => Some(&["upgrade", "--no-sync"]),
+        "-Suu" => Some(&["upgrade", "--no-sync", "--allow-downgrades"]),
+        "-Syu" => Some(&["upgrade"]),
+        "-Syyu" => Some(&["upgrade", "--force-sync"]),
+        "-Syuu" => Some(&["upgrade", "--allow-downgrades"]),
+        "-Syyuu" => Some(&["upgrade", "--force-sync", "--allow-downgrades"]),
+        _ => None,
+    }
+}
+
 /// Rewrites natural English command phrases into canonical CLI tokens before Clap parsing,
 /// while leaving bare `haj <interactive query>` inputs untouched.
 pub fn normalize_args(raw: Vec<String>) -> Vec<String> {
@@ -1219,6 +1246,11 @@ pub fn normalize_args(raw: Vec<String>) -> Vec<String> {
         let arg = &raw[i];
         if arg == "--" {
             rest.extend_from_slice(&raw[i..]);
+            break;
+        }
+        if let Some(expanded) = expand_pacman_sync_shortcut(arg) {
+            rest.extend(expanded.iter().map(|s| (*s).to_string()));
+            rest.extend_from_slice(&raw[i + 1..]);
             break;
         }
         if arg.starts_with('-') {
@@ -1292,6 +1324,16 @@ pub fn normalize_args(raw: Vec<String>) -> Vec<String> {
         if cur == "--" {
             tail.extend_from_slice(&rest[j..]);
             break;
+        }
+
+        if let Some(expanded) = expand_pacman_sync_shortcut(cur)
+            && matches!(verb, "upgrade" | "jump" | "update" | "up" | "sync" | "refresh")
+        {
+            for &tok in &expanded[1..] {
+                tail.push(tok.to_string());
+            }
+            j += 1;
+            continue;
         }
 
         if cur.starts_with('-') {
@@ -1508,6 +1550,29 @@ mod tests {
             vec!["haj", "provides", "sh"]
         );
         assert_eq!(norm(&["haj", "list", "holds"]), vec!["haj", "holds"]);
+        assert_eq!(norm(&["haj", "-Syy"]), vec!["haj", "update", "--force"]);
+        assert_eq!(
+            norm(&["haj", "-Syyu"]),
+            vec!["haj", "upgrade", "--force-sync"]
+        );
+        assert_eq!(
+            norm(&["haj", "--dry-run", "-Syyuu"]),
+            vec![
+                "haj",
+                "--dry-run",
+                "upgrade",
+                "--force-sync",
+                "--allow-downgrades"
+            ]
+        );
+        assert_eq!(
+            norm(&["haj", "upgrade", "-Syyuu"]),
+            vec!["haj", "upgrade", "--force-sync", "--allow-downgrades"]
+        );
+        assert_eq!(
+            norm(&["haj", "-Suu"]),
+            vec!["haj", "upgrade", "--no-sync", "--allow-downgrades"]
+        );
     }
 
     #[test]
